@@ -1,7 +1,23 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { api } from '../api';
+import {
+  CLOUD_PRESETS,
+  matchCloudPresetByUrl,
+  resolveProviderModelControls,
+  sanitizeEffortForLevels,
+  type CloudPreset,
+} from '../lib/aiModels';
+import { applyPointerGlow, prefersReducedMotion, stepSpring, stretchFromVelocity } from '../lib/motion';
 import { normalizeTheme, SKIN_ORDER, SKINS } from '../lib/skins';
-import { OLLAMA_URL, resolveActiveProvider, useStore } from '../state/store';
+import {
+  CCSWITCH_URL,
+  LMSTUDIO_URL,
+  MAGPIE_URL,
+  OLLAMA_URL,
+  resolveActiveProvider,
+  useStore,
+} from '../state/store';
 import {
   fmtBytes,
   type AiMode,
@@ -10,10 +26,12 @@ import {
   type ModelInfo,
   type Settings,
   type SettingsTab as Tab,
+  type UpdateCheckResult,
+  type UpdateProgress,
 } from '../types';
 import { EffortControl } from './EffortControl';
-import { Icon } from './Icons';
-import { LiquidButton, LiquidSegmented, LiquidSwitch } from './LiquidKit';
+import { BrandMark, Icon } from './Icons';
+import { HoloFoilCard, LiquidButton, LiquidSegmented, LiquidSwitch } from './LiquidKit';
 import { ModelPicker } from './ModelPicker';
 
 const DEFAULTS: Settings = {
@@ -29,17 +47,57 @@ const DEFAULTS: Settings = {
   customRules: [],
   theme: 'frost-light',
   minimizeToTray: true,
+  updateMirrorUrl: '',
 };
 
-const TABS: { id: Tab; name: string; icon: string }[] = [
-  { id: 'appearance', name: '外观主题', icon: 'palette' },
-  { id: 'scan', name: '清理与白名单', icon: 'trash' },
-  { id: 'rules', name: '自定义规则', icon: 'plus' },
-  { id: 'agent', name: 'AI 助手', icon: 'spark' },
-  { id: 'privacy', name: '隐私与安全', icon: 'shield' },
-  { id: 'history', name: '清理记录', icon: 'archive' },
-  { id: 'about', name: '关于软件', icon: 'harddrive' },
+interface TabGroup {
+  cap: string;
+  items: { id: Tab; name: string; icon: string; desc: string }[];
+}
+
+const TAB_GROUPS: TabGroup[] = [
+  {
+    cap: '个性化与智能',
+    items: [
+      { id: 'appearance', name: '外观主题', icon: 'palette', desc: '切换 7 套高阶材质皮肤，即刻应用到主窗与悬浮窗' },
+      { id: 'agent', name: 'AI 助手', icon: 'spark', desc: '接管本机 CLI / 网关或国产大模型，只读不删文件' },
+    ],
+  },
+  {
+    cap: '清理与安全',
+    items: [
+      { id: 'scan', name: '清理与白名单', icon: 'trash', desc: '配置删除方式、大文件扫描及永不触碰的白名单' },
+      { id: 'rules', name: '自定义规则', icon: 'plus', desc: '补充常用软件缓存路径，自动纳入扫描清单' },
+      { id: 'privacy', name: '隐私与安全', icon: 'shield', desc: '用户名脱敏与底层系统红线保护机制' },
+    ],
+  },
+  {
+    cap: '系统与关于',
+    items: [
+      { id: 'general', name: '通用设置', icon: 'gear', desc: '托盘常驻、开机启动、权限模式与数据目录' },
+      { id: 'history', name: '清理记录', icon: 'archive', desc: '按批次查看释放明细与历史操作日志' },
+      { id: 'about', name: '关于与更新', icon: 'harddrive', desc: '检查更新（GitHub / Cloudflare 双源）、官网与本机磁盘' },
+    ],
+  },
 ];
+
+const ALL_TABS = TAB_GROUPS.flatMap((g) => g.items);
+
+function isLikelyValidUrl(raw: string): boolean {
+  const s = raw.trim();
+  if (!s) return false;
+  try {
+    const u = new URL(s);
+    if (u.protocol === 'https:') return Boolean(u.hostname);
+    if (u.protocol === 'http:') {
+      const h = u.hostname.toLowerCase();
+      return h === '127.0.0.1' || h === 'localhost' || h === '[::1]';
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 interface BatchGroup {
   batchId: string;
@@ -63,24 +121,63 @@ export function SettingsPage() {
     models,
     disks,
     journal,
+    isElevated,
+    relaunchAdmin,
     saveSettings,
     setTheme,
     refreshAgents,
     loadJournal,
     clearJournal,
     toast_,
-  } = useStore();
+  } = useStore(
+    useShallow((s) => ({
+      scene: s.scene,
+      settingsTab: s.settingsTab,
+      showSettings: s.showSettings,
+      settings: s.settings,
+      theme: s.theme,
+      agents: s.agents,
+      models: s.models,
+      disks: s.disks,
+      journal: s.journal,
+      isElevated: s.isElevated,
+      relaunchAdmin: s.relaunchAdmin,
+      saveSettings: s.saveSettings,
+      setTheme: s.setTheme,
+      refreshAgents: s.refreshAgents,
+      loadJournal: s.loadJournal,
+      clearJournal: s.clearJournal,
+      toast_: s.toast_,
+    })),
+  );
   const on = scene === 'settings';
-  const [tab, setTab] = useState<Tab>('appearance');
+  const [tab, setTab] = useState<Tab>(settingsTab);
+  const prevOnRef = useRef(false);
+  if (on && !prevOnRef.current && tab !== settingsTab) {
+    setTab(settingsTab);
+  }
+  prevOnRef.current = on;
   const [form, setForm] = useState<Settings>(settings ?? DEFAULTS);
   const [probe, setProbe] = useState<{ ok: boolean; text: string } | null>(null);
   const [probedModels, setProbedModels] = useState<ModelInfo[] | null>(null);
   const [testing, setTesting] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [refreshingAgents, setRefreshingAgents] = useState(false);
+  const [showUnavailable, setShowUnavailable] = useState(false);
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [saveErr, setSaveErr] = useState<string | null>(null);
+  const [autostart, setAutostart] = useState(false);
+  const [autostartBusy, setAutostartBusy] = useState(false);
   const [cfgPath, setCfgPath] = useState('');
   const [jPath, setJPath] = useState('');
+  const [lDir, setLDir] = useState('');
   const [wlInput, setWlInput] = useState('');
   const [openBatch, setOpenBatch] = useState<Record<string, boolean>>({});
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [updateErr, setUpdateErr] = useState<string | null>(null);
+  const [applyingUpdate, setApplyingUpdate] = useState(false);
+  const [updateProg, setUpdateProg] = useState<UpdateProgress | null>(null);
+  const [showMirrorCfg, setShowMirrorCfg] = useState(false);
 
   const [rName, setRName] = useState('');
   const [rPattern, setRPattern] = useState('');
@@ -90,41 +187,210 @@ export function SettingsPage() {
   const [rContains, setRContains] = useState('');
   const [rWhy, setRWhy] = useState('');
 
+  // 自动保存队列与防抖状态
+  const formRef = useRef<Settings>(form);
+  formRef.current = form;
+  const saveChainRef = useRef<Promise<void>>(Promise.resolve());
+  const saveVerRef = useRef(0);
+  const debounceRef = useRef<number | undefined>(undefined);
+  const savedBadgeTimerRef = useRef<number | undefined>(undefined);
+  const dirtyTextRef = useRef(false);
+
+  // 设置侧栏弹簧浮标
+  const tabsNavRef = useRef<HTMLDivElement>(null);
+  const tabPillRef = useRef<HTMLSpanElement>(null);
+  const tabBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const tabSpringRef = useRef({ pos: 0, vel: 0, target: 0, ready: false });
+  const tabRafRef = useRef<number | null>(null);
+
+  const isValidHttpsMirror = (raw?: string): boolean => {
+    const s = (raw ?? '').trim();
+    if (!s) return true;
+    try {
+      const u = new URL(s);
+      return u.protocol === 'https:' && !u.username && !u.password && !!u.hostname;
+    } catch {
+      return false;
+    }
+  };
+
+  const persistNow = useCallback(
+    (next: Settings, opts?: { silentError?: boolean }): Promise<boolean> => {
+      window.clearTimeout(debounceRef.current);
+      dirtyTextRef.current = false;
+      formRef.current = next;
+      setForm(next);
+
+      if (!isValidHttpsMirror(next.updateMirrorUrl)) {
+        const msg = '加速镜像地址格式无效，请输入完整的 https:// 域名（或留空）';
+        setSaveState('error');
+        setSaveErr(msg);
+        if (!opts?.silentError) {
+          toast_(`保存失败：${msg}`);
+        }
+        return Promise.resolve(false);
+      }
+
+      // custom 模式若 URL 尚未输入完整，打字防抖期间暂不弹窗报错；主动保存/关闭时明确提醒
+      if (next.mode === 'custom' && !isLikelyValidUrl(next.baseUrl)) {
+        const msg = next.baseUrl.trim()
+          ? '请输入完整的 https:// 或本机 http://127.0.0.1 地址'
+          : '请填写完整的 AI 接口地址，或切回自动推荐模式';
+        setSaveState(opts?.silentError ? 'idle' : 'error');
+        setSaveErr(next.baseUrl.trim() || !opts?.silentError ? msg : null);
+        if (!opts?.silentError) {
+          toast_(`未保存：${msg}`);
+        }
+        return Promise.resolve(false);
+      }
+      if (
+        (next.mode === 'magpie' || next.mode === 'ccswitch' || next.mode === 'ollama' || next.mode === 'lmstudio') &&
+        next.baseUrl.trim() &&
+        !isLikelyValidUrl(next.baseUrl)
+      ) {
+        const msg = '本机网关地址格式有误，请输入完整地址或留空使用默认端口';
+        setSaveState(opts?.silentError ? 'idle' : 'error');
+        setSaveErr(msg);
+        if (!opts?.silentError) {
+          toast_(`未保存：${msg}`);
+        }
+        return Promise.resolve(false);
+      }
+
+      const myVer = ++saveVerRef.current;
+      setSaveState('saving');
+      setSaveErr(null);
+
+      let outcome = false;
+      const job = saveChainRef.current.then(async () => {
+        try {
+          const saved = await saveSettings(next);
+          outcome = true;
+          if (myVer === saveVerRef.current) {
+            setForm((cur) => {
+              const merged: Settings = {
+                ...cur,
+                hasApiKey: saved.hasApiKey,
+                apiKeyHint: saved.apiKeyHint,
+                apiKey: cur.apiKey === next.apiKey ? '' : cur.apiKey,
+                clearApiKey: false,
+                theme: normalizeTheme(saved.theme),
+              };
+              formRef.current = merged;
+              return merged;
+            });
+            setSaveState('saved');
+            window.clearTimeout(savedBadgeTimerRef.current);
+            savedBadgeTimerRef.current = window.setTimeout(() => {
+              setSaveState((cur) => (cur === 'saved' ? 'idle' : cur));
+            }, 2200);
+          }
+        } catch (e) {
+          outcome = false;
+          if (myVer === saveVerRef.current) {
+            const msg = String(e);
+            setSaveState('error');
+            setSaveErr(msg);
+            if (!opts?.silentError) {
+              toast_(`保存失败：${msg}`);
+            }
+          }
+        }
+      });
+      saveChainRef.current = job;
+      return job.then(() => outcome);
+    },
+    [saveSettings, toast_],
+  );
+
+  const scheduleTextPersist = useCallback(
+    (next: Settings) => {
+      formRef.current = next;
+      setForm(next);
+      dirtyTextRef.current = true;
+      window.clearTimeout(debounceRef.current);
+      debounceRef.current = window.setTimeout(() => {
+        void persistNow(formRef.current, { silentError: true });
+      }, 480);
+    },
+    [persistNow],
+  );
+
+  const flushPendingText = useCallback((): Promise<boolean> => {
+    if (!dirtyTextRef.current) return Promise.resolve(true);
+    window.clearTimeout(debounceRef.current);
+    return persistNow(formRef.current, { silentError: false });
+  }, [persistNow]);
+
+  const handleClose = useCallback(() => {
+    if (dirtyTextRef.current) {
+      void flushPendingText().then((ok) => {
+        if (ok) {
+          showSettings(false);
+        }
+      });
+      return;
+    }
+    if (saveState === 'error' || saveErr) {
+      toast_('未通过校验的修改未保存，已保留上次有效配置');
+    }
+    showSettings(false);
+  }, [flushPendingText, saveErr, saveState, showSettings, toast_]);
+
   useEffect(() => {
-    if (!on) return;
+    if (!on) {
+      tabSpringRef.current.ready = false;
+      return;
+    }
     if (settings) {
-      setForm({
+      const initForm: Settings = {
         ...DEFAULTS,
         ...settings,
         theme: normalizeTheme(settings.theme),
         minimizeToTray: settings.minimizeToTray ?? true,
+        updateMirrorUrl: settings.updateMirrorUrl ?? '',
         customRules: settings.customRules ?? [],
-      });
+      };
+      formRef.current = initForm;
+      setForm(initForm);
     }
     setProbe(null);
     setProbedModels(null);
-    // 仅在打开设置弹窗时初始化表单，避免切换皮肤时冲掉尚未保存的其他改动
+    setSaveState('idle');
+    setSaveErr(null);
+    dirtyTextRef.current = false;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [on]);
 
   useEffect(() => {
     if (!on) return;
-    setForm((f) => (f.theme === theme ? f : { ...f, theme }));
+    setForm((f) => {
+      if (f.theme === theme) return f;
+      const next = { ...f, theme };
+      formRef.current = next;
+      return next;
+    });
   }, [on, theme]);
 
   useEffect(() => {
     if (!on) return;
     setTab(settingsTab);
-    refreshAgents();
+    void refreshAgents();
     api.settingsPath().then(setCfgPath).catch(() => {});
+    api.logDir().then(setLDir).catch(() => {});
+    api.getAutostart().then(setAutostart).catch(() => {});
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (document.querySelector('.mp-pop, .ec-pop')) return;
-      showSettings(false);
+      if (document.querySelector('.mp-pop, .eff-card')) return;
+      handleClose();
     };
     document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [on, settingsTab, refreshAgents, showSettings]);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      window.clearTimeout(debounceRef.current);
+      window.clearTimeout(savedBadgeTimerRef.current);
+    };
+  }, [on, settingsTab, refreshAgents, handleClose]);
 
   useEffect(() => {
     if (!on || tab !== 'history') return;
@@ -132,17 +398,134 @@ export function SettingsPage() {
     api.journalPath().then(setJPath).catch(() => {});
   }, [on, tab, loadJournal]);
 
-  const set = <K extends keyof Settings>(k: K, v: Settings[K]) =>
-    setForm((f) => ({ ...f, [k]: v }));
+  useEffect(() => {
+    if (!on) return;
+    let alive = true;
+    let unlisten: (() => void) | undefined;
+    api
+      .onUpdateProgress((p) => {
+        if (alive) setUpdateProg(p);
+      })
+      .then((u) => {
+        if (alive) unlisten = u;
+        else u();
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, [on]);
+
+  // 左侧导航弹簧滑块：基于 offsetTop 布局坐标计算，彻底免疫弹窗入场 scale() 缩放动画导致的位移偏移
+  useLayoutEffect(() => {
+    if (!on) return;
+    const nav = tabsNavRef.current;
+    const pill = tabPillRef.current;
+    const btn = tabBtnRefs.current[tab];
+    if (!nav || !pill || !btn) return;
+    let targetY = 0;
+    let el: HTMLElement | null = btn;
+    while (el && el !== nav) {
+      targetY += el.offsetTop;
+      el = el.offsetParent as HTMLElement | null;
+    }
+    const h = btn.offsetHeight || 34;
+    const st = tabSpringRef.current;
+    st.target = targetY;
+    pill.style.height = `${h}px`;
+    pill.style.opacity = '1';
+
+    if (!st.ready || prefersReducedMotion()) {
+      st.pos = targetY;
+      st.vel = 0;
+      st.ready = true;
+      pill.style.transform = `translate3d(0, ${targetY.toFixed(1)}px, 0)`;
+      return;
+    }
+
+    let last = performance.now();
+    const tick = (now: number) => {
+      const dt = (now - last) / 1000;
+      last = now;
+      const next = stepSpring(st, st.target, dt, 460, 32);
+      st.pos = next.pos;
+      st.vel = next.vel;
+      const { sx: stretchY, sy: squashX } = stretchFromVelocity(next.vel / 55, 0.13);
+      pill.style.transform = `translate3d(0, ${next.pos.toFixed(2)}px, 0) scaleY(${stretchY.toFixed(4)}) scaleX(${squashX.toFixed(4)})`;
+      if (!next.settled) {
+        tabRafRef.current = requestAnimationFrame(tick);
+      } else {
+        pill.style.transform = `translate3d(0, ${st.target.toFixed(1)}px, 0)`;
+        tabRafRef.current = null;
+      }
+    };
+    if (tabRafRef.current === null) {
+      tabRafRef.current = requestAnimationFrame(tick);
+    }
+    return () => {
+      if (tabRafRef.current !== null) {
+        cancelAnimationFrame(tabRafRef.current);
+        tabRafRef.current = null;
+      }
+    };
+  }, [on, tab]);
+
+  const handleCheckUpdate = async () => {
+    if (checkingUpdate || applyingUpdate) return;
+    flushPendingText();
+    setCheckingUpdate(true);
+    setUpdateErr(null);
+    setUpdateProg(null);
+    try {
+      const res = await api.checkUpdate(formRef.current.updateMirrorUrl?.trim() || undefined);
+      setUpdateInfo(res);
+      if (res.hasUpdate) {
+        toast_(`发现新版本 ${res.tag}（${res.sourceLabel}）`);
+      } else {
+        toast_(`当前已是最新版本 v${res.currentVersion}`);
+      }
+    } catch (e) {
+      setUpdateErr(String(e));
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleApplyUpdate = async () => {
+    if (!updateInfo || !updateInfo.downloadUrl || applyingUpdate) return;
+    setApplyingUpdate(true);
+    setUpdateErr(null);
+    setUpdateProg({ phase: 'downloading', downloadedBytes: 0, totalBytes: updateInfo.sizeBytes, percent: 0 });
+    try {
+      const res = await api.downloadAndApplyUpdate({
+        downloadUrl: updateInfo.downloadUrl,
+        expectedSha256: updateInfo.sha256,
+        fileName: updateInfo.fileName,
+        installKind: updateInfo.installKind,
+        mirrorOverride: formRef.current.updateMirrorUrl?.trim() || undefined,
+      });
+      toast_(res.message);
+    } catch (e) {
+      setUpdateErr(String(e));
+      setUpdateProg(null);
+    } finally {
+      setApplyingUpdate(false);
+    }
+  };
+
+  const updateAndSave = <K extends keyof Settings>(k: K, v: Settings[K]): Promise<boolean> => {
+    return persistNow({ ...formRef.current, [k]: v });
+  };
 
   const addWhitelist = () => {
     const v = wlInput.trim().replace(/^"|"$/g, '');
     if (!v || form.whitelist.some((x) => x.toLowerCase() === v.toLowerCase())) return;
-    set('whitelist', [...form.whitelist, v]);
+    void updateAndSave('whitelist', [...form.whitelist, v]);
     setWlInput('');
   };
 
-  const addCustomRule = () => {
+  const addCustomRule = async () => {
     const name = rName.trim();
     const patterns = rPattern
       .split(/[;\n]+/)
@@ -152,6 +535,7 @@ export function SettingsPage() {
       toast_('请填写规则名称与至少一条路径模式');
       return;
     }
+    const prevRules = formRef.current.customRules;
     const rule: CustomRule = {
       id: `custom_${Date.now()}`,
       name,
@@ -163,26 +547,69 @@ export function SettingsPage() {
       why: rWhy.trim(),
       enabled: true,
     };
-    set('customRules', [...form.customRules, rule]);
+    const ok = await updateAndSave('customRules', [...prevRules, rule]);
+    if (!ok) {
+      const reverted = { ...formRef.current, customRules: prevRules };
+      formRef.current = reverted;
+      setForm(reverted);
+      return;
+    }
     setRName('');
     setRPattern('');
     setRDays('0');
     setRContains('');
     setRWhy('');
-    toast_('已加入规则列表，点击右上角「保存」并重新扫描生效');
+    toast_('规则已自动保存，重新扫描即可生效');
+  };
+
+  const handleRefreshAgents = async () => {
+    if (refreshingAgents) return;
+    setRefreshingAgents(true);
+    try {
+      await refreshAgents();
+      toast_('已重新探测本机 AI 工具与模型档位');
+    } finally {
+      setRefreshingAgents(false);
+    }
   };
 
   const test = async () => {
+    flushPendingText();
     setTesting(true);
     setProbe(null);
     try {
-      const r = await api.probe(form.baseUrl, form.apiKey);
+      const cur = formRef.current;
+      const targetUrl =
+        cur.baseUrl.trim() ||
+        (cur.mode === 'magpie'
+          ? agents.find((a) => a.id === 'magpie')?.endpoint || MAGPIE_URL
+          : cur.mode === 'ccswitch'
+            ? agents.find((a) => a.id === 'ccswitch')?.endpoint || CCSWITCH_URL
+            : cur.mode === 'ollama'
+              ? OLLAMA_URL
+              : cur.mode === 'lmstudio'
+                ? LMSTUDIO_URL
+                : '');
+      const hasSaved = !!cur.hasApiKey && !cur.clearApiKey;
+      const effectiveKey =
+        cur.apiKey.trim() ||
+        (hasSaved
+          ? ''
+          : cur.mode === 'magpie'
+            ? 'magpie'
+            : cur.mode === 'ccswitch'
+              ? 'PROXY_MANAGED'
+              : '');
+      const r = await api.probe(targetUrl, effectiveKey);
       if (r.ok) {
         setProbedModels(r.models);
         const withTools = r.models.filter((m) => m.tools).length;
         setProbe({
           ok: true,
-          text: `连接成功 · ${r.models.length} 个模型，其中 ${withTools} 个支持工具调用`,
+          text:
+            r.models.length === 0 && r.error
+              ? r.error
+              : `连接成功 · 共 ${r.models.length} 个模型，其中 ${withTools} 个支持工具调用`,
         });
       } else {
         setProbedModels([]);
@@ -195,18 +622,21 @@ export function SettingsPage() {
     }
   };
 
-  const save = async () => {
-    if (saving) return;
-    setSaving(true);
+  const toggleAutostart = async (next: boolean) => {
+    if (autostartBusy) return;
+    setAutostartBusy(true);
     try {
-      const p = await saveSettings(form);
-      setCfgPath(p);
-      setProbedModels(null);
-      toast_('设置已保存');
+      const actual = await api.setAutostart(next);
+      setAutostart(actual);
+      toast_(
+        actual
+          ? '已开启开机静默自启：下次开机自动驻留托盘，不弹窗'
+          : '已关闭开机自动启动',
+      );
     } catch (e) {
-      toast_(`保存失败：${String(e)}`);
+      toast_(String(e));
     } finally {
-      setSaving(false);
+      setAutostartBusy(false);
     }
   };
 
@@ -240,770 +670,1403 @@ export function SettingsPage() {
 
   if (!on) return null;
 
+  const activeTabInfo = ALL_TABS.find((t) => t.id === tab) ?? ALL_TABS[0];
+
   return (
-    <div className="modal-mask" onClick={() => showSettings(false)}>
-      <div className="settings-frame popover-surface" onClick={(e) => e.stopPropagation()}>
-        <div className="shead">
-          <div className="stitle">
-            <h2>设置</h2>
-          </div>
-          <div className="shead-acts">
-            <LiquidButton variant="glass" size="sm" onClick={() => showSettings(false)}>
-              关闭
-            </LiquidButton>
-            <LiquidButton variant="primary" size="sm" onClick={save}>
-              保存
-            </LiquidButton>
-          </div>
-        </div>
-
+    <div className="modal-mask" onClick={handleClose}>
+      <div
+        className="settings-frame popover-surface"
+        role="dialog"
+        aria-modal="true"
+        aria-label="设置"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="sbody">
-          <div className="stabs">
-            {TABS.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                className={tab === t.id ? 'on' : ''}
-                onClick={() => setTab(t.id)}
-              >
-                <Icon name={t.icon} />
-                <span>{t.name}</span>
-              </button>
-            ))}
-          </div>
+          <aside className="stabs-wrap">
+            <div className="stabs-brand">
+              <h2>设置</h2>
+              <span className="stabs-sub">修改即刻生效</span>
+            </div>
 
-          <div className="spage" key={tab}>
-            {tab === 'appearance' ? (
-              <section className="ssec glass-sheet">
-                <h3>毛玻璃外观</h3>
-                <p className="desc">
-                  默认「晨雾瓷白」。以下 5 套纯正磨砂主题点击即刻生效并自动保存到配置文件。
-                </p>
-                <div className="skin-grid">
-                  {SKIN_ORDER.map((id) => {
-                    const sk = SKINS[id];
-                    const active = theme === id;
-                    return (
-                      <button
-                        key={id}
-                        type="button"
-                        className={`skin-thumb ${active ? 'on' : ''}`}
-                        onClick={() => {
-                          set('theme', id);
-                          setTheme(id);
-                        }}
-                      >
-                        <div className="skin-stage" style={{ background: sk.previewBg }}>
-                          <div
-                            className="skin-mini-win"
-                            style={{
-                              background: sk.previewWinBg,
-                              border: `1px solid ${sk.previewBorder}`,
+            <div className="stabs" ref={tabsNavRef}>
+              <span className="stabs-pill" ref={tabPillRef} aria-hidden="true" />
+              {TAB_GROUPS.map((grp) => (
+                <div className="stabs-group" key={grp.cap}>
+                  <div className="stabs-cap">{grp.cap}</div>
+                  {grp.items.map((t) => (
+                    <button
+                      key={t.id}
+                      ref={(el) => {
+                        tabBtnRefs.current[t.id] = el;
+                      }}
+                      type="button"
+                      className={tab === t.id ? 'on' : ''}
+                      onClick={() => {
+                        flushPendingText();
+                        setTab(t.id);
+                      }}
+                    >
+                      <Icon name={t.icon} />
+                      <span>{t.name}</span>
+                    </button>
+                  ))}
+                </div>
+              ))}
+            </div>
+          </aside>
+
+          <div className="smain">
+            <div className="shead">
+              <div className="stitle">
+                <h3>{activeTabInfo.name}</h3>
+                <span>{activeTabInfo.desc}</span>
+              </div>
+              <div className="shead-acts">
+                <span className={`autosave-pill ${saveState}`} title={saveErr ?? '所有更改自动即时保存'}>
+                  <i className="autosave-dot" />
+                  {saveState === 'saving'
+                    ? '保存中…'
+                    : saveState === 'saved'
+                      ? '已自动保存'
+                      : saveState === 'error'
+                        ? '待修正'
+                        : '实时自动保存'}
+                </span>
+                <button
+                  type="button"
+                  className="sclose-btn"
+                  onClick={handleClose}
+                  title="关闭设置 (Esc)"
+                  aria-label="关闭设置"
+                >
+                  <Icon name="close" />
+                </button>
+              </div>
+            </div>
+
+            {saveErr ? <div className="s-inline-warn">{saveErr}</div> : null}
+
+            <div className="spage" key={tab}>
+              {tab === 'appearance' ? (
+                <>
+                  <section className="ssec glass-sheet">
+                    <div className="ssec-head">
+                      <div>
+                        <h4>材质皮肤</h4>
+                        <p className="desc">点击即刻切换，覆盖主窗、弹窗与悬浮内存加速窗。</p>
+                      </div>
+                      <span className="ssec-meta">{SKIN_ORDER.length} 套主题</span>
+                    </div>
+                    <div className="skin-grid">
+                      {SKIN_ORDER.map((id) => {
+                        const sk = SKINS[id];
+                        const active = theme === id;
+                        return (
+                          <HoloFoilCard
+                            key={id}
+                            as="button"
+                            maxDeg={2.8}
+                            foil={id === 'lacquer-gold' ? 'gold' : 'subtle'}
+                            className={`skin-thumb ${active ? 'on' : ''}`}
+                            onClick={() => {
+                              const next = { ...formRef.current, theme: id };
+                              formRef.current = next;
+                              setForm(next);
+                              saveChainRef.current = saveChainRef.current.then(() =>
+                                setTheme(id).catch(() => {}),
+                              );
                             }}
                           >
-                            <div
-                              style={{
-                                background: sk.previewSideBg,
-                                borderRight: `1px solid ${sk.previewLine}`,
-                                padding: 7,
-                              }}
-                            >
+                            <div className="skin-stage" style={{ background: sk.previewBg }}>
                               <div
+                                className="skin-mini-win"
                                 style={{
-                                  height: 6,
-                                  borderRadius: 2,
-                                  background: sk.previewMainBg,
-                                  marginBottom: 4,
-                                }}
-                              />
-                              <div
-                                style={{
-                                  height: 4,
-                                  width: '72%',
-                                  borderRadius: 2,
-                                  background: sk.previewLine,
-                                  marginBottom: 3,
-                                }}
-                              />
-                              <div
-                                style={{
-                                  height: 4,
-                                  width: '58%',
-                                  borderRadius: 2,
-                                  background: sk.previewLine,
-                                }}
-                              />
-                            </div>
-                            <div style={{ background: sk.previewMainBg, padding: 7 }}>
-                              <div
-                                style={{
-                                  display: 'flex',
-                                  justifyContent: 'space-between',
-                                  marginBottom: 6,
+                                  background: sk.previewWinBg,
+                                  border: `1px solid ${sk.previewBorder}`,
                                 }}
                               >
                                 <div
                                   style={{
-                                    height: 8,
-                                    width: '36%',
-                                    borderRadius: 2,
-                                    background: sk.previewAccent,
+                                    background: sk.previewSideBg,
+                                    borderRight: `1px solid ${sk.previewLine}`,
+                                    padding: 6,
                                   }}
-                                />
+                                >
+                                  <div
+                                    style={{
+                                      height: 5,
+                                      borderRadius: 2,
+                                      background: sk.previewMainBg,
+                                      marginBottom: 4,
+                                    }}
+                                  />
+                                  <div
+                                    style={{
+                                      height: 3.5,
+                                      width: '72%',
+                                      borderRadius: 2,
+                                      background: sk.previewLine,
+                                      marginBottom: 3,
+                                    }}
+                                  />
+                                  <div
+                                    style={{
+                                      height: 3.5,
+                                      width: '55%',
+                                      borderRadius: 2,
+                                      background: sk.previewLine,
+                                    }}
+                                  />
+                                </div>
+                                <div style={{ background: sk.previewMainBg, padding: 6 }}>
+                                  <div
+                                    style={{
+                                      display: 'flex',
+                                      justifyContent: 'space-between',
+                                      marginBottom: 5,
+                                    }}
+                                  >
+                                    <div
+                                      style={{
+                                        height: 7,
+                                        width: '38%',
+                                        borderRadius: 2,
+                                        background: sk.previewAccent,
+                                      }}
+                                    />
+                                    <div
+                                      style={{
+                                        height: 7,
+                                        width: '24%',
+                                        borderRadius: 3,
+                                        background: sk.previewAccent,
+                                      }}
+                                    />
+                                  </div>
+                                  <div
+                                    style={{
+                                      height: 30,
+                                      borderRadius: 4,
+                                      border: `1px solid ${sk.previewLine}`,
+                                    }}
+                                  />
+                                </div>
                                 <div
                                   style={{
-                                    height: 8,
-                                    width: '26%',
-                                    borderRadius: 3,
-                                    background: sk.previewAccent,
+                                    background: sk.previewSideBg,
+                                    borderLeft: `1px solid ${sk.previewLine}`,
                                   }}
                                 />
                               </div>
-                              <div
-                                style={{
-                                  height: 36,
-                                  borderRadius: 4,
-                                  border: `1px solid ${sk.previewLine}`,
-                                }}
-                              />
                             </div>
-                            <div
-                              style={{
-                                background: sk.previewSideBg,
-                                borderLeft: `1px solid ${sk.previewLine}`,
-                              }}
-                            />
-                          </div>
-                        </div>
-                        <div className="skin-meta">
-                          <div className="skin-meta-top">
-                            <b>
-                              {sk.code} · {sk.name}
-                            </b>
-                            {active ? <em>当前</em> : null}
-                          </div>
-                          <span>{sk.desc}</span>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-            ) : null}
-
-            {tab === 'appearance' ? (
-              <section className="ssec glass-sheet">
-                <div className="switch-row">
-                  <div>
-                    <b>关闭主窗口时隐藏到系统托盘</b>
-                    <span>保持「内存加速」常驻任务栏托盘，左键托盘秒弹悬浮加速小窗，右键可彻底退出</span>
-                  </div>
-                  <LiquidSwitch
-                    label="关闭主窗口时隐藏到系统托盘"
-                    checked={form.minimizeToTray ?? true}
-                    onChange={(v) => setForm({ ...form, minimizeToTray: v })}
-                  />
-                </div>
-              </section>
-            ) : null}
-
-            {tab === 'agent' ? (
-              (() => {
-                const autoTarget = resolveActiveProvider({ mode: 'auto', baseUrl: '' }, agents);
-                const formActive = resolveActiveProvider(form, agents);
-                const visibleAgents = agents;
-                const pickMode = (mode: AiMode) => {
-                  setProbe(null);
-                  setProbedModels(null);
-                  setForm((f) => ({
-                    ...f,
-                    mode,
-                    baseUrl: mode === 'ollama' ? OLLAMA_URL : f.baseUrl,
-                    model: mode === f.mode ? f.model : '',
-                  }));
-                };
-                return (
-                  <>
-                    <section className="ssec glass-sheet">
-                      <h3>选择 AI 来源（即开即用）</h3>
-                      <p className="desc">
-                        默认自动复用你电脑里已安装的本地 AI，无需手动填接口；AI 始终只读，不会自动删改任何文件。点选后点击右上角「保存」生效。
-                      </p>
-                      <div className="agents">
-                        <button
-                          type="button"
-                          className={`acard span2 ${autoTarget.connected ? 'found' : ''} ${form.mode === 'auto' ? 'selected' : ''}`}
-                          onClick={() => pickMode('auto')}
-                        >
-                          <div className="t">
-                            <i />
-                            <span>自动选择（推荐）</span>
-                            {form.mode === 'auto' ? <em>当前</em> : null}
-                          </div>
-                          <div className="d">
-                            {autoTarget.connected
-                              ? `当前自动使用：${autoTarget.label}（有可用的 Codex / Claude / Ollama 会自动接上）`
-                              : '暂未检测到本机可用的 Codex、Claude Code 或 Ollama，可选下方「自定义接口」'}
-                          </div>
-                        </button>
-
-                        {visibleAgents.map((a) => {
-                          const selected = form.mode === a.id;
-                          return (
-                            <button
-                              key={a.id}
-                              type="button"
-                              className={`acard ${a.found ? 'found' : ''} ${selected ? 'selected' : ''}`}
-                              onClick={() => pickMode(a.id as AiMode)}
-                            >
-                              <div className="t">
-                                <i />
-                                <span>{a.name}</span>
-                                {selected ? <em>当前</em> : null}
+                            <div className="skin-meta">
+                              <div className="skin-meta-top">
+                                <b>
+                                  {sk.code} · {sk.name}
+                                </b>
+                                {active ? <em>使用中</em> : null}
                               </div>
-                              <div className="d">{a.detail}</div>
-                            </button>
-                          );
-                        })}
-
-                        <button
-                          type="button"
-                          className={`acard ${form.mode === 'custom' && form.baseUrl.trim() ? 'found' : ''} ${form.mode === 'custom' ? 'selected' : ''}`}
-                          onClick={() => pickMode('custom')}
-                        >
-                          <div className="t">
-                            <i />
-                            <span>自定义接口</span>
-                            {form.mode === 'custom' ? <em>当前</em> : null}
-                          </div>
-                          <div className="d">接入 DeepSeek、Kimi、OpenAI 等兼容接口</div>
-                        </button>
-
-                        <button
-                          type="button"
-                          className={`acard ${form.mode === 'offline' ? 'selected' : ''}`}
-                          onClick={() => pickMode('offline')}
-                        >
-                          <div className="t">
-                            <i />
-                            <span>关闭 AI 助手</span>
-                            {form.mode === 'offline' ? <em>当前</em> : null}
-                          </div>
-                          <div className="d">纯本地离线使用，清理与卸载搬家不受影响</div>
-                        </button>
-                      </div>
-                    </section>
-
-                    {form.mode !== 'custom' && formActive.kind === 'http' && models.length > 0 ? (
-                      <section className="ssec glass-sheet">
-                        <h3>默认模型与推理强度</h3>
-                        <p className="desc">留空则由 {formActive.label} 自动挑选合适模型。</p>
-                        <div className="modelrow">
-                          <ModelPicker
-                            value={form.model}
-                            models={models}
-                            onChange={(id) => set('model', id)}
-                          />
-                          {(() => {
-                            const cur = form.model
-                              ? models.find((m) => m.id === form.model)
-                              : (models.find((m) => m.reasoning && m.reasoningLevels.length > 0) ??
-                                models[0]);
-                            return cur && cur.reasoning && cur.reasoningLevels.length > 0 ? (
-                              <EffortControl
-                                levels={cur.reasoningLevels}
-                                value={form.reasoningEffort}
-                                modelLabel={cur.label}
-                                onChange={(e) => set('reasoningEffort', e)}
-                              />
-                            ) : null;
-                          })()}
-                        </div>
-                      </section>
-                    ) : null}
-
-                    {form.mode === 'custom' ? (
-                      <section className="ssec glass-sheet">
-                        <h3>自定义接口配置</h3>
-                        <p className="desc">填写兼容 OpenAI 格式的接口地址与密钥（远程地址需使用 HTTPS）。</p>
-                        <div className="field">
-                          <label>接口地址</label>
-                          <input
-                            className="finp"
-                            value={form.baseUrl}
-                            onChange={(e) => {
-                              const nextUrl = e.target.value;
-                              let hostChanged = false;
-                              try {
-                                const oldOrigin = new URL(form.baseUrl.trim()).origin.toLowerCase();
-                                const newOrigin = new URL(nextUrl.trim()).origin.toLowerCase();
-                                hostChanged = oldOrigin !== newOrigin;
-                              } catch {
-                                /* 用户尚在输入不完整地址时不误清 */
-                              }
-                              setForm((f) => ({
-                                ...f,
-                                baseUrl: nextUrl,
-                                apiKey: hostChanged && f.apiKey ? '' : f.apiKey,
-                              }));
-                              if (hostChanged && form.apiKey) {
-                                setProbe(null);
-                                setProbedModels(null);
-                                toast_('接口域名已变更，为防止密钥误发已自动清空旧 API Key');
-                              }
-                            }}
-                            placeholder="例如 https://api.deepseek.com/v1"
-                          />
-                        </div>
-                        <div className="field">
-                          <label>API Key（密钥）</label>
-                          <input
-                            className="finp"
-                            type="password"
-                            value={form.apiKey}
-                            onChange={(e) => set('apiKey', e.target.value)}
-                            placeholder="填入服务商提供的密钥，本机服务可留空"
-                          />
-                        </div>
-                        <div className="field">
-                          <label>默认模型与推理强度</label>
-                          <div className="modelrow">
-                            <ModelPicker
-                              value={form.model}
-                              models={probedModels ?? (settings?.mode === 'custom' ? models : [])}
-                              onChange={(id) => set('model', id)}
-                            />
-                            {(() => {
-                              const avail = probedModels ?? (settings?.mode === 'custom' ? models : []);
-                              const cur = form.model
-                                ? avail.find((m) => m.id === form.model)
-                                : (avail.find((m) => m.reasoning && m.reasoningLevels.length > 0) ??
-                                  avail[0]);
-                              return cur && cur.reasoning && cur.reasoningLevels.length > 0 ? (
-                                <EffortControl
-                                  levels={cur.reasoningLevels}
-                                  value={form.reasoningEffort}
-                                  modelLabel={cur.label}
-                                  onChange={(e) => set('reasoningEffort', e)}
-                                />
-                              ) : null;
-                            })()}
-                          </div>
-                        </div>
-                        <div className="probe">
-                          <LiquidButton variant="glass" size="sm" onClick={test} disabled={testing}>
-                            <Icon name="plug" />
-                            {testing ? '测试中…' : '测试连接'}
-                          </LiquidButton>
-                          {probe ? (
-                            <span className={probe.ok ? 'ok' : 'bad'}>{probe.text}</span>
-                          ) : (
-                            <span>保存前可先测试连通性并拉取可用模型</span>
-                          )}
-                        </div>
-                      </section>
-                    ) : null}
-                  </>
-                );
-              })()
-            ) : null}
-
-            {tab === 'scan' ? (
-              <>
-                <section className="ssec glass-sheet">
-                  <h3>删除方式</h3>
-                  <p className="desc">
-                    彻底删除会立即释放空间但不可还原；移入回收站可在清空前自行找回。
-                  </p>
-                  <div style={{ maxWidth: 280 }}>
-                    <LiquidSegmented
-                      height={32}
-                      value={form.deleteMode}
-                      onChange={(m) => set('deleteMode', m)}
-                      options={[
-                        { value: 'permanent', label: '彻底删除' },
-                        { value: 'recycle', label: '移入回收站' },
-                      ]}
-                    />
-                  </div>
-                </section>
-
-                <section className="ssec glass-sheet">
-                  <h3>扫描范围</h3>
-                  <div className="switch-row">
-                    <div>
-                      <b>顺便找出超过 500 MB 的大文件</b>
-                      <span>帮助你快速发现遗忘的大安装包、压缩包和视频（仅展示，不会自动勾选）。</span>
+                              <span>{sk.desc}</span>
+                            </div>
+                          </HoloFoilCard>
+                        );
+                      })}
                     </div>
-                    <LiquidSwitch
-                      checked={form.scanBigFiles}
-                      onChange={(v) => set('scanBigFiles', v)}
-                      label="扫描大文件"
-                    />
-                  </div>
-                </section>
+                  </section>
+                </>
+              ) : null}
 
-                <section className="ssec glass-sheet">
-                  <h3>路径白名单</h3>
-                  <p className="desc">命中白名单的目录与文件永不被扫描、查重或删除。</p>
-                  <div className="inline-row">
-                    <input
-                      className="finp sm"
-                      value={wlInput}
-                      onChange={(e) => setWlInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') addWhitelist();
-                      }}
-                      placeholder="例如 D:\重要资料"
-                    />
-                    <LiquidButton variant="glass" size="sm" onClick={addWhitelist}>
-                      添加
-                    </LiquidButton>
-                  </div>
-                  <div className="wl-list">
-                    {form.whitelist.length === 0 ? (
-                      <span className="muted-txt">暂无白名单路径</span>
-                    ) : (
-                      form.whitelist.map((w) => (
-                        <div className="wlitem" key={w}>
-                          <code>{w}</code>
+              {tab === 'agent' ? (
+                (() => {
+                  const autoTarget = resolveActiveProvider({ mode: 'auto', baseUrl: form.baseUrl }, agents);
+                  const formActive = resolveActiveProvider(form, agents);
+                  const httpPool = probedModels ?? (settings?.mode === form.mode ? models : []);
+                  const controls = resolveProviderModelControls(formActive, agents, httpPool, form.model);
+                  const activePreset = matchCloudPresetByUrl(form.baseUrl);
+                  const readyAgents = agents.filter((a) => a.found);
+                  const offlineAgents = agents.filter((a) => !a.found);
+
+                  const pickMode = (mode: AiMode) => {
+                    setProbe(null);
+                    setProbedModels(null);
+                    const magEp = agents.find((a) => a.id === 'magpie')?.endpoint || MAGPIE_URL;
+                    const ccsEp = agents.find((a) => a.id === 'ccswitch')?.endpoint || CCSWITCH_URL;
+                    const cur = formRef.current;
+                    const changed = mode !== cur.mode;
+                    const next: Settings = {
+                      ...cur,
+                      mode,
+                      baseUrl:
+                        mode === 'magpie'
+                          ? magEp
+                          : mode === 'ccswitch'
+                            ? ccsEp
+                            : mode === 'ollama'
+                              ? OLLAMA_URL
+                              : mode === 'lmstudio'
+                                ? LMSTUDIO_URL
+                                : cur.baseUrl,
+                      model: changed ? '' : cur.model,
+                      reasoningEffort: changed ? '' : cur.reasoningEffort,
+                    };
+                    persistNow(next);
+                  };
+
+                  const pickModel = (id: string) => {
+                    const nextCtrl = resolveProviderModelControls(formActive, agents, httpPool, id);
+                    const cleanId = id ? nextCtrl.canonicalModelId || id : '';
+                    const nextEff = sanitizeEffortForLevels(formRef.current.reasoningEffort, nextCtrl.effortLevels);
+                    persistNow({
+                      ...formRef.current,
+                      model: cleanId,
+                      reasoningEffort: nextEff,
+                    });
+                  };
+
+                  const pickEffort = (eff: string) => {
+                    persistNow({ ...formRef.current, reasoningEffort: eff });
+                  };
+
+                  const pickPreset = (preset: CloudPreset) => {
+                    let hostChanged = false;
+                    try {
+                      if (formRef.current.baseUrl.trim()) {
+                        hostChanged =
+                          new URL(formRef.current.baseUrl.trim()).origin.toLowerCase() !==
+                          new URL(preset.baseUrl).origin.toLowerCase();
+                      }
+                    } catch {
+                      hostChanged = true;
+                    }
+                    setProbe(null);
+                    setProbedModels(null);
+                    const cur = formRef.current;
+                    persistNow({
+                      ...cur,
+                      mode: 'custom',
+                      baseUrl: preset.baseUrl,
+                      model: preset.defaultModel || (hostChanged ? '' : cur.model),
+                      reasoningEffort: hostChanged ? '' : cur.reasoningEffort,
+                      apiKey: hostChanged ? '' : cur.apiKey,
+                      clearApiKey: hostChanged && cur.hasApiKey ? true : cur.clearApiKey,
+                    });
+                    toast_(`已切换至「${preset.name}」，贴入 API Key 后自动生效`);
+                  };
+
+                  const showModelRow =
+                    formActive.connected &&
+                    formActive.id !== 'offline' &&
+                    formActive.id !== 'none' &&
+                    (controls.models.length > 0 ||
+                      (controls.presets?.length ?? 0) > 0 ||
+                      formActive.id === 'custom' ||
+                      formActive.id === 'opencode');
+
+                  const currentAgentObj = agents.find((a) => a.id === formActive.id);
+
+                  return (
+                    <>
+                      {/* 顶部激活概览卡：一眼看清当前接管的 AI 引擎 + 直接切换模型和推理强度 */}
+                      <section className="ssec glass-sheet ai-hero-card">
+                        <div className="ai-hero-top">
+                          <div className="ai-hero-status">
+                            <span className={`ai-status-dot ${formActive.connected ? 'on' : ''}`} />
+                            <div>
+                              <div className="ai-hero-title">
+                                <b>
+                                  {form.mode === 'offline'
+                                    ? 'AI 助手已关闭（纯离线）'
+                                    : formActive.connected
+                                      ? formActive.label
+                                      : '暂未连接可用 AI'}
+                                </b>
+                                {form.mode === 'auto' && formActive.connected ? (
+                                  <span className="ai-hero-pill">自动接管</span>
+                                ) : null}
+                                {currentAgentObj && (currentAgentObj.catalog?.length ?? 0) > 0 ? (
+                                  <span className="ai-hero-pill subtle">
+                                    已同步 {currentAgentObj.catalog?.length} 个本机模型
+                                  </span>
+                                ) : null}
+                              </div>
+                              <p className="ai-hero-sub">
+                                {form.mode === 'offline'
+                                  ? '全部本地扫描、深度清理、软件卸载与内存加速 100% 照常可用'
+                                  : formActive.connected
+                                    ? '只读顾问模式 · 已自动读取本机配置与各模型真实推理强度档位'
+                                    : '请在下方选择本机已就绪工具，或一键启用豆包 / DeepSeek / 硅基流动等云端模型'}
+                              </p>
+                            </div>
+                          </div>
+                          <LiquidButton
+                            variant="glass"
+                            size="sm"
+                            disabled={refreshingAgents}
+                            onClick={() => void handleRefreshAgents()}
+                          >
+                            <Icon name="refresh" />
+                            {refreshingAgents ? '探测中…' : '刷新检测'}
+                          </LiquidButton>
+                        </div>
+
+                        {showModelRow ? (
+                          <div className="ai-hero-controls">
+                            <div className="ai-ctrl-lbl">当前模型与推理强度</div>
+                            <div className="modelrow wide">
+                              <ModelPicker
+                                value={controls.canonicalModelId}
+                                models={controls.models}
+                                defaultLabel={controls.effortModelLabel}
+                                presets={controls.presets}
+                                onChange={pickModel}
+                              />
+                              {controls.effortLevels.length > 0 ? (
+                                <EffortControl
+                                  levels={controls.effortLevels}
+                                  value={
+                                    sanitizeEffortForLevels(form.reasoningEffort, controls.effortLevels) ||
+                                    sanitizeEffortForLevels(controls.impliedEffort, controls.effortLevels)
+                                  }
+                                  defaultLevel={controls.defaultEffort}
+                                  modelLabel={controls.effortModelLabel}
+                                  onChange={pickEffort}
+                                />
+                              ) : (
+                                <span className="eff-na-tag" title="当前模型无多档推理强度配置">
+                                  固定推理
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        ) : null}
+                      </section>
+
+                      {/* 本机工具与网关：优先突出已就绪项，未就绪项折叠收纳，告别杂乱卡片墙 */}
+                      <section className="ssec glass-sheet">
+                        <div className="ssec-head">
+                          <div>
+                            <h4>本机 AI 工具与本地网关</h4>
+                            <p className="desc">
+                              点击即刻切换并自动保存；只读沙箱调用，绝不修改或删除你电脑中的任何文件。
+                            </p>
+                          </div>
+                          <span className="ssec-meta">
+                            已就绪 {readyAgents.length} / {agents.length}
+                          </span>
+                        </div>
+
+                        <div className="agents">
                           <button
                             type="button"
-                            className="mini-btn"
-                            onClick={() => set('whitelist', form.whitelist.filter((x) => x !== w))}
+                            className={`acard glow-card span2 ${autoTarget.connected ? 'found' : ''} ${form.mode === 'auto' ? 'selected' : ''}`}
+                            onClick={() => pickMode('auto')}
+                            onPointerMove={(e) => applyPointerGlow(e.currentTarget, e.clientX, e.clientY)}
                           >
-                            移除
+                            <div className="t">
+                              <i />
+                              <span>自动选择（推荐）</span>
+                              {form.mode === 'auto' ? <em>使用中</em> : null}
+                            </div>
+                            <div className="d">
+                              {autoTarget.connected
+                                ? `自动接管：${autoTarget.label} · 优先复用本机已登录 CLI，其次本地网关与已配云模型`
+                                : '暂未检测到本机 CLI 或运行中的本地网关，可在下方点选国产大模型一键预设'}
+                            </div>
+                          </button>
+
+                          {readyAgents.map((a) => {
+                            const selected = form.mode === a.id;
+                            return (
+                              <button
+                                key={a.id}
+                                type="button"
+                                className={`acard glow-card found ${selected ? 'selected' : ''}`}
+                                onClick={() => pickMode(a.id as AiMode)}
+                                onPointerMove={(e) => applyPointerGlow(e.currentTarget, e.clientX, e.clientY)}
+                              >
+                                <div className="t">
+                                  <i />
+                                  <span>{a.name}</span>
+                                  {selected ? <em>使用中</em> : null}
+                                </div>
+                                <div className="d">{a.detail}</div>
+                              </button>
+                            );
+                          })}
+
+                          <button
+                            type="button"
+                            className={`acard glow-card ${form.mode === 'offline' ? 'selected' : ''}`}
+                            onClick={() => pickMode('offline')}
+                            onPointerMove={(e) => applyPointerGlow(e.currentTarget, e.clientX, e.clientY)}
+                          >
+                            <div className="t">
+                              <i />
+                              <span>关闭 AI 助手（纯离线）</span>
+                              {form.mode === 'offline' ? <em>使用中</em> : null}
+                            </div>
+                            <div className="d">不连接任何 AI，扫描、深度清理、软件卸载与内存加速 100% 照常可用</div>
                           </button>
                         </div>
-                      ))
-                    )}
-                  </div>
-                </section>
-              </>
-            ) : null}
 
-            {tab === 'rules' ? (
-              <>
-                <section className="ssec glass-sheet">
-                  <h3>添加自定义清理目录</h3>
-                  <p className="desc">
-                    如果你有常用软件的固定缓存目录，可以在这里补充。为防误删，不允许添加盘符根目录或桌面、文档、下载等个人目录，且添加后默认不会自动勾选。
-                  </p>
-                  <div className="rule-grid">
-                    <div className="rule-field">
-                      <label>规则名称</label>
-                      <input
-                        className="finp sm"
-                        value={rName}
-                        onChange={(e) => setRName(e.target.value)}
-                        placeholder="例如 某播放器缓存"
-                      />
-                    </div>
-                    <div className="rule-field">
-                      <label>所属分类</label>
-                      <select
-                        className="finp sm"
-                        value={rCat}
-                        onChange={(e) => setRCat(e.target.value as 'sys' | 'app')}
-                      >
-                        <option value="app">软件缓存</option>
-                        <option value="sys">系统垃圾</option>
-                      </select>
-                    </div>
-                    <div className="rule-field">
-                      <label>提醒等级</label>
-                      <select
-                        className="finp sm"
-                        value={rRisk === 'suggest' ? 'suggest' : 'caution'}
-                        onChange={(e) => setRRisk(e.target.value as 'suggest' | 'caution')}
-                      >
-                        <option value="caution">谨慎清理</option>
-                        <option value="suggest">建议清理</option>
-                      </select>
-                    </div>
-                  </div>
-                  <div className="field" style={{ marginTop: 10 }}>
-                    <label>文件夹路径（多条用分号或换行隔开）</label>
-                    <input
-                      className="finp sm"
-                      value={rPattern}
-                      onChange={(e) => setRPattern(e.target.value)}
-                      placeholder="例如 D:\DownloadCache\temp"
-                    />
-                  </div>
-                  <div className="rule-grid" style={{ marginTop: 10 }}>
-                    <div className="rule-field">
-                      <label>仅清理几天前（0 表示不限）</label>
-                      <input
-                        className="finp sm"
-                        type="number"
-                        min={0}
-                        value={rDays}
-                        onChange={(e) => setRDays(e.target.value)}
-                        placeholder="0"
-                      />
-                    </div>
-                    <div className="rule-field">
-                      <label>文件名包含（可选）</label>
-                      <input
-                        className="finp sm"
-                        value={rContains}
-                        onChange={(e) => setRContains(e.target.value)}
-                        placeholder="例如 .log 或 .tmp"
-                      />
-                    </div>
-                    <div className="rule-field">
-                      <label>备注说明（可选）</label>
-                      <input
-                        className="finp sm"
-                        value={rWhy}
-                        onChange={(e) => setRWhy(e.target.value)}
-                        placeholder="例如 播放留下的临时缓冲"
-                      />
-                    </div>
-                  </div>
-                  <div style={{ marginTop: 14 }}>
-                    <LiquidButton variant="glass" size="sm" onClick={addCustomRule}>
-                      <Icon name="plus" />
-                      加入规则列表
-                    </LiquidButton>
-                  </div>
-                </section>
-
-                <section className="ssec glass-sheet">
-                  <h3>已添加规则（{form.customRules.length}）</h3>
-                  {form.customRules.length === 0 ? (
-                    <span className="muted-txt">暂未添加自定义规则，当前使用内置清理规则。</span>
-                  ) : (
-                    <div className="wl-list">
-                      {form.customRules.map((r) => (
-                        <div className="wlitem" key={r.id}>
-                          <div className="rule-meta">
-                            <b>{r.name}</b>
-                            <code>{r.patterns.join(' ; ')}</code>
+                        {offlineAgents.length > 0 ? (
+                          <div className="unavail-fold">
+                            <button
+                              type="button"
+                              className="unavail-toggle"
+                              onClick={() => setShowUnavailable((v) => !v)}
+                            >
+                              <span>
+                                未检测到或未启动的本机工具与网关（{offlineAgents.length}）
+                              </span>
+                              <Icon name="chev" className={showUnavailable ? 'rot-up' : ''} />
+                            </button>
+                            {showUnavailable ? (
+                              <div className="agents unavail-grid">
+                                {offlineAgents.map((a) => {
+                                  const selected = form.mode === a.id;
+                                  return (
+                                    <button
+                                      key={a.id}
+                                      type="button"
+                                      className={`acard muted ${selected ? 'selected' : ''}`}
+                                      onClick={() => pickMode(a.id as AiMode)}
+                                    >
+                                      <div className="t">
+                                        <i />
+                                        <span>{a.name}</span>
+                                        {selected ? <em>已选</em> : null}
+                                      </div>
+                                      <div className="d">{a.detail}</div>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            ) : null}
                           </div>
-                          <div className="row-btns">
-                            <LiquidSwitch
-                              checked={r.enabled}
-                              onChange={(v) =>
-                                set(
-                                  'customRules',
-                                  form.customRules.map((x) =>
-                                    x.id === r.id ? { ...x, enabled: v } : x,
-                                  ),
-                                )
-                              }
-                              label={r.name}
-                            />
+                        ) : null}
+                      </section>
+
+                      {/* 本地网关连接参数（仅在选定 Magpie / CC Switch / Ollama / LM Studio 时展示） */}
+                      {form.mode === 'magpie' || form.mode === 'ccswitch' ? (
+                        <section className="ssec glass-sheet">
+                          <div className="ssec-head">
+                            <div>
+                              <h4>
+                                {form.mode === 'magpie'
+                                  ? 'Magpie 本地网关 · 连接设置'
+                                  : 'CC Switch 本地代理 · 连接设置'}
+                              </h4>
+                              <p className="desc">
+                                {form.mode === 'magpie'
+                                  ? '已自动读取本机 Magpie 监听端口；留空令牌默认使用 magpie。'
+                                  : '已自动读取 CC Switch 本地代理端口；留空令牌默认由代理自动接管。'}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="field-grid2">
+                            <div className="field">
+                              <label>本机网关地址（Base URL）</label>
+                              <input
+                                className="finp"
+                                value={form.baseUrl}
+                                onChange={(e) =>
+                                  scheduleTextPersist({ ...formRef.current, baseUrl: e.target.value })
+                                }
+                                onBlur={flushPendingText}
+                                placeholder={form.mode === 'magpie' ? MAGPIE_URL : CCSWITCH_URL}
+                              />
+                            </div>
+                            <div className="field">
+                              <label>访问令牌（可选 · DPAPI 加密保存）</label>
+                              <div className="api-key-row">
+                                <input
+                                  className="finp"
+                                  type="password"
+                                  value={form.apiKey}
+                                  onChange={(e) =>
+                                    scheduleTextPersist({
+                                      ...formRef.current,
+                                      apiKey: e.target.value,
+                                      clearApiKey: false,
+                                    })
+                                  }
+                                  onBlur={flushPendingText}
+                                  placeholder={
+                                    form.hasApiKey && !form.clearApiKey
+                                      ? `已加密保存（${form.apiKeyHint || '受账户保护'}）`
+                                      : form.mode === 'magpie'
+                                        ? '留空默认用 magpie'
+                                        : '留空默认用 PROXY_MANAGED'
+                                  }
+                                />
+                                {form.hasApiKey && !form.clearApiKey ? (
+                                  <LiquidButton
+                                    variant="glass"
+                                    size="sm"
+                                    onClick={() => {
+                                      persistNow({ ...formRef.current, apiKey: '', clearApiKey: true });
+                                      toast_('已清除访问令牌');
+                                    }}
+                                  >
+                                    清除
+                                  </LiquidButton>
+                                ) : null}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="probe">
+                            <LiquidButton variant="glass" size="sm" onClick={test} disabled={testing}>
+                              <Icon name="plug" />
+                              {testing ? '测试中…' : '测试连接并刷新模型'}
+                            </LiquidButton>
+                            {probe ? (
+                              <span className={probe.ok ? 'ok' : 'bad'}>{probe.text}</span>
+                            ) : (
+                              <span>可即时拉取该网关全部模型与推理强度档位</span>
+                            )}
+                          </div>
+                        </section>
+                      ) : null}
+
+                      {/* 国产与主流云端模型预设 */}
+                      <section className="ssec glass-sheet">
+                        <div className="ssec-head">
+                          <div>
+                            <h4>国产与主流云端模型</h4>
+                            <p className="desc">
+                              一键填入兼容 OpenAI 格式的官方接口与推荐模型，贴入 API Key 自动加密保存。
+                            </p>
+                          </div>
+                        </div>
+                        <div className="preset-grid compact">
+                          {CLOUD_PRESETS.map((p) => {
+                            const selected = form.mode === 'custom' && activePreset?.id === p.id;
+                            return (
+                              <button
+                                key={p.id}
+                                type="button"
+                                className={`preset-card glow-card ${selected ? 'selected' : ''}`}
+                                onClick={() => pickPreset(p)}
+                                onPointerMove={(e) => applyPointerGlow(e.currentTarget, e.clientX, e.clientY)}
+                              >
+                                <div className="preset-top">
+                                  <b>{p.name}</b>
+                                  {p.badge ? <em>{p.badge}</em> : null}
+                                </div>
+                                <span>{p.desc}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {form.mode === 'custom' ? (
+                          <div className="cloud-cfg-box">
+                            <div className="preset-cfg-head">
+                              <div>
+                                <b>{activePreset ? `${activePreset.name} · 接口配置` : '自定义 OpenAI 兼容接口'}</b>
+                                <p className="desc" style={{ marginBottom: 0 }}>
+                                  {activePreset
+                                    ? activePreset.modelHint
+                                    : '远程地址需使用 HTTPS，本机代理支持 http://127.0.0.1。'}
+                                </p>
+                              </div>
+                              {activePreset?.keyUrl ? (
+                                <LiquidButton
+                                  variant="glass"
+                                  size="sm"
+                                  onClick={() =>
+                                    api
+                                      .openExternalUrl(activePreset.keyUrl)
+                                      .catch((e) => toast_(String(e)))
+                                  }
+                                >
+                                  <Icon name="external" />
+                                  获取 API Key
+                                </LiquidButton>
+                              ) : null}
+                            </div>
+
+                            <div className="field-grid2">
+                              <div className="field">
+                                <label>接口地址（Base URL）</label>
+                                <input
+                                  className="finp"
+                                  value={form.baseUrl}
+                                  onChange={(e) => {
+                                    const nextUrl = e.target.value;
+                                    let hostChanged = false;
+                                    try {
+                                      const oldOrigin = new URL(formRef.current.baseUrl.trim()).origin.toLowerCase();
+                                      const newOrigin = new URL(nextUrl.trim()).origin.toLowerCase();
+                                      hostChanged = oldOrigin !== newOrigin;
+                                    } catch {
+                                      /* 输入中暂不判定 */
+                                    }
+                                    scheduleTextPersist({
+                                      ...formRef.current,
+                                      baseUrl: nextUrl,
+                                      apiKey: hostChanged ? '' : formRef.current.apiKey,
+                                      clearApiKey:
+                                        hostChanged && formRef.current.hasApiKey
+                                          ? true
+                                          : formRef.current.clearApiKey,
+                                    });
+                                    if (hostChanged && (formRef.current.apiKey || formRef.current.hasApiKey)) {
+                                      setProbe(null);
+                                      setProbedModels(null);
+                                      toast_('接口域名已变更，已自动清空旧 API Key 以防误发');
+                                    }
+                                  }}
+                                  onBlur={flushPendingText}
+                                  placeholder="https://api.deepseek.com/v1"
+                                />
+                              </div>
+                              <div className="field">
+                                <label>API Key（Windows DPAPI 账户加密）</label>
+                                <div className="api-key-row">
+                                  <input
+                                    className="finp"
+                                    type="password"
+                                    value={form.apiKey}
+                                    onChange={(e) =>
+                                      scheduleTextPersist({
+                                        ...formRef.current,
+                                        apiKey: e.target.value,
+                                        clearApiKey: false,
+                                      })
+                                    }
+                                    onBlur={flushPendingText}
+                                    placeholder={
+                                      form.hasApiKey && !form.clearApiKey
+                                        ? `已加密保存（${form.apiKeyHint || '受账户保护'}）`
+                                        : '粘贴 API Key，输入后自动保存'
+                                    }
+                                  />
+                                  {form.hasApiKey && !form.clearApiKey ? (
+                                    <LiquidButton
+                                      variant="glass"
+                                      size="sm"
+                                      onClick={() => {
+                                        persistNow({ ...formRef.current, apiKey: '', clearApiKey: true });
+                                        toast_('已清除 API Key');
+                                      }}
+                                    >
+                                      清除
+                                    </LiquidButton>
+                                  ) : null}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="probe">
+                              <LiquidButton variant="glass" size="sm" onClick={test} disabled={testing}>
+                                <Icon name="plug" />
+                                {testing ? '测试中…' : '测试连接并拉取模型'}
+                              </LiquidButton>
+                              {probe ? (
+                                <span className={probe.ok ? 'ok' : 'bad'}>{probe.text}</span>
+                              ) : (
+                                <span>豆包火山方舟可在上方模型框直接输入接入点 ID（ep-...）</span>
+                              )}
+                            </div>
+                          </div>
+                        ) : null}
+                      </section>
+                    </>
+                  );
+                })()
+              ) : null}
+
+              {tab === 'scan' ? (
+                <>
+                  <section className="ssec glass-sheet setting-group">
+                    <div className="sg-row">
+                      <div className="sg-copy">
+                        <b>默认删除方式</b>
+                        <span>彻底删除会立即释放空间且不可还原；移入回收站可在清空前随时找回</span>
+                      </div>
+                      <div style={{ width: 210, flexShrink: 0 }}>
+                        <LiquidSegmented
+                          height={32}
+                          value={form.deleteMode}
+                          onChange={(m) => updateAndSave('deleteMode', m)}
+                          options={[
+                            { value: 'permanent', label: '彻底删除' },
+                            { value: 'recycle', label: '移入回收站' },
+                          ]}
+                        />
+                      </div>
+                    </div>
+                    <div className="sg-row">
+                      <div className="sg-copy">
+                        <b>顺便找出超过 500 MB 的大文件</b>
+                        <span>快速发现遗忘的大安装包、压缩包与视频（仅展示，绝不自动勾选）</span>
+                      </div>
+                      <LiquidSwitch
+                        checked={form.scanBigFiles}
+                        onChange={(v) => updateAndSave('scanBigFiles', v)}
+                        label="扫描大文件"
+                      />
+                    </div>
+                  </section>
+
+                  <section className="ssec glass-sheet">
+                    <div className="ssec-head">
+                      <div>
+                        <h4>路径白名单</h4>
+                        <p className="desc">命中白名单的目录与文件永不被扫描、查重或删除。</p>
+                      </div>
+                      <span className="ssec-meta">{form.whitelist.length} 条</span>
+                    </div>
+                    <div className="inline-row">
+                      <input
+                        className="finp sm"
+                        value={wlInput}
+                        onChange={(e) => setWlInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') addWhitelist();
+                        }}
+                        placeholder="输入完整目录路径，例如 D:\重要资料，回车添加"
+                      />
+                      <LiquidButton variant="glass" size="sm" onClick={addWhitelist}>
+                        添加
+                      </LiquidButton>
+                    </div>
+                    <div className="wl-list">
+                      {form.whitelist.length === 0 ? (
+                        <span className="muted-txt">暂无白名单路径</span>
+                      ) : (
+                        form.whitelist.map((w) => (
+                          <div className="wlitem" key={w}>
+                            <code>{w}</code>
                             <button
                               type="button"
                               className="mini-btn"
                               onClick={() =>
-                                set(
-                                  'customRules',
-                                  form.customRules.filter((x) => x.id !== r.id),
+                                updateAndSave(
+                                  'whitelist',
+                                  form.whitelist.filter((x) => x !== w),
                                 )
                               }
                             >
-                              删除
+                              移除
                             </button>
                           </div>
-                        </div>
-                      ))}
+                        ))
+                      )}
+                    </div>
+                  </section>
+                </>
+              ) : null}
+
+              {tab === 'rules' ? (
+                <>
+                  <section className="ssec glass-sheet">
+                    <div className="ssec-head">
+                      <div>
+                        <h4>添加自定义清理目录</h4>
+                        <p className="desc">
+                          补充常用软件的缓存路径；为防误删，不允许添加盘符根目录或个人库根目录，且默认不自动勾选。
+                        </p>
+                      </div>
+                    </div>
+                    <div className="rule-grid">
+                      <div className="rule-field">
+                        <label>规则名称</label>
+                        <input
+                          className="finp sm"
+                          value={rName}
+                          onChange={(e) => setRName(e.target.value)}
+                          placeholder="例如 某播放器缓存"
+                        />
+                      </div>
+                      <div className="rule-field">
+                        <label>所属分类</label>
+                        <select
+                          className="finp sm"
+                          value={rCat}
+                          onChange={(e) => setRCat(e.target.value as 'sys' | 'app')}
+                        >
+                          <option value="app">软件缓存</option>
+                          <option value="sys">系统垃圾</option>
+                        </select>
+                      </div>
+                      <div className="rule-field">
+                        <label>提醒等级</label>
+                        <select
+                          className="finp sm"
+                          value={rRisk === 'suggest' ? 'suggest' : 'caution'}
+                          onChange={(e) => setRRisk(e.target.value as 'suggest' | 'caution')}
+                        >
+                          <option value="caution">谨慎清理</option>
+                          <option value="suggest">建议清理</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div className="field" style={{ marginTop: 10 }}>
+                      <label>文件夹路径（多条用分号或换行隔开）</label>
+                      <input
+                        className="finp sm"
+                        value={rPattern}
+                        onChange={(e) => setRPattern(e.target.value)}
+                        placeholder="例如 D:\DownloadCache\temp"
+                      />
+                    </div>
+                    <div className="rule-grid" style={{ marginTop: 10 }}>
+                      <div className="rule-field">
+                        <label>仅清理几天前（0 表示不限）</label>
+                        <input
+                          className="finp sm"
+                          type="number"
+                          min={0}
+                          value={rDays}
+                          onChange={(e) => setRDays(e.target.value)}
+                          placeholder="0"
+                        />
+                      </div>
+                      <div className="rule-field">
+                        <label>文件名包含（可选）</label>
+                        <input
+                          className="finp sm"
+                          value={rContains}
+                          onChange={(e) => setRContains(e.target.value)}
+                          placeholder="例如 .log 或 .tmp"
+                        />
+                      </div>
+                      <div className="rule-field">
+                        <label>备注说明（可选）</label>
+                        <input
+                          className="finp sm"
+                          value={rWhy}
+                          onChange={(e) => setRWhy(e.target.value)}
+                          placeholder="例如 播放留下的临时缓冲"
+                        />
+                      </div>
+                    </div>
+                    <div style={{ marginTop: 14 }}>
+                      <LiquidButton variant="primary" size="sm" onClick={addCustomRule}>
+                        <Icon name="plus" />
+                        添加并立即保存
+                      </LiquidButton>
+                    </div>
+                  </section>
+
+                  <section className="ssec glass-sheet">
+                    <div className="ssec-head">
+                      <h4>已添加规则</h4>
+                      <span className="ssec-meta">{form.customRules.length} 条</span>
+                    </div>
+                    {form.customRules.length === 0 ? (
+                      <span className="muted-txt">暂未添加自定义规则，当前使用内置安全清理规则。</span>
+                    ) : (
+                      <div className="wl-list">
+                        {form.customRules.map((r) => (
+                          <div className="wlitem" key={r.id}>
+                            <div className="rule-meta">
+                              <b>{r.name}</b>
+                              <code>{r.patterns.join(' ; ')}</code>
+                            </div>
+                            <div className="row-btns">
+                              <LiquidSwitch
+                                checked={r.enabled}
+                                onChange={(v) =>
+                                  updateAndSave(
+                                    'customRules',
+                                    form.customRules.map((x) =>
+                                      x.id === r.id ? { ...x, enabled: v } : x,
+                                    ),
+                                  )
+                                }
+                                label={r.name}
+                              />
+                              <button
+                                type="button"
+                                className="mini-btn"
+                                onClick={() =>
+                                  updateAndSave(
+                                    'customRules',
+                                    form.customRules.filter((x) => x.id !== r.id),
+                                  )
+                                }
+                              >
+                                删除
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                </>
+              ) : null}
+
+              {tab === 'privacy' ? (
+                <>
+                  <section className="ssec glass-sheet setting-group">
+                    <div className="sg-row">
+                      <div className="sg-copy">
+                        <b>隐藏电脑用户名</b>
+                        <span>向 AI 助手提问时，自动将路径里的 Windows 用户名替换为「用户」</span>
+                      </div>
+                      <LiquidSwitch
+                        checked={form.redactPaths}
+                        onChange={(v) => updateAndSave('redactPaths', v)}
+                        label="隐藏电脑用户名"
+                      />
+                    </div>
+                  </section>
+
+                  <section className="ssec glass-sheet">
+                    <div className="ssec-head">
+                      <div>
+                        <h4>底层安全红线</h4>
+                        <p className="desc">由 Rust 后端强制校验，无法被界面或 AI 绕过。</p>
+                      </div>
+                    </div>
+                    <div className="safety-grid">
+                      <div className="safety-card">
+                        <span className="safety-ico">
+                          <Icon name="shield" />
+                        </span>
+                        <b>铁律零崩溃底线</b>
+                        <p>
+                          默认以普通用户运行，硬封死 <code>C:\Windows</code>、内置系统组件与系统凭据目录，绝不导致蓝屏。
+                        </p>
+                      </div>
+                      <div className="safety-card">
+                        <span className="safety-ico">
+                          <Icon name="shield" />
+                        </span>
+                        <b>聊天数据库永久锁定</b>
+                        <p>
+                          微信 / QQ / 飞书核心 SQLite 数据库永久只读；聊天媒体默认不勾选，优先移入回收站。
+                        </p>
+                      </div>
+                      <div className="safety-card">
+                        <span className="safety-ico">
+                          <Icon name="check" />
+                        </span>
+                        <b>逐文件身份冻结校验</b>
+                        <p>
+                          删除前冻结每个普通文件唯一身份，跳过重解析点、OneDrive 同步盘与正在被占用的文件。
+                        </p>
+                      </div>
+                      <div className="safety-card">
+                        <span className="safety-ico">
+                          <Icon name="spark" />
+                        </span>
+                        <b>AI 只读顾问原则</b>
+                        <p>
+                          AI 没有任何写盘或删除权限，所有建议条目默认不勾选，最终清理决定权完全归你。
+                        </p>
+                      </div>
+                    </div>
+                  </section>
+                </>
+              ) : null}
+
+              {tab === 'history' ? (
+                <section className="ssec glass-sheet">
+                  <div className="hist-head">
+                    <div>
+                      <h4>清理历史（按批次聚合）</h4>
+                      <p className="desc">
+                        <code>{jPath || '读取中…'}</code>
+                      </p>
+                    </div>
+                    <div className="row-btns">
+                      <LiquidButton
+                        variant="glass"
+                        size="sm"
+                        onClick={() => api.openRecycleBin().catch(() => {})}
+                      >
+                        打开回收站
+                      </LiquidButton>
+                      <LiquidButton
+                        variant="danger"
+                        size="sm"
+                        disabled={journal.length === 0}
+                        onClick={() => clearJournal()}
+                      >
+                        清空日志
+                      </LiquidButton>
+                    </div>
+                  </div>
+                  {batches.length === 0 ? (
+                    <span className="muted-txt">暂无清理记录。</span>
+                  ) : (
+                    <div className="batch-list">
+                      {batches.map((b) => {
+                        const expanded = !!openBatch[b.batchId];
+                        return (
+                          <div className="batch-card" key={b.batchId}>
+                            <button
+                              type="button"
+                              className="batch-head"
+                              onClick={() =>
+                                setOpenBatch((p) => ({ ...p, [b.batchId]: !expanded }))
+                              }
+                            >
+                              <div>
+                                <b>{new Date(b.time * 1000).toLocaleString('zh-CN')}</b>
+                                <span>
+                                  批次 #{b.batchId} · {b.entries.length} 条目 · {b.totalFiles} 文件
+                                  {b.totalFailed > 0 ? ` · 失败 ${b.totalFailed}` : ''}
+                                </span>
+                              </div>
+                              <div className="row-btns">
+                                <span
+                                  className={`tag ${
+                                    b.deleteMode === 'recycle'
+                                      ? 'safe'
+                                      : b.deleteMode === 'mixed'
+                                        ? 'suggest'
+                                        : 'caution'
+                                  }`}
+                                >
+                                  {b.deleteMode === 'recycle'
+                                    ? '回收站'
+                                    : b.deleteMode === 'mixed'
+                                      ? '混合模式'
+                                      : '彻底删除'}
+                                </span>
+                                <b>{fmtBytes(b.totalBytes)}</b>
+                              </div>
+                            </button>
+                            {expanded ? (
+                              <div className="batch-body">
+                                {b.entries.map((e, idx) => (
+                                  <div className="jitem" key={idx}>
+                                    <div className="jt">
+                                      <b>{e.itemName}</b>
+                                      <span>
+                                        {b.deleteMode === 'mixed'
+                                          ? `${e.deleteMode === 'recycle' ? '回收站' : '彻底删除'} · `
+                                          : ''}
+                                        {e.files} 文件 · {fmtBytes(e.bytes)}
+                                        {e.skipped ? ` · 跳过 ${e.skipped}` : ''}
+                                        {e.failed ? ` · 异常 ${e.failed}` : ''}
+                                      </span>
+                                    </div>
+                                    {e.sample.slice(0, 3).map((s) => (
+                                      <code key={s}>{s}</code>
+                                    ))}
+                                    {e.failedSample && e.failedSample.length > 0 ? (
+                                      <div className="jitem-fail">
+                                        <span>失败明细：</span>
+                                        {e.failedSample.slice(0, 3).map((fs, fi) => (
+                                          <code key={fi}>{fs}</code>
+                                        ))}
+                                      </div>
+                                    ) : null}
+                                  </div>
+                                ))}
+                              </div>
+                            ) : null}
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </section>
-              </>
-            ) : null}
+              ) : null}
 
-            {tab === 'privacy' ? (
-              <>
-                <section className="ssec glass-sheet">
-                  <h3>隐私保护</h3>
-                  <div className="switch-row">
-                    <div>
-                      <b>隐藏电脑用户名</b>
-                      <span>向 AI 助手提问时，自动把文件路径里的 Windows 用户名替换为「用户」。</span>
+              {tab === 'general' ? (
+                <>
+                  <section className="ssec glass-sheet setting-group">
+                    <div className="sg-row">
+                      <div className="sg-copy">
+                        <b>关闭主窗口时隐藏到系统托盘</b>
+                        <span>保持「内存加速」常驻任务栏托盘，左键托盘秒弹悬浮窗，右键可彻底退出</span>
+                      </div>
+                      <LiquidSwitch
+                        label="关闭主窗口时隐藏到系统托盘"
+                        checked={form.minimizeToTray ?? true}
+                        onChange={(v) => updateAndSave('minimizeToTray', v)}
+                      />
                     </div>
-                    <LiquidSwitch
-                      checked={form.redactPaths}
-                      onChange={(v) => set('redactPaths', v)}
-                      label="隐藏电脑用户名"
-                    />
-                  </div>
-                </section>
-                <section className="ssec glass-sheet">
-                  <h3>安全保护说明</h3>
-                  <ul className="note-list">
-                    <li>
-                      <Icon name="shield" />
-                      <span>
-                        <b>绝不误删聊天记录与重要资料</b>：默认只清理可重新生成的系统垃圾、回收站和软件缓存，彻底跳过微信/QQ 聊天记录、图片、视频、接收文件以及浏览器登录密码。
-                      </span>
-                    </li>
-                    <li>
-                      <Icon name="shield" />
-                      <span>
-                        <b>逐个文件核对，不乱删整个文件夹</b>：清理前锁定每个文件，删除时再次核验是否被修改或占用；自动跳过 Windows 系统核心目录与云盘同步目录。
-                      </span>
-                    </li>
-                    <li>
-                      <Icon name="shield" />
-                      <span>
-                        <b>软件卸载走官方流程，搬家随时可还原</b>：卸载只调用软件自带的官方卸载向导；搬家会先核对文件完整并保留备份，还原时若检测到新数据绝不覆盖丢失。
-                      </span>
-                    </li>
-                    <li>
-                      <Icon name="shield" />
-                      <span>
-                        <b>AI 助手只提建议不动手</b>：助手没有任何删除或移动文件的权限，给出的建议默认不会勾选，所有清理都必须由你点确认。
-                      </span>
-                    </li>
-                  </ul>
-                </section>
-              </>
-            ) : null}
+                    <div className="sg-row">
+                      <div className="sg-copy">
+                        <b>开机自动启动（后台静默驻留托盘）</b>
+                        <span>无需管理员权限，开机后在右下角静默待命，不弹窗、随时一点就清内存</span>
+                      </div>
+                      <LiquidSwitch
+                        label="开机自动启动（后台静默驻留托盘）"
+                        checked={autostart}
+                        disabled={autostartBusy}
+                        onChange={(v) => void toggleAutostart(v)}
+                      />
+                    </div>
+                  </section>
 
-            {tab === 'history' ? (
-              <section className="ssec glass-sheet">
-                <div className="hist-head">
-                  <div>
-                    <h3>清理历史（按批次聚合）</h3>
-                    <p className="desc">
-                      <code>{jPath || '读取中…'}</code>
-                    </p>
-                  </div>
-                  <div className="row-btns">
-                    <LiquidButton
-                      variant="glass"
-                      size="sm"
-                      onClick={() => api.openRecycleBin().catch(() => {})}
-                    >
-                      打开回收站
-                    </LiquidButton>
-                    <LiquidButton
-                      variant="danger"
-                      size="sm"
-                      disabled={journal.length === 0}
-                      onClick={() => clearJournal()}
-                    >
-                      清空日志
-                    </LiquidButton>
-                  </div>
-                </div>
-                {batches.length === 0 ? (
-                  <span className="muted-txt">暂无清理记录。</span>
-                ) : (
-                  <div className="batch-list">
-                    {batches.map((b) => {
-                      const expanded = !!openBatch[b.batchId];
-                      return (
-                        <div className="batch-card" key={b.batchId}>
-                          <button
-                            type="button"
-                            className="batch-head"
-                            onClick={() =>
-                              setOpenBatch((p) => ({ ...p, [b.batchId]: !expanded }))
-                            }
-                          >
-                            <div>
-                              <b>{new Date(b.time * 1000).toLocaleString('zh-CN')}</b>
-                              <span>
-                                批次 #{b.batchId} · {b.entries.length} 条目 · {b.totalFiles} 文件
-                                {b.totalFailed > 0 ? ` · 失败 ${b.totalFailed}` : ''}
-                              </span>
-                            </div>
-                            <div className="row-btns">
-                              <span
-                                className={`tag ${
-                                  b.deleteMode === 'recycle'
-                                    ? 'safe'
-                                    : b.deleteMode === 'mixed'
-                                      ? 'suggest'
-                                      : 'caution'
-                                }`}
-                              >
-                                {b.deleteMode === 'recycle'
-                                  ? '回收站'
-                                  : b.deleteMode === 'mixed'
-                                    ? '混合模式'
-                                    : '彻底删除'}
-                              </span>
-                              <b>{fmtBytes(b.totalBytes)}</b>
-                            </div>
-                          </button>
-                          {expanded ? (
-                            <div className="batch-body">
-                              {b.entries.map((e, idx) => (
-                                <div className="jitem" key={idx}>
-                                  <div className="jt">
-                                    <b>{e.itemName}</b>
-                                    <span>
-                                      {b.deleteMode === 'mixed'
-                                        ? `${e.deleteMode === 'recycle' ? '回收站' : '彻底删除'} · `
-                                        : ''}
-                                      {e.files} 文件 · {fmtBytes(e.bytes)}
-                                      {e.skipped ? ` · 跳过 ${e.skipped}` : ''}
-                                      {e.failed ? ` · 异常 ${e.failed}` : ''}
-                                    </span>
-                                  </div>
-                                  {e.sample.slice(0, 3).map((s) => (
-                                    <code key={s}>{s}</code>
-                                  ))}
-                                </div>
-                              ))}
-                            </div>
+                  <section className="ssec glass-sheet setting-group">
+                    <div className="sg-row">
+                      <div className="sg-copy">
+                        <b>当前运行权限</b>
+                        <span>
+                          {isElevated
+                            ? '当前处于管理员模式，清理受保护缓存与系统启动项无需重复授权'
+                            : '默认以普通用户运行（零 UAC 弹窗）；仅在清理受限目录或系统启动项时按需提权'}
+                        </span>
+                      </div>
+                      {isElevated ? (
+                        <span className="tag safe">管理员模式</span>
+                      ) : (
+                        <LiquidButton variant="glass" size="sm" onClick={() => void relaunchAdmin()}>
+                          切换管理员模式
+                        </LiquidButton>
+                      )}
+                    </div>
+                    <div className="sg-row">
+                      <div className="sg-copy">
+                        <b>配置文件路径</b>
+                        <code>{cfgPath || '读取中…'}</code>
+                      </div>
+                    </div>
+                    <div className="sg-row">
+                      <div className="sg-copy">
+                        <b>运行日志目录</b>
+                        <code>{lDir || '读取中…'}</code>
+                      </div>
+                      <LiquidButton
+                        variant="glass"
+                        size="sm"
+                        onClick={() => api.openLogDir().catch((e) => toast_(String(e)))}
+                      >
+                        打开目录
+                      </LiquidButton>
+                    </div>
+                  </section>
+                </>
+              ) : null}
+
+              {tab === 'about' ? (
+                <>
+                  <section className="ssec glass-sheet upd-hero">
+                    <div className="upd-top">
+                      <div className="upd-brand">
+                        <span className="upd-logo" aria-hidden="true">
+                          <BrandMark size={26} />
+                        </span>
+                        <div>
+                          <div className="upd-title-row">
+                            <h4>Cleara</h4>
+                            <span className="ssec-meta">v0.7.0</span>
+                            <span className="tag safe">开源免费 · MIT</span>
+                          </div>
+                          <p className="desc">
+                            不删系统盘、零广告的 Windows 全盘清理、深度诊断与托盘加速工具
+                          </p>
+                        </div>
+                      </div>
+                      <LiquidButton
+                        variant="primary"
+                        size="sm"
+                        sheen={!checkingUpdate && !applyingUpdate}
+                        disabled={checkingUpdate || applyingUpdate}
+                        onClick={() => void handleCheckUpdate()}
+                      >
+                        {checkingUpdate ? '正在检查…' : '检查更新'}
+                      </LiquidButton>
+                    </div>
+
+                    <div className="upd-channel-note">
+                      <Icon name="shield" />
+                      <span>
+                        双源智能更新：优先直连 GitHub Releases（支持系统代理），若网络不可达自动切换 Cloudflare 国内镜像，并强制 SHA-256 校验。
+                      </span>
+                    </div>
+
+                    {updateInfo ? (
+                      <div className={`upd-result ${updateInfo.hasUpdate ? 'has-new' : 'up-to-date'}`}>
+                        <div className="upd-result-head">
+                          <div>
+                            <b>
+                              {updateInfo.hasUpdate
+                                ? `发现新版本 ${updateInfo.tag}`
+                                : `当前已是最新版本 (v${updateInfo.currentVersion})`}
+                            </b>
+                            <span className="upd-src-tag">{updateInfo.sourceLabel}</span>
+                          </div>
+                          {updateInfo.hasUpdate && updateInfo.sizeBytes > 0 ? (
+                            <span className="ssec-meta">
+                              {fmtBytes(updateInfo.sizeBytes)} ·{' '}
+                              {updateInfo.installKind === 'setup' ? '安装版' : '便携版'}
+                            </span>
                           ) : null}
                         </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
-            ) : null}
 
-            {tab === 'about' ? (
-              <>
-                <section className="ssec glass-sheet">
-                  <h3>关于 Cleara</h3>
-                  <div className="kv">
-                    <span>版本</span>
-                    <b>0.4.1</b>
-                  </div>
-                  <div className="kv">
-                    <span>定位</span>
-                    <span>清爽无广告的 Windows 磁盘清理、软件卸载搬家与内存加速工具</span>
-                  </div>
-                  <div className="kv">
-                    <span>配置文件</span>
-                    <code>{cfgPath || '读取中…'}</code>
-                  </div>
-                </section>
-                <section className="ssec glass-sheet">
-                  <h3>固定磁盘</h3>
-                  <div className="disk-list">
-                    {disks.map((d) => {
-                      const pct = d.totalGb > 0 ? (d.usedGb / d.totalGb) * 100 : 0;
-                      return (
-                        <div className="disk-item" key={d.drive}>
-                          <div className="disk-card-row">
-                            <span>
-                              {d.drive} <em className="muted-txt">{d.fs || '未知'}</em>
-                            </span>
-                            <span>
-                              已用 {d.usedGb} GB / {d.totalGb} GB · 可用 {d.freeGb} GB
-                            </span>
+                        {updateInfo.hasUpdate && updateInfo.notes ? (
+                          <pre className="upd-notes">{updateInfo.notes}</pre>
+                        ) : null}
+
+                        {updateProg ? (
+                          <div className="upd-prog">
+                            <div className="upd-prog-row">
+                              <span>
+                                {updateProg.phase === 'verifying'
+                                  ? '正在校验 SHA-256 完整性…'
+                                  : updateProg.phase === 'ready'
+                                    ? '校验通过，准备完成升级'
+                                    : `正在下载更新包… ${updateProg.percent}%`}
+                              </span>
+                              {updateProg.totalBytes > 0 ? (
+                                <span>
+                                  {fmtBytes(updateProg.downloadedBytes)} / {fmtBytes(updateProg.totalBytes)}
+                                </span>
+                              ) : null}
+                            </div>
+                            <div className="meter">
+                              <i style={{ width: `${Math.min(100, Math.max(4, updateProg.percent))}%` }} />
+                            </div>
                           </div>
-                          <div className="meter">
-                            <i className={pct > 85 ? 'warn' : ''} style={{ width: `${pct.toFixed(1)}%` }} />
+                        ) : null}
+
+                        {updateInfo.hasUpdate ? (
+                          <div className="upd-acts">
+                            <LiquidButton
+                              variant="primary"
+                              size="sm"
+                              disabled={applyingUpdate || !updateInfo.downloadUrl}
+                              onClick={() => void handleApplyUpdate()}
+                            >
+                              {applyingUpdate
+                                ? '正在下载并校验…'
+                                : updateProg?.phase === 'ready'
+                                  ? '校验通过，已完成更新'
+                                  : '立即下载并升级'}
+                            </LiquidButton>
+                            <LiquidButton
+                              variant="glass"
+                              size="sm"
+                              onClick={() =>
+                                api
+                                  .openExternalUrl(updateInfo.releasePage || 'https://github.com/privatevoidyou/Cleara/releases')
+                                  .catch((e) => toast_(String(e)))
+                              }
+                            >
+                              浏览器打开下载页
+                            </LiquidButton>
                           </div>
+                        ) : null}
+                      </div>
+                    ) : null}
+
+                    {updateErr ? (
+                      <div className="upd-err">
+                        <span>{updateErr}</span>
+                        <button
+                          type="button"
+                          className="inline-link"
+                          onClick={() =>
+                            api
+                              .openExternalUrl('https://cleara-app.pages.dev')
+                              .catch((e) => toast_(String(e)))
+                          }
+                        >
+                          在浏览器打开官方下载站 →
+                        </button>
+                      </div>
+                    ) : null}
+
+                    <div className="upd-mirror-wrap">
+                      <button
+                        type="button"
+                        className={`upd-mirror-toggle ${showMirrorCfg ? 'open' : ''}`}
+                        onClick={() => setShowMirrorCfg((v) => !v)}
+                      >
+                        <span>
+                          Cloudflare 镜像源配置
+                          {form.updateMirrorUrl?.trim() ? ' · 已自定义' : '（已内置官方国内镜像 · 可自定义）'}
+                        </span>
+                        <Icon name="chev" className="reg-chev" />
+                      </button>
+                      {showMirrorCfg ? (
+                        <div className="upd-mirror-body">
+                          <input
+                            className="glass-inp"
+                            value={form.updateMirrorUrl ?? ''}
+                            placeholder="留空默认使用 https://cleara-app.pages.dev（也可填入你的自定义 HTTPS 域名）"
+                            onChange={(e) =>
+                              scheduleTextPersist({ ...formRef.current, updateMirrorUrl: e.target.value })
+                            }
+                            onBlur={flushPendingText}
+                          />
+                          <p className="desc">
+                            默认已内置官方 Cloudflare 镜像（<code>https://cleara-app.pages.dev</code>）；当 GitHub 无法直连时会自动读取{' '}
+                            <code>/releases/latest/latest.json</code> 拉取新版并原地升级。
+                          </p>
                         </div>
-                      );
-                    })}
-                  </div>
-                </section>
-              </>
-            ) : null}
+                      ) : null}
+                    </div>
+
+                    <div className="upd-links">
+                      <button
+                        type="button"
+                        className="inline-link"
+                        onClick={() =>
+                          api
+                            .openExternalUrl('https://cleara-app.pages.dev')
+                            .catch((e) => toast_(String(e)))
+                        }
+                      >
+                        Cleara 官方网站 →
+                      </button>
+                      <button
+                        type="button"
+                        className="inline-link"
+                        onClick={() =>
+                          api
+                            .openExternalUrl('https://github.com/privatevoidyou/Cleara')
+                            .catch((e) => toast_(String(e)))
+                        }
+                      >
+                        GitHub 开源仓库 →
+                      </button>
+                      <button
+                        type="button"
+                        className="inline-link"
+                        onClick={() =>
+                          api
+                            .openExternalUrl('https://github.com/privatevoidyou/Cleara/releases')
+                            .catch((e) => toast_(String(e)))
+                        }
+                      >
+                        全部发行版本 →
+                      </button>
+                    </div>
+                  </section>
+
+                  <section className="ssec glass-sheet">
+                    <div className="ssec-head">
+                      <h4>本地固定磁盘</h4>
+                      <span className="ssec-meta">{disks.length} 个分区</span>
+                    </div>
+                    <div className="disk-list">
+                      {disks.map((d) => {
+                        const pct = d.totalGb > 0 ? (d.usedGb / d.totalGb) * 100 : 0;
+                        return (
+                          <div className="disk-item" key={d.drive}>
+                            <div className="disk-card-row">
+                              <span>
+                                <b>{d.drive}</b> <em className="muted-txt">{d.fs || '未知'}</em>
+                              </span>
+                              <span>
+                                已用 {d.usedGb} GB / {d.totalGb} GB · 可用 {d.freeGb} GB
+                              </span>
+                            </div>
+                            <div className="meter">
+                              <i className={pct > 85 ? 'warn' : ''} style={{ width: `${pct.toFixed(1)}%` }} />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                </>
+              ) : null}
+            </div>
           </div>
         </div>
       </div>

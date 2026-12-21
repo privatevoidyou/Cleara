@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Cleara — 免费开源、不删 C 盘系统文件的 Windows 全盘深度清理工具</title>
+    <meta
+      name="description"
+      content="Cleara 是一款免费开源、零广告、默认零管理员权限运行的 Windows 10/11 全盘深度清理与常驻托盘内存加速工具。单文件绿色便携版即开即用，覆盖全盘符与 45+ 主流软件，绝不删 C:\Windows 与聊天核心数据库。"
+    />
+    <link rel="icon" href="./favicon.ico" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="bg-orb orb-1" aria-hidden="true"></div>
+    <div class="bg-orb orb-2" aria-hidden="true"></div>
+
+    <header class="topbar">
+      <div class="wrap topbar-inner">
+        <a class="brand" href="#top">
+          <img src="./logo.png" alt="Cleara Logo" width="28" height="28" />
+          <span>Cleara</span>
+          <em id="nav-ver">v0.7.0</em>
+        </a>
+        <nav class="nav-links">
+          <a href="#safety">安全底线</a>
+          <a href="#deep">深度清理</a>
+          <a href="#features">全部功能</a>
+          <a href="#creator">关于开源</a>
+          <a id="nav-github" class="nav-gh" href="https://github.com/privatevoidyou/Cleara" target="_blank" rel="noreferrer">
+            GitHub 开源
+          </a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="top">
+      <!-- Hero -->
+      <section class="hero wrap">
+        <div class="hero-pill">
+          <span class="dot"></span>
+          <span>MIT 免费开源 · 零广告零全家桶 · 单文件绿色便携版 · 零 UAC 弹窗</span>
+        </div>
+
+        <h1>
+          清理全盘软件垃圾，<br />
+          <span class="grad-txt">绝不碰你 C 盘一行系统文件</span>
+        </h1>
+
+        <p class="hero-sub">
+          专为普通用户打造的清爽 Windows 10/11 全盘深度清理与托盘内存加速工具。<br />
+          不止扫 C 盘——把微信、QQ、飞书、浏览器、剪映、Adobe、Steam 与全盘大文件按风险四层列清，<strong>聊天核心数据库与游戏本体硬锁定防误删</strong>。
+        </p>
+
+        <!-- Download Box (Single Portable CTA + Same-Origin Direct Download) -->
+        <div class="dl-box glass">
+          <div class="dl-head">
+            <div>
+              <b id="dl-title">下载 Cleara v0.7.0 绿色便携版（Windows 10/11 64 位）</b>
+              <span id="dl-source-hint">Cloudflare 全球边缘节点同域直下 · 免安装双击即用 · 内置双源自动更新</span>
+            </div>
+            <span class="dl-tag" id="dl-mirror-badge">同域极速直下</span>
+          </div>
+
+          <div class="dl-actions single">
+            <a id="btn-portable" class="btn-primary btn-hero-dl" href="./releases/latest/Cleara-windows-x64-portable.exe">
+              <div class="btn-dl-left">
+                <svg class="dl-ico" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+                  <path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <div class="btn-dl-copy">
+                  <span class="btn-title">免费下载绿色便携版（单文件 .exe）</span>
+                  <span class="btn-sub" id="portable-meta">约 11.6 MB · 双击即开免安装 · 零管理员弹窗 · 支持软件内一键原地更新</span>
+                </div>
+              </div>
+              <span class="btn-dl-pill" id="portable-ver-pill">v0.7.0 · x64</span>
+            </a>
+          </div>
+
+          <div class="dl-sha-bar" id="sha-bar" hidden>
+            <span class="sha-lbl">SHA-256：</span>
+            <code id="sha-code"></code>
+            <button type="button" class="mini-copy-btn" id="btn-copy-sha">复制校验码</button>
+          </div>
+
+          <div class="dl-foot">
+            <a id="link-gh-portable" href="https://github.com/privatevoidyou/Cleara/releases/latest" target="_blank" rel="noreferrer">GitHub Releases 备用下载</a>
+            <span class="sep">·</span>
+            <a id="link-releases" href="https://github.com/privatevoidyou/Cleara/releases" target="_blank" rel="noreferrer">历史发行版本</a>
+            <span class="sep">·</span>
+            <a id="link-sha" href="./releases/latest/SHA256SUMS.txt" target="_blank" rel="noreferrer">SHA256SUMS.txt</a>
+            <span class="sep">·</span>
+            <button type="button" class="link-btn" id="btn-toggle-smartscreen">首次运行遇到蓝色提示怎么办？</button>
+          </div>
+
+          <div class="smartscreen-tip" id="smartscreen-tip" hidden>
+            <b>关于 Windows Defender SmartScreen 提示说明：</b>
+            <p>
+              个人独立开发者未购买昂贵的商业 EV 代码签名证书（每年数千元），因此新版本刚发布时 Windows 可能会弹出「Windows 已保护你的电脑」蓝色提示。
+            </p>
+            <ol>
+              <li>Cleara 代码 <b>100% 开源</b>，便携版由 GitHub Actions 官方云端公开编译并附带 SHA-256 指纹，无任何加壳捆绑。</li>
+              <li>遇到蓝色提示时，点击窗口里的 <b>「更多信息」→「仍要运行」</b> 即可正常启动（全程普通用户权限，不会弹出 UAC 管理员盾牌）。</li>
+              <li>不放心可在 PowerShell 中运行 <code>Get-FileHash Cleara-*.exe -Algorithm SHA256</code> 与上方官方校验码比对。</li>
+            </ol>
+          </div>
+        </div>
+      </section>
+
+      <!-- Four Safety Laws -->
+      <section id="safety" class="sec wrap">
+        <div class="sec-head">
+          <span class="kicker">ZERO-CRASH ARCHITECTURE</span>
+          <h2>写进底层代码的「四大不崩电脑底线」</h2>
+          <p>宁可少清 100 MB，也绝不把用户的电脑、游戏或聊天记录搞崩。</p>
+        </div>
+
+        <div class="grid-4">
+          <article class="card glass">
+            <div class="card-num">01</div>
+            <h3>零管理员启动（asInvoker）</h3>
+            <p>单文件双击即开，不索要管理员权限。由 Windows 内核权限边界兜底，物理上杜绝误删系统核心文件。</p>
+          </article>
+          <article class="card glass">
+            <div class="card-num">02</div>
+            <h3>硬封死系统与凭证红线</h3>
+            <p>后端引擎硬拦截 <code>C:\Windows</code>、系统内置组件、<code>ProgramData\Microsoft</code>、<code>.ssh</code> 密钥与 AI 登录凭证；第三方大缓存讲清后果，交由你决定。</p>
+          </article>
+          <article class="card glass">
+            <div class="card-num">03</div>
+            <h3>聊天库与游戏本体双锁定</h3>
+            <p>永久只读保护微信 <code>db_storage/Msg</code>、QQ <code>nt_db</code>，并自动锁定英雄联盟/CF/Unreal 等游戏核心资源包与虚拟机磁盘，防小白误删。</p>
+          </article>
+          <article class="card glass">
+            <div class="card-num">04</div>
+            <h3>句柄级核验 + 双源热更新</h3>
+            <p>删除前冻结唯一文件句柄防替换，占用文件自动跳过不强杀；内置 GitHub + Cloudflare 双源自动更新，强制 64 位 SHA-256 校验。</p>
+          </article>
+        </div>
+      </section>
+
+      <!-- Deep Clean Highlight -->
+      <section id="deep" class="sec wrap">
+        <div class="sec-head">
+          <span class="kicker">DEEP CLEAN · 4-TIER SAFETY</span>
+          <h2>四层清晰「深度清理」：多账号独立拆分，大文件按目录归组</h2>
+          <p>自动扫描 C / D / E / F 全部固定磁盘，按安全缓存、聊天媒体、折叠大文件与受保护核心区四层呈现，支持「一键勾选建议清理」。</p>
+        </div>
+
+        <div class="grid-3">
+          <article class="card glass">
+            <h3>💬 社交办公 · 多账号拆分</h3>
+            <p>跨盘定位微信（v3/v4）、QQ / QQNT、飞书、企业微信、钉钉（多账号独立展示实测体积与 Top 5 最大文件样本）、Discord、Slack、WPS。聊天图片/视频支持按 <b>90 / 180 / 365 天前</b> 筛选并默认走回收站。</p>
+          </article>
+          <article class="card glass">
+            <h3>🌐 11+ 浏览器 &amp; 🎬 影音创作</h3>
+            <p>覆盖 Edge、Chrome、Firefox、360、QQ 浏览器、Brave、Opera、Vivaldi；以及剪映、<b>Adobe Premiere/AE/PS 媒体缓存</b>、B 站、抖音、网易云、QQ 音乐、酷狗、OBS、Figma（绝不碰 Cookie 与草稿工程）。</p>
+          </article>
+          <article class="card glass">
+            <h3>🎮 游戏硬保护 &amp; 📦 目录归组</h3>
+            <p>覆盖 Steam 全盘库、Epic、WeGame、显卡着色器与 VS Code / Cursor / npm / uv 开发缓存；全盘 200 MB+ 大文件按文件夹折叠归组，自动锁定 <code>.rez</code> / <code>.wad.client</code> / <code>.pak</code> / <code>.vhdx</code> 本体防误勾。</p>
+          </article>
+        </div>
+      </section>
+
+      <!-- All Modules -->
+      <section id="features" class="sec wrap">
+        <div class="sec-head">
+          <span class="kicker">ALL-IN-ONE TOOLKIT</span>
+          <h2>一个 11 MB 的绿色单文件，装下日常高频刚需</h2>
+        </div>
+
+        <div class="grid-2">
+          <article class="card glass">
+            <h3>⚡ 常驻托盘内存加速（父子进程 1:1 去重）</h3>
+            <p>驻留右下角托盘，左键秒弹磨砂悬浮小窗。自动将 <code>WeChatAppEx</code>、<code>WebView2</code> 归入主软件消除双倍统计，清晰区分<b>「一键整理内存（不关软件）」</b>与<b>「关闭所选闲置应用」</b>，自动跳过实时放音进程、驱动与输入法。</p>
+          </article>
+          <article class="card glass">
+            <h3>🤖 只读 AI 清理顾问 × 120fps 星云推理滑块</h3>
+            <p>零配置自动复用本机 Antigravity CLI (agy)、Codex、Claude Code、OpenCode、Magpie 网关、CC Switch 代理、Ollama / LM Studio 及豆包、硅基流动、DeepSeek、通义千问预设。大白话输出 🟢放心删 / 🟡建议删 / 🔴别乱删，绝不越权执行任何删除命令。</p>
+          </article>
+          <article class="card glass">
+            <h3>🩺 C 盘空间体检 &amp; 7 套高质感材质皮肤</h3>
+            <p>8 线程只读拆解 C 盘空间去向并追踪近期变胖目录；内置晨雾瓷白、漆木鎏金、精密铝灰、曜石烟熏等 7 套材质主题，点击即刻自动保存切换。</p>
+          </article>
+          <article class="card glass">
+            <h3>📦 纯官方软件卸载 &amp; 无损开机启动</h3>
+            <p>统一管理 Windows 软件、Steam 与 Epic 游戏，只调用软件自带官方卸载程序；开机启动项与系统任务管理器 <code>StartupApproved</code> 无损双向同步。</p>
+          </article>
+        </div>
+      </section>
+
+      <!-- Indie Dev & Open Source -->
+      <section id="creator" class="sec wrap">
+        <div class="creator-card glass">
+          <div class="creator-head">
+            <span class="creator-badge" id="creator-badge">Indie Builder · MIT Open Source</span>
+            <h2 id="creator-name">100% 开源透明 · 持续打磨真能用上的清爽工具</h2>
+            <p id="creator-tagline">所有源码、安全红线规则与 GitHub Actions 构建脚本完全公开可审计，欢迎在 GitHub 点亮 Star 或提交反馈。</p>
+          </div>
+          <div class="social-grid" id="social-grid"></div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer wrap">
+      <span>Cleara · MIT Open Source License · Built with Tauri 2 + Rust + React 19</span>
+      <span>Hosted on Cloudflare Pages + GitHub Releases</span>
+    </footer>
+
+    <script src="./download-config.js"></script>
+    <script src="./app.js"></script>
+  </body>
+</html>

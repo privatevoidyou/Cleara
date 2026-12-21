@@ -1,6 +1,14 @@
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Fragment, memo, useCallback, useEffect, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { api } from '../api';
-import { resolveActiveProvider, useStore } from '../state/store';
+import { resolveProviderModelControls, sanitizeEffortForLevels } from '../lib/aiModels';
+import { applyPointerGlow } from '../lib/motion';
+import {
+  providerSupportsImages,
+  resolveActiveProvider,
+  useStore,
+  type ChatEntry,
+} from '../state/store';
 import { fmtSize, type UninstallProposal } from '../types';
 import { EffortControl } from './EffortControl';
 import { Icon } from './Icons';
@@ -8,34 +16,59 @@ import { ModelPicker } from './ModelPicker';
 
 const CHIPS = [
   {
-    label: '深挖 C 盘能删的',
+    icon: 'harddrive',
+    label: '全盘看看能删啥',
+    sub: '直接告诉我哪些放心删、哪些别碰',
     prompt:
-      '请先执行/读取垃圾扫描和 C 盘空间，再用 inspect_directory 查看 C:\\、<用户目录>\\AppData\\Local、<用户目录>\\AppData\\Roaming 和 C:\\ProgramData 中占用最大的目录，找出确实可安全重建的缓存、临时文件、日志或卸载残留，直接调用 propose_cleanup_items 加入左侧「AI 推荐」，并用简短列表说明体积和影响。',
+      '请帮我全盘排查占用大的缓存和大文件，用大白话极简按「放心删 / 建议删 / 别乱删」告诉我结论，能删的直接放到左侧「AI 推荐」，不常用大软件给出官方卸载卡片。',
   },
-  { label: '哪些放心删', prompt: '哪些可以放心删？请先查看扫描结果，直接说明并把推荐项加入左侧「AI 推荐」。' },
-  { label: 'C 盘为啥满了', prompt: '请用 disk_usage 和 inspect_directory 查一下 C 盘为什么这么满，区分可直接清的缓存和需要搬家/卸载的软件。' },
-  { label: '哪些启动项可关', prompt: '哪些开机启动项可以安全关闭？' },
+  {
+    icon: 'search',
+    label: '排查 C 盘隐藏占用',
+    sub: '快速查 .codex / AppData 等大目录',
+    prompt:
+      '请帮我查一下 C 盘用户目录和 AppData 里占用较大的隐藏缓存或旧记录（绝不碰登录凭据），用大白话精简告诉我哪些放心删、哪些建议删，能删的直接放到左侧「AI 推荐」。',
+  },
+  {
+    icon: 'shield',
+    label: '微信 / QQ / 飞书',
+    sub: '分清能删缓存与聊天记录',
+    prompt:
+      '请帮我查一下微信、QQ、飞书、企业微信各占了多大空间，用大白话精简告诉我哪些缓存能放心删、哪些图片视频可按需清，把可删项直接放到左侧「AI 推荐」。',
+  },
+  {
+    icon: 'move',
+    label: '哪些软件可卸载',
+    sub: '找出大体积不常用软件并官方卸载',
+    prompt: '请帮我看看有哪些体积大又不常用的软件，适合卸载的精简列出并直接给官方卸载卡片。',
+  },
 ];
 
 const TOOL_NAME: Record<string, string> = {
+  get_deep_scan_summary: '全盘深度雷达',
   get_scan_summary: '扫描摘要',
   inspect_directory: '查看目录占用',
   get_item_detail: '条目详情',
   list_installed_apps: '已装软件',
   disk_usage: '磁盘占用',
   list_startup_items: '启动项',
-  list_move_records: '搬家台账',
-  propose_cleanup_items: '加入推荐',
+  propose_cleanup_items: '注入左侧推荐',
   propose_uninstall_apps: '核对卸载入口',
-  cli_snapshot: '采集本机热点',
+  cli_snapshot: '采集全盘雷达快照',
+  antigravity_cli: 'Antigravity 只读分析',
   codex_cli: 'Codex 只读分析',
   claude_cli: 'Claude 只读分析',
+  opencode_cli: 'OpenCode 只读分析',
+  workbuddy_cli: 'WorkBuddy 只读分析',
 };
 
 const PATH_RE = /(?:[A-Za-z]:\\|<用户目录>\\|%[A-Za-z0-9_]+%\\)/;
 
-function renderInlineMarkdown(text: string) {
-  const parts = text.split(/(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|\*\*[^*\n]+\*\*|`[^`\n]+`)/g);
+function renderInlineMarkdown(text: string, allowBold = true): React.ReactNode {
+  const re = allowBold
+    ? /(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|\*\*[^*\n]+\*\*|`[^`\n]+`)/g
+    : /(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|`[^`\n]+`)/g;
+  const parts = text.split(re);
   return parts.map((part, i) => {
     const lm = part.match(/^\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)$/);
     if (lm) {
@@ -55,8 +88,8 @@ function renderInlineMarkdown(text: string) {
         </button>
       );
     }
-    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-      return <strong key={i}>{part.slice(2, -2)}</strong>;
+    if (allowBold && part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return <strong key={i}>{renderInlineMarkdown(part.slice(2, -2), false)}</strong>;
     }
     if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
       return (
@@ -96,7 +129,6 @@ function renderMarkdown(text: string) {
       continue;
     }
 
-    // Markdown 表格
     if (trimmed.includes('|') && i + 1 < lines.length && isTableDivider(lines[i + 1])) {
       const headers = splitTableRow(trimmed);
       i += 2;
@@ -130,7 +162,6 @@ function renderMarkdown(text: string) {
       continue;
     }
 
-    // 标题
     const hm = trimmed.match(/^#{1,4}\s+(.+)$/);
     if (hm) {
       nodes.push(
@@ -142,7 +173,6 @@ function renderMarkdown(text: string) {
       continue;
     }
 
-    // 无序列表
     if (/^[-*•]\s+/.test(trimmed)) {
       const items: string[] = [];
       while (i < lines.length && /^[-*•]\s+/.test(lines[i].trim())) {
@@ -159,7 +189,22 @@ function renderMarkdown(text: string) {
       continue;
     }
 
-    // 普通段落
+    if (/^\d+\.\s+/.test(trimmed)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+        items.push(lines[i].trim().replace(/^\d+\.\s+/, ''));
+        i++;
+      }
+      nodes.push(
+        <ol className="msg-ol" key={`o_${i}`}>
+          {items.map((it, ii) => (
+            <li key={ii}>{renderInlineMarkdown(it)}</li>
+          ))}
+        </ol>,
+      );
+      continue;
+    }
+
     const para: string[] = [];
     while (i < lines.length) {
       const t = lines[i].trim();
@@ -167,6 +212,7 @@ function renderMarkdown(text: string) {
         !t ||
         /^#{1,4}\s+/.test(t) ||
         /^[-*•]\s+/.test(t) ||
+        /^\d+\.\s+/.test(t) ||
         (t.includes('|') && i + 1 < lines.length && isTableDivider(lines[i + 1]))
       ) {
         break;
@@ -242,7 +288,6 @@ async function prepareImageFile(file: File): Promise<string> {
       return await readFileAsDataUrl(file);
     }
     ctx.drawImage(img, 0, 0, cw, ch);
-    // 优先保留无损 PNG 以保证截图文字与路径清晰；体积偏大时自动转高质量 JPEG
     const png = canvas.toDataURL('image/png');
     if (png.length <= 1_900_000) {
       return png;
@@ -257,17 +302,303 @@ async function prepareImageFile(file: File): Promise<string> {
   }
 }
 
+const THINK_STAGES = [
+  '正在思考中…',
+  '正在核对哪些可以放心删…',
+  '正在排除系统和重要文件…',
+  '正在整理精简清理建议…',
+];
+
+function ThinkingIndicator({
+  activeTool,
+  activeStatus,
+}: {
+  activeTool: string | null;
+  activeStatus: string | null;
+}) {
+  const [elapsed, setElapsed] = useState(0);
+
+  useEffect(() => {
+    setElapsed(0);
+    const timer = window.setInterval(() => {
+      setElapsed((s) => s + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  let stage = activeStatus?.trim() || '';
+  if (!stage) {
+    if (activeTool === 'cli_snapshot') {
+      stage = elapsed >= 4 ? '正在核对各目录体积与软件分布…' : '正在读取目录与磁盘占用…';
+    } else if (activeTool === 'get_deep_scan_summary') {
+      stage = '正在全盘扫描缓存与大文件…';
+    } else if (activeTool === 'inspect_directory') {
+      stage = '正在查看目录占用情况…';
+    } else if (activeTool === 'propose_cleanup_items') {
+      stage = '正在核验路径并加入左侧推荐…';
+    } else {
+      stage = THINK_STAGES[Math.floor(elapsed / 4) % THINK_STAGES.length];
+    }
+  } else if (elapsed >= 6 && stage.includes('分析')) {
+    stage = THINK_STAGES[1 + (Math.floor((elapsed - 6) / 5) % (THINK_STAGES.length - 1))];
+  }
+
+  return (
+    <div className="think-box" role="status" aria-live="polite">
+      <div className="think-head">
+        <span className="think-dots" aria-hidden="true">
+          <i />
+          <i />
+          <i />
+        </span>
+        <span className="think-label">{stage}</span>
+        <span className="think-time">{elapsed > 0 ? `${elapsed}s` : '运行中'}</span>
+      </div>
+      <div className="think-bars" aria-hidden="true">
+        <i style={{ width: '82%' }} />
+        <i style={{ width: '58%' }} />
+      </div>
+    </div>
+  );
+}
+
+interface ChatMessageItemProps {
+  m: ChatEntry;
+  activeTool: string | null;
+  activeStatus: string | null;
+  connected: boolean;
+  sending: boolean;
+  isExtracting: boolean;
+  extractDisabled: boolean;
+  confirmUninstKey: string | null;
+  busyUninstKey: string | null;
+  launchedUninst: Record<string, boolean>;
+  onPreviewImg: (src: string) => void;
+  onConfirmUninstKey: (key: string | null) => void;
+  onLaunchUninstall: (rowKey: string, u: UninstallProposal) => void;
+  onExtract: (msgId: string) => void;
+  onJumpAgent: () => void;
+  onJumpApps: () => void;
+}
+
+const ChatMessageItem = memo(function ChatMessageItem({
+  m,
+  activeTool,
+  activeStatus,
+  connected,
+  sending,
+  isExtracting,
+  extractDisabled,
+  confirmUninstKey,
+  busyUninstKey,
+  launchedUninst,
+  onPreviewImg,
+  onConfirmUninstKey,
+  onLaunchUninstall,
+  onExtract,
+  onJumpAgent,
+  onJumpApps,
+}: ChatMessageItemProps) {
+  const uniqueTools = m.tools ? Array.from(new Set(m.tools)) : [];
+  const props = m.proposals ?? [];
+  const hasProposals = props.length > 0;
+  const propTotalMb = props.reduce((s, p) => s + p.mb, 0);
+  const uninsts = m.uninstallProposals ?? [];
+  const canExtract =
+    m.id !== 'welcome' &&
+    m.role === 'ai' &&
+    !m.streaming &&
+    !m.error &&
+    PATH_RE.test(m.content) &&
+    connected;
+
+  return (
+    <div className={`msg ${m.role} ${m.error ? 'err' : ''}`}>
+      {uniqueTools.length > 0 ? (
+        <div className="tools">
+          {uniqueTools.map((t) => {
+            const isLive = m.streaming && activeTool === t;
+            return (
+              <span key={t} className={isLive ? 'live' : ''}>
+                {isLive ? <i className="tool-live-dot" aria-hidden="true" /> : null}
+                {TOOL_NAME[t] ?? t}
+              </span>
+            );
+          })}
+        </div>
+      ) : null}
+      {m.images && m.images.length > 0 ? (
+        <div className="msg-imgs">
+          {m.images.map((src, idx) => (
+            <button
+              key={idx}
+              type="button"
+              className="msg-thumb"
+              onClick={() => onPreviewImg(src)}
+              title="点击查看大图"
+            >
+              <img src={src} alt={`截图 ${idx + 1}`} />
+            </button>
+          ))}
+        </div>
+      ) : null}
+      <div className="msg-body">
+        {m.streaming && !m.content ? (
+          <ThinkingIndicator activeTool={activeTool} activeStatus={activeStatus} />
+        ) : (
+          <>
+            {m.role === 'ai' ? renderMarkdown(m.content) : renderInlineMarkdown(m.content)}
+            {m.streaming ? (
+              activeStatus ? (
+                <div className="think-inline">
+                  <span className="think-dots" aria-hidden="true">
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                  <span>{activeStatus}</span>
+                </div>
+              ) : (
+                <span className="stream-caret" />
+              )
+            ) : null}
+          </>
+        )}
+      </div>
+      {uninsts.length > 0 ? (
+        <div className="uninst-card">
+          <div className="uninst-head">已核对的官方卸载入口（点选确认后才启动）</div>
+          {uninsts.map((u) => {
+            const rk = `${m.id}:${u.appId}`;
+            const asking = confirmUninstKey === rk;
+            const busy = busyUninstKey === rk;
+            const done = !!launchedUninst[rk];
+            const sub = [u.publisher, u.sizeText !== '未知' ? u.sizeText : '']
+              .filter(Boolean)
+              .join(' · ');
+            return (
+              <div key={u.appId} className="uninst-row">
+                <div className="uninst-info">
+                  <b>{u.name}</b>
+                  {sub ? <span>{sub}</span> : null}
+                  <p>{u.reason}</p>
+                </div>
+                <div className="uninst-acts">
+                  {done ? (
+                    <span className="tag safe">已唤起</span>
+                  ) : u.canUninstall && asking ? (
+                    <>
+                      <button
+                        type="button"
+                        className="mini-glass"
+                        disabled={busy}
+                        onClick={() => onConfirmUninstKey(null)}
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        className="mini-danger"
+                        disabled={busy}
+                        onClick={() => onLaunchUninstall(rk, u)}
+                      >
+                        {busy ? '启动中…' : '确认启动'}
+                      </button>
+                    </>
+                  ) : u.canUninstall ? (
+                    <button
+                      type="button"
+                      className="mini-danger"
+                      disabled={!!busyUninstKey}
+                      onClick={() => onConfirmUninstKey(rk)}
+                      title={u.uninstallHint || '通过安全白名单接口启动官方卸载程序'}
+                    >
+                      官方卸载
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="mini-glass"
+                      onClick={() => onLaunchUninstall(rk, u)}
+                      title={u.uninstallHint || '复制软件名并打开系统已安装的应用'}
+                    >
+                      系统应用卸载
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+      {hasProposals ? (
+        <div className="prop-card">
+          <div className="prop-preview">
+            {props.slice(0, 4).map((p) => (
+              <div className="prop-row" key={p.id} title={p.path}>
+                <span>{p.name}</span>
+                <b>{p.tot}</b>
+              </div>
+            ))}
+            {props.length > 4 ? <div className="prop-more">另有 {props.length - 4} 项</div> : null}
+          </div>
+          <button type="button" className="proposal-link ready" onClick={onJumpAgent}>
+            <span>
+              去左侧「AI 推荐」清理（{props.length} 项
+              {propTotalMb > 0 ? ` · ${fmtSize(propTotalMb)}` : ''}）
+            </span>
+            <Icon name="chev" className="rot-r" />
+          </button>
+        </div>
+      ) : canExtract ? (
+        <>
+          <button
+            type="button"
+            className="proposal-link"
+            disabled={sending || extractDisabled}
+            onClick={() => onExtract(m.id)}
+          >
+            <span className="prop-btn-lbl">
+              {isExtracting ? <i className="tag-dot" aria-hidden="true" /> : null}
+              {isExtracting ? '正在核验路径并实测大小…' : '加入可清理项到左侧「AI 推荐」'}
+            </span>
+            {!isExtracting ? <Icon name="plus" className="act-ico" /> : null}
+          </button>
+          {m.extractNote ? (
+            <div className="extract-note">
+              <div>{m.extractNote}</div>
+              {m.extractReasons && m.extractReasons.length > 0 ? (
+                <ul>
+                  {m.extractReasons.map((r, ri) => (
+                    <li key={ri}>{r}</li>
+                  ))}
+                </ul>
+              ) : null}
+              {m.suggestApps ? (
+                <button type="button" className="inline-link" onClick={onJumpApps}>
+                  前往左侧「软件卸载」安全卸载 →
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+        </>
+      ) : null}
+    </div>
+  );
+});
+
 export function ChatPanel() {
   const {
     chat,
-    scan,
     sending,
     extractingMsgId,
     activeTool,
+    activeStatus,
     settings,
     agents,
     models,
     sendChat,
+    stopChat,
     clearChat,
     extractProposalsForMessage,
     setModel,
@@ -275,7 +606,27 @@ export function ChatPanel() {
     setCat,
     showSettings,
     toast_,
-  } = useStore();
+  } = useStore(
+    useShallow((s) => ({
+      chat: s.chat,
+      sending: s.sending,
+      extractingMsgId: s.extractingMsgId,
+      activeTool: s.activeTool,
+      activeStatus: s.activeStatus,
+      settings: s.settings,
+      agents: s.agents,
+      models: s.models,
+      sendChat: s.sendChat,
+      stopChat: s.stopChat,
+      clearChat: s.clearChat,
+      extractProposalsForMessage: s.extractProposalsForMessage,
+      setModel: s.setModel,
+      setEffort: s.setEffort,
+      setCat: s.setCat,
+      showSettings: s.showSettings,
+      toast_: s.toast_,
+    })),
+  );
   const [text, setText] = useState('');
   const [images, setImages] = useState<string[]>([]);
   const [dragOver, setDragOver] = useState(false);
@@ -285,37 +636,57 @@ export function ChatPanel() {
   const [launchedUninst, setLaunchedUninst] = useState<Record<string, boolean>>({});
   const [dragging, setDragging] = useState(false);
 
-  const launchSuggestedUninstall = async (rowKey: string, u: UninstallProposal) => {
-    if (busyUninstKey) return;
-    if (!u.canUninstall) {
-      try {
-        await navigator.clipboard.writeText(u.name);
-      } catch {
-        /* ignore */
+  const launchSuggestedUninstall = useCallback(
+    async (rowKey: string, u: UninstallProposal) => {
+      if (busyUninstKey) return;
+      if (!u.canUninstall) {
+        try {
+          await navigator.clipboard.writeText(u.name);
+        } catch {
+          /* ignore */
+        }
+        api
+          .openSystemTool('installed_apps')
+          .then(() => toast_(`已复制「${u.name}」，在系统应用页粘贴搜索即可卸载`))
+          .catch((e) => toast_(String(e)));
+        return;
       }
-      api
-        .openSystemTool('installed_apps')
-        .then(() => toast_(`已复制「${u.name}」，在系统应用页粘贴搜索即可卸载`))
-        .catch((e) => toast_(String(e)));
-      return;
+      setBusyUninstKey(rowKey);
+      try {
+        const msg = await api.uninstallApp(u.appId);
+        setConfirmUninstKey(null);
+        setLaunchedUninst((prev) => ({ ...prev, [rowKey]: true }));
+        toast_(msg);
+        void useStore.getState().refreshApps();
+      } catch (e) {
+        toast_(String(e));
+      } finally {
+        setBusyUninstKey(null);
+      }
+    },
+    [busyUninstKey, toast_],
+  );
+
+  const onJumpAgent = useCallback(() => {
+    const scan = useStore.getState().scan;
+    const hasAgentItems = (scan?.categories.find((c) => c.id === 'agent')?.items.length ?? 0) > 0;
+    if (hasAgentItems) {
+      setCat('agent');
+    } else {
+      toast_('左侧「AI 推荐」已清空或已清理完成');
     }
-    setBusyUninstKey(rowKey);
-    try {
-      const msg = await api.uninstallApp(u.appId);
-      setConfirmUninstKey(null);
-      setLaunchedUninst((prev) => ({ ...prev, [rowKey]: true }));
-      toast_(msg);
-      void useStore.getState().refreshAppsAndMoves();
-    } catch (e) {
-      toast_(String(e));
-    } finally {
-      setBusyUninstKey(null);
-    }
-  };
+  }, [setCat, toast_]);
+
+  const onJumpApps = useCallback(() => {
+    setCat('apps');
+  }, [setCat]);
+
+  const msgsRef = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLDivElement>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
+  const nearBottomRef = useRef(true);
 
   useEffect(() => {
     if (!previewImg) return;
@@ -332,6 +703,18 @@ export function ChatPanel() {
       if (rawFiles.length > 0) {
         toast_('仅支持附加 PNG / JPG / WebP / GIF 图片截图');
       }
+      return;
+    }
+    const curProv = resolveActiveProvider(
+      useStore.getState().settings,
+      useStore.getState().agents,
+    );
+    if (!providerSupportsImages(curProv)) {
+      toast_(
+        curProv.connected
+          ? `当前连接的 ${curProv.label} 只读模式暂不支持看图，直接复制粘贴文件夹路径或名称发给我就行`
+          : '请先连接支持识图的 AI 助手后再发送截图',
+      );
       return;
     }
     const remain = MAX_IMAGES - images.length;
@@ -419,24 +802,42 @@ export function ChatPanel() {
     window.addEventListener('pointercancel', finish);
   };
 
+  const handleScroll = () => {
+    const el = msgsRef.current;
+    if (!el) return;
+    nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+  };
+
   const lastLen = chat[chat.length - 1]?.content.length ?? 0;
   useEffect(() => {
-    end.current?.scrollIntoView({ behavior: sending ? 'auto' : 'smooth', block: 'end' });
+    if (nearBottomRef.current) {
+      end.current?.scrollIntoView({ behavior: sending ? 'auto' : 'smooth', block: 'end' });
+    }
   }, [chat.length, lastLen, sending]);
 
   const active = resolveActiveProvider(settings, agents);
-  const showModelBar = active.kind === 'http' && (models.length > 0 || active.id === 'custom');
-
-  const curModel = settings?.model
-    ? models.find((m) => m.id === settings.model)
-    : (models.find((m) => m.reasoning && m.reasoningLevels.length > 0) ?? models[0]);
-  const canEffort = !!curModel && curModel.reasoning && curModel.reasoningLevels.length > 0;
+  const supportsImages = providerSupportsImages(active);
+  const {
+    models: pickerModels,
+    presets: pickerPresets,
+    canonicalModelId,
+    impliedEffort,
+    effortLevels,
+    defaultEffort,
+    effortModelLabel,
+  } = resolveProviderModelControls(active, agents, models, settings?.model ?? '');
+  const showModelBar = active.connected && active.id !== 'offline' && active.id !== 'none';
+  const canEffort = effortLevels.length > 0;
+  const effectiveEffortValue =
+    sanitizeEffortForLevels(settings?.reasoningEffort ?? '', effortLevels) ||
+    sanitizeEffortForLevels(impliedEffort, effortLevels);
+  const isWelcomeOnly = chat.length === 1 && chat[0]?.id === 'welcome';
 
   const connLabel =
     active.id === 'offline'
       ? '已离线'
       : active.connected
-        ? `已连 · ${active.label}`
+        ? active.label
         : '未连接';
 
   const canSend = !sending && (text.trim().length > 0 || images.length > 0);
@@ -444,10 +845,11 @@ export function ChatPanel() {
   const send = () => {
     const t = text.trim();
     if ((!t && images.length === 0) || sending) return;
+    nearBottomRef.current = true;
     const pending = images;
     setText('');
     setImages([]);
-    sendChat(t, pending);
+    void sendChat(t, pending);
   };
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -487,8 +889,11 @@ export function ChatPanel() {
       <div className="chat-head">
         <div className="chat-top">
           <div className="chat-title">
+            <span className="chat-title-ico" aria-hidden="true">
+              <Icon name="spark" />
+            </span>
             <span>AI 助手</span>
-            <em className="ro-tag">仅提建议</em>
+            <em className="ro-tag">只读顾问</em>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             {chat.length > 1 && !sending ? (
@@ -506,15 +911,16 @@ export function ChatPanel() {
             ) : null}
             <button
               type="button"
-              className={`conn-txt conn-btn ${active.connected ? 'on' : ''}`}
+              className={`conn-pill ${active.connected ? 'on' : ''}`}
               onClick={() => showSettings(true, 'agent')}
               title={
                 active.connected
-                  ? `当前使用 ${active.label}（点击切换 AI 来源）`
-                  : '点击前往设置选择 Codex / Claude / Ollama 或自定义接口'
+                  ? `当前使用 ${active.label}（点击前往 AI 设置切换来源）`
+                  : '点击前往设置选择 Antigravity / Codex / Magpie / 豆包 / DeepSeek'
               }
             >
-              {connLabel}
+              <i className="conn-dot" aria-hidden="true" />
+              <span>{connLabel}</span>
             </button>
           </div>
         </div>
@@ -523,15 +929,18 @@ export function ChatPanel() {
           <div className="chat-controls">
             <ModelPicker
               compact
-              value={settings?.model ?? ''}
-              models={models}
+              value={canonicalModelId}
+              models={pickerModels}
+              defaultLabel={effortModelLabel}
+              presets={pickerPresets}
               onChange={(id) => setModel(id)}
             />
             {canEffort ? (
               <EffortControl
-                levels={curModel!.reasoningLevels}
-                value={settings?.reasoningEffort ?? ''}
-                modelLabel={curModel!.label}
+                levels={effortLevels}
+                value={effectiveEffortValue}
+                defaultLevel={defaultEffort}
+                modelLabel={effortModelLabel}
                 onChange={(e) => setEffort(e)}
               />
             ) : null}
@@ -539,209 +948,87 @@ export function ChatPanel() {
         ) : null}
       </div>
 
-      <div className="msgs">
-        {chat.map((m) => {
-          const uniqueTools = m.tools ? Array.from(new Set(m.tools)) : [];
-          const props = m.proposals ?? [];
-          const hasProposals = props.length > 0;
-          const propTotalMb = props.reduce((s, p) => s + p.mb, 0);
-          const uninsts = m.uninstallProposals ?? [];
-          const canExtract =
-            m.id !== 'welcome' &&
-            m.role === 'ai' &&
-            !m.streaming &&
-            !m.error &&
-            PATH_RE.test(m.content) &&
-            active.connected;
-          const isExtracting = extractingMsgId === m.id;
-          return (
-            <div key={m.id} className={`msg ${m.role} ${m.error ? 'err' : ''}`}>
-              {uniqueTools.length > 0 ? (
-                <div className="tools">
-                  {uniqueTools.map((t) => (
-                    <span key={t} className={m.streaming && activeTool === t ? 'live' : ''}>
-                      {TOOL_NAME[t] ?? t}
-                    </span>
-                  ))}
-                </div>
-              ) : null}
-              {m.images && m.images.length > 0 ? (
-                <div className="msg-imgs">
-                  {m.images.map((src, idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      className="msg-thumb"
-                      onClick={() => setPreviewImg(src)}
-                      title="点击查看大图"
-                    >
-                      <img src={src} alt={`截图 ${idx + 1}`} />
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-              <div className="msg-body">
-                {m.role === 'ai' ? renderMarkdown(m.content) : renderInlineMarkdown(m.content)}
-                {m.streaming ? <span className="stream-caret" /> : null}
-                {m.streaming && !m.content && !activeTool ? (
-                  <span className="muted-txt">思考中…</span>
-                ) : null}
+      <div className="msgs" ref={msgsRef} onScroll={handleScroll}>
+        {isWelcomeOnly ? (
+          <div className="ai-welcome-stage">
+            <div className="ai-welcome-card">
+              <div className="ai-welcome-orb" aria-hidden="true">
+                <Icon name="spark" />
               </div>
-              {uninsts.length > 0 ? (
-                <div className="uninst-card">
-                  <div className="uninst-head">已核对的官方卸载入口（点选确认后才启动）</div>
-                  {uninsts.map((u) => {
-                    const rk = `${m.id}:${u.appId}`;
-                    const asking = confirmUninstKey === rk;
-                    const busy = busyUninstKey === rk;
-                    const done = !!launchedUninst[rk];
-                    const sub = [u.publisher, u.sizeText !== '未知' ? u.sizeText : '']
-                      .filter(Boolean)
-                      .join(' · ');
-                    return (
-                      <div key={u.appId} className="uninst-row">
-                        <div className="uninst-info">
-                          <b>{u.name}</b>
-                          {sub ? <span>{sub}</span> : null}
-                          <p>{u.reason}</p>
-                        </div>
-                        <div className="uninst-acts">
-                          {done ? (
-                            <span className="tag safe">已唤起</span>
-                          ) : u.canUninstall && asking ? (
-                            <>
-                              <button
-                                type="button"
-                                className="mini-glass"
-                                disabled={busy}
-                                onClick={() => setConfirmUninstKey(null)}
-                              >
-                                取消
-                              </button>
-                              <button
-                                type="button"
-                                className="mini-danger"
-                                disabled={busy}
-                                onClick={() => launchSuggestedUninstall(rk, u)}
-                              >
-                                {busy ? '启动中…' : '确认启动'}
-                              </button>
-                            </>
-                          ) : u.canUninstall ? (
-                            <button
-                              type="button"
-                              className="mini-danger"
-                              disabled={!!busyUninstKey}
-                              onClick={() => setConfirmUninstKey(rk)}
-                              title={u.uninstallHint || '通过安全白名单接口启动官方卸载程序'}
-                            >
-                              官方卸载
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              className="mini-glass"
-                              onClick={() => launchSuggestedUninstall(rk, u)}
-                              title={u.uninstallHint || '复制软件名并打开系统已安装的应用'}
-                            >
-                              系统应用卸载
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : null}
-              {hasProposals ? (
-                <div className="prop-card">
-                  <div className="prop-preview">
-                    {props.slice(0, 4).map((p) => (
-                      <div className="prop-row" key={p.id} title={p.path}>
-                        <span>{p.name}</span>
-                        <b>{p.tot}</b>
-                      </div>
-                    ))}
-                    {props.length > 4 ? (
-                      <div className="prop-more">另有 {props.length - 4} 项</div>
-                    ) : null}
-                  </div>
-                  <button
-                    type="button"
-                    className="proposal-link ready"
-                    onClick={() => {
-                      const hasAgentItems = (scan?.categories.find((c) => c.id === 'agent')?.items.length ?? 0) > 0;
-                      if (hasAgentItems) {
-                        setCat('agent');
-                      } else {
-                        toast_('左侧「AI 推荐」已清空或已清理完成');
-                      }
-                    }}
-                  >
-                    <span>
-                      去左侧「AI 推荐」清理（{props.length} 项
-                      {propTotalMb > 0 ? ` · ${fmtSize(propTotalMb)}` : ''}）
-                    </span>
-                    <Icon name="chev" className="rot-r" />
-                  </button>
-                </div>
-              ) : canExtract ? (
-                <>
-                  <button
-                    type="button"
-                    className="proposal-link"
-                    disabled={sending || !!extractingMsgId}
-                    onClick={() => extractProposalsForMessage(m.id)}
-                  >
-                    <span className="prop-btn-lbl">
-                      {isExtracting ? <i className="tag-dot" aria-hidden="true" /> : null}
-                      {isExtracting ? '正在核验路径并实测大小…' : '加入可清理项到左侧「AI 推荐」'}
-                    </span>
-                    {!isExtracting ? <Icon name="plus" className="act-ico" /> : null}
-                  </button>
-                  {m.extractNote ? (
-                    <div className="extract-note">
-                      <div>{m.extractNote}</div>
-                      {m.extractReasons && m.extractReasons.length > 0 ? (
-                        <ul>
-                          {m.extractReasons.map((r, ri) => (
-                            <li key={ri}>{r}</li>
-                          ))}
-                        </ul>
-                      ) : null}
-                      {m.suggestMover ? (
-                        <button
-                          type="button"
-                          className="inline-link"
-                          onClick={() => setCat('move')}
-                        >
-                          前往左侧「卸载与搬家」卸载或搬家 →
-                        </button>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </>
-              ) : null}
+              <h4>只读全盘清理顾问</h4>
+              <p>
+                帮你看懂陌生目录、定位 C 盘暴涨原因或筛查可卸载软件。绝不自动删改任何文件，所有建议由你核对后决定。
+              </p>
             </div>
-          );
-        })}
+            <div className="ai-starter-grid">
+              {CHIPS.map((c) => (
+                <button
+                  key={c.label}
+                  type="button"
+                  className="ai-starter-card glow-card"
+                  disabled={sending || !active.connected}
+                  onPointerMove={(e) => applyPointerGlow(e.currentTarget, e.clientX, e.clientY)}
+                  onClick={() => {
+                    nearBottomRef.current = true;
+                    void sendChat(c.prompt);
+                  }}
+                >
+                  <span className="ai-starter-ico" aria-hidden="true">
+                    <Icon name={c.icon} />
+                  </span>
+                  <div className="ai-starter-copy">
+                    <b>{c.label}</b>
+                    <span>{c.sub}</span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          chat.map((m) => (
+            <ChatMessageItem
+              key={m.id}
+              m={m}
+              activeTool={m.streaming ? activeTool : null}
+              activeStatus={m.streaming ? activeStatus : null}
+              connected={active.connected}
+              sending={sending}
+              isExtracting={extractingMsgId === m.id}
+              extractDisabled={!!extractingMsgId}
+              confirmUninstKey={confirmUninstKey}
+              busyUninstKey={busyUninstKey}
+              launchedUninst={launchedUninst}
+              onPreviewImg={setPreviewImg}
+              onConfirmUninstKey={setConfirmUninstKey}
+              onLaunchUninstall={launchSuggestedUninstall}
+              onExtract={extractProposalsForMessage}
+              onJumpAgent={onJumpAgent}
+              onJumpApps={onJumpApps}
+            />
+          ))
+        )}
         <div ref={end} />
       </div>
 
       <div className="chat-foot">
-        <div className="chips">
-          {CHIPS.map((c) => (
-            <button
-              key={c.label}
-              type="button"
-              className="chip"
-              onClick={() => sendChat(c.prompt)}
-              disabled={sending || !active.connected}
-            >
-              {c.label}
-            </button>
-          ))}
-        </div>
+        {!isWelcomeOnly ? (
+          <div className="chips">
+            {CHIPS.map((c) => (
+              <button
+                key={c.label}
+                type="button"
+                className="chip"
+                onClick={() => {
+                  nearBottomRef.current = true;
+                  void sendChat(c.prompt);
+                }}
+                disabled={sending || !active.connected}
+              >
+                {c.label}
+              </button>
+            ))}
+          </div>
+        ) : null}
 
         <div
           className={`composer ${dragOver ? 'drag-over' : ''}`}
@@ -803,8 +1090,10 @@ export function ChatPanel() {
             value={text}
             placeholder={
               active.connected
-                ? '问我：这个文件夹能删吗？支持 Ctrl+V 粘贴截图或拖入图片'
-                : '装好 Codex / Claude 即可用，或点右上角设置接口'
+                ? supportsImages
+                  ? '问我：这个目录能删吗？（支持粘贴或拖入截图）'
+                  : '问我：这个目录或软件能删吗？（直接粘贴路径或名称即可）'
+                : '点右上角接入本机 AI 工具或云端模型'
             }
             onChange={(e) => setText(e.target.value)}
             onPaste={handlePaste}
@@ -820,27 +1109,48 @@ export function ChatPanel() {
               <button
                 type="button"
                 className="img-btn"
-                disabled={sending || images.length >= MAX_IMAGES}
+                disabled={sending || !supportsImages || images.length >= MAX_IMAGES}
                 onClick={() => fileRef.current?.click()}
-                title={`添加截图或图片（最多 ${MAX_IMAGES} 张，也支持 Ctrl+V 直接粘贴）`}
+                title={
+                  supportsImages
+                    ? `添加截图或图片（最多 ${MAX_IMAGES} 张，也支持 Ctrl+V 直接粘贴）`
+                    : active.connected
+                      ? `当前 ${active.label} 只读模式暂不支持看图，可直接粘贴路径提问，或在设置中切换支持识图的模型`
+                      : '连接支持识图的 AI 助手后可附加截图'
+                }
                 aria-label="添加截图"
               >
                 <Icon name="image" />
                 <span>{images.length > 0 ? `${images.length}/${MAX_IMAGES}` : '截图'}</span>
               </button>
-              <span className="composer-tip">支持粘贴/拖入 · Enter 发送</span>
+              <span className="composer-tip">
+                {supportsImages ? '支持粘贴/拖入 · Enter 发送' : 'Enter 发送 · Shift+Enter 换行'}
+              </span>
             </div>
-            <button
-              type="button"
-              className={`send-btn ${canSend ? 'ready' : ''}`}
-              onClick={send}
-              disabled={!canSend}
-              aria-label="发送"
-            >
-              <svg viewBox="0 0 16 16">
-                <path d="M8 12.5V3.5M4.2 7.2L8 3.4l3.8 3.8" />
-              </svg>
-            </button>
+            {sending ? (
+              <button
+                type="button"
+                className="stop-btn"
+                onClick={stopChat}
+                title="停止本次 AI 回复"
+                aria-label="停止生成"
+              >
+                <span className="stop-sq" aria-hidden="true" />
+                <span>停止</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className={`send-btn ${canSend ? 'ready' : ''}`}
+                onClick={send}
+                disabled={!canSend}
+                aria-label="发送"
+              >
+                <svg viewBox="0 0 16 16">
+                  <path d="M8 12.5V3.5M4.2 7.2L8 3.4l3.8 3.8" />
+                </svg>
+              </button>
+            )}
           </div>
         </div>
       </div>

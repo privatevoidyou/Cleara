@@ -4,21 +4,103 @@ export type ThemeId =
   | 'smoked-dark'
   | 'warm-sand'
   | 'glacier-dark'
-  | 'glacier-light';
+  | 'glacier-light'
+  | 'lacquer-gold'
+  | 'industrial-alu';
 export type NavSection =
   | 'sys'
   | 'app'
+  | 'deep'
   | 'reg'
   | 'lnk'
   | 'agent'
+  | 'big'
   | 'diagnose'
   | 'booster'
-  | 'move'
-  | 'big'
-  | 'dup'
-  | 'startup'
-  | 'archive'
-  | 'treemap';
+  | 'apps'
+  | 'startup';
+
+export type DeepAgeFilter = 0 | 90 | 180 | 365;
+
+export interface DeepAgeBuckets {
+  allBytes: number;
+  allFiles: number;
+  d90Bytes: number;
+  d90Files: number;
+  d180Bytes: number;
+  d180Files: number;
+  d365Bytes: number;
+  d365Files: number;
+}
+
+export interface DeepRootStat {
+  path: string;
+  label: string;
+  bytes: number;
+  files: number;
+  sizeText: string;
+}
+
+export interface DeepCleanItem {
+  id: string;
+  group: 'social' | 'browser' | 'media' | 'game' | 'netdisk' | 'dev' | 'other_app' | 'big' | string;
+  appName: string;
+  kind: 'cache' | 'chat_media' | 'installer' | 'big_file' | 'protected_db' | 'game_body' | string;
+  drive: string;
+  name: string;
+  tot: string;
+  mb: number;
+  files: number;
+  risk: Risk;
+  path: string;
+  roots: string[];
+  rootStats?: DeepRootStat[];
+  parentGroup?: string;
+  extensions: string[];
+  baseMinAgeDays: number;
+  acc: string;
+  why: string;
+  readOnly: boolean;
+  preferRecycle: boolean;
+  guide: string;
+  ageBuckets?: DeepAgeBuckets | null;
+  samples: string[];
+}
+
+export interface DeepDriveSummary {
+  drive: string;
+  fs: string;
+  totalGb: number;
+  freeGb: number;
+  usedGb: number;
+  cleanableMb: number;
+  safeMb: number;
+  mediaMb: number;
+  bigMb: number;
+  protectedDbMb: number;
+  itemCount: number;
+}
+
+export interface DeepGroupSummary {
+  id: string;
+  name: string;
+  cleanableMb: number;
+  protectedDbMb: number;
+  itemCount: number;
+}
+
+export interface DeepScanResult {
+  items: DeepCleanItem[];
+  drives: DeepDriveSummary[];
+  groups: DeepGroupSummary[];
+  totalCleanableMb: number;
+  safeCacheMb: number;
+  chatMediaMb: number;
+  bigFilesMb: number;
+  protectedDbMb: number;
+  elapsedMs: number;
+  truncated: boolean;
+}
 
 export interface ScanItem {
   id: string;
@@ -78,12 +160,10 @@ export interface AppInfo {
   sizeMb: number;
   sizeText: string;
   drive: string;
-  canMove: boolean;
   canUninstall: boolean;
   uninstallHint?: string;
   reason: string;
   source: string;
-  isJunction: boolean;
   estimated: boolean;
 }
 
@@ -103,6 +183,9 @@ export interface AgentInfo {
   detail: string;
   endpoint: string;
   models: string[];
+  catalog?: ModelInfo[];
+  defaultModel?: string;
+  defaultEffort?: string;
 }
 
 export interface ModelInfo {
@@ -112,6 +195,7 @@ export interface ModelInfo {
   context: number;
   reasoning: boolean;
   reasoningLevels: string[];
+  defaultReasoningLevel?: string;
 }
 
 export interface ProbeResult {
@@ -133,13 +217,28 @@ export interface CustomRule {
   enabled: boolean;
 }
 
-export type AiMode = 'auto' | 'codex' | 'claude' | 'ollama' | 'custom' | 'offline';
-export type SettingsTab = 'appearance' | 'agent' | 'scan' | 'rules' | 'privacy' | 'history' | 'about';
+export type AiMode =
+  | 'auto'
+  | 'antigravity'
+  | 'codex'
+  | 'claude'
+  | 'opencode'
+  | 'workbuddy'
+  | 'magpie'
+  | 'ccswitch'
+  | 'ollama'
+  | 'lmstudio'
+  | 'custom'
+  | 'offline';
+export type SettingsTab = 'appearance' | 'agent' | 'scan' | 'rules' | 'privacy' | 'general' | 'history' | 'about';
 
 export interface Settings {
   mode: AiMode;
   baseUrl: string;
   apiKey: string;
+  hasApiKey?: boolean;
+  apiKeyHint?: string;
+  clearApiKey?: boolean;
   model: string;
   reasoningEffort: string;
   deleteMode: 'permanent' | 'recycle';
@@ -149,6 +248,7 @@ export interface Settings {
   customRules: CustomRule[];
   theme: ThemeId;
   minimizeToTray?: boolean;
+  updateMirrorUrl?: string;
 }
 
 export interface ChatMsg {
@@ -189,6 +289,7 @@ export interface ChatReply {
   proposals: Proposal[];
   uninstallProposals?: UninstallProposal[];
   updatedScan?: ScanResult;
+  updatedDeepScan?: DeepScanResult;
 }
 
 export interface ExtractProposalsResult {
@@ -220,6 +321,7 @@ export interface JournalEntry {
   elevated: boolean;
   deleteMode?: string;
   sample: string[];
+  failedSample?: string[];
 }
 
 export interface JobItem {
@@ -227,6 +329,7 @@ export interface JobItem {
   name: string;
   cat: string;
   path: string;
+  minAgeDays?: number;
 }
 
 export interface SkipEntry {
@@ -262,6 +365,8 @@ export interface LastCleanSummary {
   deleteMode?: 'permanent' | 'recycle';
   failedCount?: number;
   skippedCount?: number;
+  failedItems?: [string, string][];
+  lockedBy?: string[];
   at: number;
 }
 
@@ -288,95 +393,9 @@ export interface Plan {
   needsAdmin: boolean;
   requiresAck: boolean;
   bigCount: number;
-  dupCount: number;
+  mediaCount?: number;
   blocked: [string, string][];
   unsupported: string[];
-}
-
-export interface MovePreflight {
-  ok: boolean;
-  appName: string;
-  sourcePath: string;
-  targetPath: string;
-  targetDrive: string;
-  targetFs: string;
-  sourceBytes: number;
-  sourceFiles: number;
-  requiredBytes: number;
-  freeBytes: number;
-  needsAdmin: boolean;
-  isAlreadyJunction: boolean;
-  lockedBy: string[];
-  blockers: string[];
-  warnings: string[];
-}
-
-export interface MoveRecord {
-  id: string;
-  appName: string;
-  sourcePath: string;
-  targetPath: string;
-  backupPath: string;
-  bytes: number;
-  files: number;
-  movedAt: number;
-  status: 'observing' | 'completed' | 'reverted';
-  backupExists: boolean;
-  junctionValid: boolean;
-  elevated: boolean;
-  sampleHashes: number;
-  targetVolumeSerial?: number;
-  targetFileIndex?: number;
-  revertedBackupPath?: string;
-  revertNote?: string;
-}
-
-export interface MoveProgress {
-  step: number;
-  totalSteps: number;
-  label: string;
-  doneBytes: number;
-  totalBytes: number;
-  doneFiles: number;
-  totalFiles: number;
-}
-
-export interface OrganizeProgress {
-  kind: 'dup' | 'tree';
-  phase: string;
-  done: number;
-  total: number;
-  detail: string;
-}
-
-export interface DupFile {
-  path: string;
-  name: string;
-  dir: string;
-  modified: string;
-  modifiedTs: number;
-  keepSuggested: boolean;
-}
-
-export interface DupGroup {
-  hash: string;
-  sizeBytes: number;
-  sizeText: string;
-  wastedBytes: number;
-  files: DupFile[];
-}
-
-export interface DupScanResult {
-  roots: string[];
-  minMb: number;
-  groups: DupGroup[];
-  totalGroups: number;
-  duplicateFiles: number;
-  wastedBytes: number;
-  scannedFiles: number;
-  skippedHardlinks?: number;
-  elapsedMs: number;
-  truncated: boolean;
 }
 
 export interface StartupItem {
@@ -389,74 +408,6 @@ export interface StartupItem {
   enabled: boolean;
   needsAdmin: boolean;
   targetExists: boolean;
-}
-
-export interface OrganizeMove {
-  name: string;
-  from: string;
-  to: string;
-  group: string;
-  bytes: number;
-  sizeText: string;
-}
-
-export interface OrganizeGroupSummary {
-  name: string;
-  count: number;
-  bytes: number;
-  sizeText: string;
-}
-
-export interface OrganizePlan {
-  planId: string;
-  target: string;
-  targetPath: string;
-  strategy: 'type' | 'month';
-  totalFiles: number;
-  totalBytes: number;
-  skippedCount: number;
-  groups: OrganizeGroupSummary[];
-  entries: OrganizeMove[];
-}
-
-export interface OrganizeBatch {
-  batchId: string;
-  time: number;
-  targetPath: string;
-  strategy: string;
-  movedCount: number;
-  totalBytes: number;
-  undone: boolean;
-  createdDirs?: string[];
-  entries: OrganizeMove[];
-}
-
-export interface UndoResult {
-  restored: number;
-  skipped: number;
-  remaining: number;
-  message: string;
-}
-
-export interface DiskNode {
-  name: string;
-  path: string;
-  bytes: number;
-  sizeText: string;
-  files: number;
-  isDir: boolean;
-  share: number;
-  children: DiskNode[];
-}
-
-export interface DiskTreeResult {
-  root: string;
-  totalBytes: number;
-  totalText: string;
-  totalFiles: number;
-  elapsedMs: number;
-  truncated: boolean;
-  children: DiskNode[];
 }
 
 export interface DiagnoseEntry {
@@ -622,6 +573,38 @@ export interface BoostReport {
   beforePercent: number;
   afterPercent: number;
   summary: string;
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  tag: string;
+  hasUpdate: boolean;
+  source: 'github' | 'cloudflare' | string;
+  sourceLabel: string;
+  installKind: 'setup' | 'portable' | string;
+  fileName: string;
+  downloadUrl: string;
+  sizeBytes: number;
+  sha256: string;
+  notes: string;
+  publishedAt: string;
+  releasePage: string;
+  fallbackUsed: boolean;
+}
+
+export interface UpdateProgress {
+  phase: 'downloading' | 'verifying' | 'ready' | string;
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+}
+
+export interface UpdateApplyResult {
+  launched: boolean;
+  shouldExit: boolean;
+  savedPath: string;
+  message: string;
 }
 
 export const RISK_LABEL: Record<Risk, string> = {

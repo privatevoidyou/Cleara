@@ -1,5 +1,6 @@
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useEffect, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { isTauriRuntime } from '../api';
 import { useStore } from '../state/store';
 import { fmtBytes, fmtSize } from '../types';
@@ -15,30 +16,52 @@ export function TitleBar() {
     lastClean,
     isElevated,
     progress,
-    moveProgress,
-    organizeProgress,
     diagnosing,
     diagnoseProgress,
     sending,
     activeTool,
     unreadProposals,
-    toast,
     setCat,
     showSettings,
     cycleTheme,
-    relaunchAdmin,
-  } = useStore();
+  } = useStore(
+    useShallow((s) => ({
+      scan: s.scan,
+      scanning: s.scanning,
+      planning: s.planning,
+      cleaning: s.cleaning,
+      cleanProgress: s.cleanProgress,
+      lastClean: s.lastClean,
+      isElevated: s.isElevated,
+      progress: s.progress,
+      diagnosing: s.diagnosing,
+      diagnoseProgress: s.diagnoseProgress,
+      sending: s.sending,
+      activeTool: s.activeTool,
+      unreadProposals: s.unreadProposals,
+      setCat: s.setCat,
+      showSettings: s.showSettings,
+      cycleTheme: s.cycleTheme,
+    })),
+  );
   const [maximized, setMaximized] = useState(false);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
     const win = getCurrentWindow();
+    let timer: number | undefined;
     win.isMaximized().then(setMaximized).catch(() => {});
     const onResize = () => {
-      win.isMaximized().then(setMaximized).catch(() => {});
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        win.isMaximized().then(setMaximized).catch(() => {});
+      }, 120);
     };
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('resize', onResize);
+    };
   }, []);
 
   const handleDrag = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -88,12 +111,6 @@ export function TitleBar() {
   } else if (planning) {
     statusTone = 'busy';
     statusText = '正在准备清理…';
-  } else if (moveProgress) {
-    statusTone = 'busy';
-    statusText =
-      moveProgress.totalBytes > 0
-        ? `${moveProgress.label} ${fmtBytes(moveProgress.doneBytes)} / ${fmtBytes(moveProgress.totalBytes)}`
-        : `${moveProgress.label}`;
   } else if (scanning) {
     statusTone = 'busy';
     statusText = `正在扫描 · ${progress.done} / ${progress.total} ${progress.name || ''}`.trim();
@@ -102,32 +119,26 @@ export function TitleBar() {
     statusText = diagnoseProgress?.total
       ? `正在体检 C 盘 · ${diagnoseProgress.done} / ${diagnoseProgress.total} ${diagnoseProgress.name || ''}`.trim()
       : '正在体检 C 盘空间…';
-  } else if (organizeProgress) {
-    statusTone = 'busy';
-    statusText = organizeProgress.total
-      ? `${organizeProgress.phase} ${organizeProgress.done} / ${organizeProgress.total}`
-      : `${organizeProgress.phase} 已遍历 ${organizeProgress.done} 项`;
   } else if (sending) {
     const toolLabel: Record<string, string> = {
+      get_deep_scan_summary: '全盘深度雷达',
       get_scan_summary: '扫描结果',
       inspect_directory: '目录占用',
       get_item_detail: '条目详情',
       list_installed_apps: '已装软件',
       disk_usage: '磁盘空间',
       list_startup_items: '开机启动项',
-      list_move_records: '搬家记录',
       propose_cleanup_items: '整理建议',
       propose_uninstall_apps: '核对卸载入口',
-      cli_snapshot: '本机摘要',
+      cli_snapshot: '全盘雷达快照',
+      antigravity_cli: 'Antigravity 分析',
       codex_cli: 'Codex 分析',
       claude_cli: 'Claude 分析',
+      opencode_cli: 'OpenCode 分析',
+      workbuddy_cli: 'WorkBuddy 分析',
     };
     statusTone = 'busy';
     statusText = activeTool ? `AI 正在查看${toolLabel[activeTool] ?? '信息'}…` : 'AI 正在思考回复…';
-  } else if (toast) {
-    statusTone = 'notice';
-    statusText = toast;
-    clickable = unreadProposals > 0 && toast.includes('AI 推荐');
   } else if (unreadProposals > 0) {
     statusTone = 'notice';
     statusText = `收到 ${unreadProposals} 条新清理建议（未勾选）· 点击查看`;
@@ -142,19 +153,13 @@ export function TitleBar() {
         {!isTauriRuntime() ? (
           <span className="tb-preview">预览数据</span>
         ) : isElevated ? (
-          <span className="tb-admin" title="当前已以管理员身份运行，清理系统目录和搬家无需重复弹窗">
+          <span
+            className="tb-admin"
+            title="当前已按需启用管理员权限；文件清理引擎仍硬封死 Windows 系统与个人文档"
+          >
             管理员
           </span>
-        ) : (
-          <button
-            type="button"
-            className="tb-elevate"
-            onClick={() => relaunchAdmin()}
-            title="以管理员身份运行，避免清理系统目录时重复弹出授权窗口"
-          >
-            管理员模式
-          </button>
-        )}
+        ) : null}
       </div>
 
       <button
@@ -182,7 +187,7 @@ export function TitleBar() {
         <button
           type="button"
           className="tb-tool"
-          onClick={() => showSettings(true)}
+          onClick={() => showSettings(true, 'appearance')}
           title="设置"
           aria-label="打开设置"
         >
@@ -198,43 +203,42 @@ export function TitleBar() {
           }}
         >
           <svg viewBox="0 0 12 12">
-            <path d="M2.5 6h7" />
+            <path d="M2 6h8" />
           </svg>
         </button>
         <button
           type="button"
           className="tb-win"
-          aria-label={maximized ? '向下还原' : '最大化'}
+          aria-label={maximized ? '还原窗口' : '最大化'}
           onClick={() => {
-            if (!isTauriRuntime()) return;
-            const win = getCurrentWindow();
-            win
-              .toggleMaximize()
-              .then(() => win.isMaximized().then(setMaximized))
-              .catch(() => {});
+            if (isTauriRuntime()) {
+              getCurrentWindow()
+                .toggleMaximize()
+                .then(() => getCurrentWindow().isMaximized().then(setMaximized))
+                .catch(() => {});
+            }
           }}
         >
           {maximized ? (
             <svg viewBox="0 0 12 12">
-              <rect x="2.5" y="4" width="5.5" height="5.5" rx="0.8" />
-              <path d="M4.5 4V2.8a.6.6 0 01.6-.6h4.1a.6.6 0 01.6.6v4.1a.6.6 0 01-.6.6H8" />
+              <path d="M3.5 4.5h5v5h-5zM4.5 4.5V2.5h5v5h-1" />
             </svg>
           ) : (
             <svg viewBox="0 0 12 12">
-              <rect x="2.5" y="2.5" width="7" height="7" rx="1" />
+              <rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1" />
             </svg>
           )}
         </button>
         <button
           type="button"
           className="tb-win close"
-          aria-label="关闭"
+          aria-label="关闭窗口"
           onClick={() => {
             if (isTauriRuntime()) getCurrentWindow().close().catch(() => {});
           }}
         >
           <svg viewBox="0 0 12 12">
-            <path d="M2.8 2.8l6.4 6.4M9.2 2.8l-6.4 6.4" />
+            <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" />
           </svg>
         </button>
       </div>

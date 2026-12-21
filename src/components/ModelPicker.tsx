@@ -7,6 +7,10 @@ interface Props {
   value: string;
   models: ModelInfo[];
   onChange: (id: string) => void;
+  /** 当 value 为空（自动选择）时展示实际默认命中的模型名 */
+  defaultLabel?: string;
+  /** 预设模型快捷建议（如豆包接入点示例、DeepSeek / 智谱 / 硅基流动推荐模型） */
+  presets?: { id: string; label: string }[];
   /** 紧凑模式：用于聊天面板标题栏 */
   compact?: boolean;
   disabled?: boolean;
@@ -19,7 +23,7 @@ function ctxText(n: number) {
   return String(n);
 }
 
-export function ModelPicker({ value, models, onChange, compact, disabled }: Props) {
+export function ModelPicker({ value, models, onChange, defaultLabel, presets, compact, disabled }: Props) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
   const [active, setActive] = useState(0);
@@ -28,16 +32,35 @@ export function ModelPicker({ value, models, onChange, compact, disabled }: Prop
   const pop = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
 
-  const current = models.find((m) => m.id === value);
-  const label = current?.label ?? (value || '自动选择模型');
+  const mergedModels = useMemo(() => {
+    const seen = new Set(models.map((m) => m.id));
+    const extras: ModelInfo[] = (presets ?? [])
+      .filter((p) => p.id && !seen.has(p.id))
+      .map((p) => ({
+        id: p.id,
+        label: p.label,
+        tools: true,
+        context: 0,
+        reasoning: false,
+        reasoningLevels: [],
+      }));
+    return [...models, ...extras];
+  }, [models, presets]);
+
+  const current = mergedModels.find((m) => m.id === value);
+  const label = current?.label ?? (value || (defaultLabel ? `自动 · ${defaultLabel}` : '自动选择模型'));
 
   const list = useMemo(() => {
     const k = q.trim().toLowerCase();
-    if (!k) return models;
-    return models.filter(
+    if (!k) return mergedModels;
+    return mergedModels.filter(
       (m) => m.label.toLowerCase().includes(k) || m.id.toLowerCase().includes(k),
     );
-  }, [models, q]);
+  }, [mergedModels, q]);
+
+  const trimmedQ = q.trim();
+  const showManualOption =
+    trimmedQ.length > 0 && !mergedModels.some((m) => m.id.toLowerCase() === trimmedQ.toLowerCase());
 
   useEffect(() => {
     if (!open) return;
@@ -110,7 +133,7 @@ export function ModelPicker({ value, models, onChange, compact, disabled }: Prop
                 <input
                   ref={input}
                   value={q}
-                  placeholder="搜索模型名或供应商"
+                  placeholder="搜索模型，或直接输入模型名 / 豆包接入点 ID（如 ep-...）"
                   onChange={(e) => {
                     setQ(e.target.value);
                     setActive(0);
@@ -125,7 +148,9 @@ export function ModelPicker({ value, models, onChange, compact, disabled }: Prop
                     } else if (e.key === 'Enter') {
                       e.preventDefault();
                       const m = list[active - 1];
-                      choose(m ? m.id : '');
+                      if (m) choose(m.id);
+                      else if (showManualOption) choose(trimmedQ);
+                      else choose('');
                     }
                   }}
                 />
@@ -156,7 +181,11 @@ export function ModelPicker({ value, models, onChange, compact, disabled }: Prop
                       <span>{m.id}</span>
                     </div>
                     <div className="mp-badges">
-                      {m.reasoning ? <em className="rsn">推理</em> : null}
+                      {m.reasoning ? (
+                        <em className="rsn">
+                          {m.reasoningLevels.length > 0 ? `${m.reasoningLevels.length}档推理` : '推理'}
+                        </em>
+                      ) : null}
                       {m.tools ? <em className="tool">工具</em> : null}
                       {m.context ? <em>{ctxText(m.context)}</em> : null}
                     </div>
@@ -164,7 +193,25 @@ export function ModelPicker({ value, models, onChange, compact, disabled }: Prop
                   </button>
                 ))}
 
-                {list.length === 0 ? <div className="mp-empty">没有匹配的模型</div> : null}
+                {showManualOption ? (
+                  <button
+                    type="button"
+                    className="mp-item on"
+                    onClick={() => choose(trimmedQ)}
+                  >
+                    <div className="mp-main">
+                      <b>使用自定义模型 / 接入点 ID</b>
+                      <span>{trimmedQ}</span>
+                    </div>
+                    <div className="mp-badges">
+                      <em className="tool">回车确认</em>
+                    </div>
+                  </button>
+                ) : null}
+
+                {list.length === 0 && !showManualOption ? (
+                  <div className="mp-empty">暂无列表，直接输入模型 ID（如 deepseek-chat / ep-...）即可使用</div>
+                ) : null}
               </div>
 
             </div>,

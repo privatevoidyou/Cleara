@@ -1,22 +1,35 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { api } from '../api';
 import { itemCleanedMb, LOCKED_CATS, useStore } from '../state/store';
 import { fmtBytes, fmtSize, RISK_LABEL, type ScanItem } from '../types';
+import { AppsView } from './AppsView';
 import { BoosterView } from './BoosterView';
+import { DeepCleanView } from './DeepCleanView';
 import { DiagnoseView } from './DiagnoseView';
 import { Icon } from './Icons';
 import { LiquidButton } from './LiquidKit';
-import { MoverView } from './MoverView';
-import { ArchiveView, DuplicatesView, StartupView, TreemapView } from './OrganizeViews';
+import { StartupView } from './StartupView';
 import { TopBar } from './TopBar';
 
 const SKELETON = [38, 52, 34, 46, 56, 40];
 
 const IDLE_SCOPES = [
-  { icon: 'sys', name: '系统垃圾', desc: '回收站、系统与软件临时文件、显卡着色器缓存、缩略图与运行日志' },
-  { icon: 'app', name: '软件缓存', desc: 'Edge / Chrome 等浏览器缓存与常用软件运行缓存（跳过聊天记录与登录态）' },
-  { icon: 'lnk', name: '无效快捷方式', desc: '桌面和开始菜单中指向已卸载软件的失效快捷方式' },
-  { icon: 'reg', name: '注册表残留', desc: '只读核查已卸载软件的失效登记项，不贸然改写系统注册表' },
+  {
+    icon: 'sys',
+    name: '系统垃圾',
+    desc: '用户临时文件、显卡着色器缓存、缩略图与回收站（零管理员权限，不碰 C:\\Windows）',
+  },
+  {
+    icon: 'app',
+    name: '软件缓存',
+    desc: 'Edge / Chrome 等浏览器网页缓存与常用软件运行缓存（跳过书签、密码与聊天记录）',
+  },
+  {
+    icon: 'lnk',
+    name: '无效快捷方式',
+    desc: '桌面和开始菜单中指向已卸载软件的失效快捷方式',
+  },
 ];
 
 const CAT_DESC: Record<string, string> = {
@@ -28,7 +41,7 @@ const CAT_DESC: Record<string, string> = {
   agent: 'AI 助手为你排查出的可清理建议，默认未勾选',
 };
 
-function Row({
+const Row = memo(function Row({
   item,
   rowState,
   rowPct,
@@ -43,10 +56,15 @@ function Row({
   activeFile: string;
   busy: boolean;
 }) {
-  const { checked, open, toggle, toggleOpen, sendChat, toast_ } = useStore();
+  const on = useStore((s) => !!s.checked[item.id]);
+  const isOpenRaw = useStore((s) => !!s.open[item.id]);
+  const toggle = useStore((s) => s.toggle);
+  const toggleOpen = useStore((s) => s.toggleOpen);
+  const sendChat = useStore((s) => s.sendChat);
+  const toast_ = useStore((s) => s.toast_);
+
   const lockedCat = LOCKED_CATS.has(item.cat);
-  const on = !!checked[item.id];
-  const isOpen = !busy && !!open[item.id];
+  const isOpen = !busy && isOpenRaw;
   const locked = item.pending || lockedCat || busy;
   const [locks, setLocks] = useState<string[] | null>(null);
   const [loadingLocks, setLoadingLocks] = useState(false);
@@ -151,82 +169,86 @@ function Row({
           ) : null}
         </div>
 
-        {isOpen ? (
-          <div className="hrow-detail">
-            <div className="dline">
-              <span>完整路径</span>
-              <code>{item.path}</code>
-            </div>
-            <div className="dline">
-              <span>最后修改</span>
-              <span>{item.acc}</span>
-            </div>
-            <div className="dline">
-              <span>占用进程</span>
-              <span>
-                {lockedCat
-                  ? item.lock
-                  : loadingLocks
-                    ? '正在检测…'
-                    : locks === null
+        <div className={`detail-collapse ${isOpen ? 'open' : ''}`}>
+          <div className="detail-collapse-inner">
+            {isOpen ? (
+              <div className="hrow-detail">
+                <div className="dline">
+                  <span>完整路径</span>
+                  <code>{item.path}</code>
+                </div>
+                <div className="dline">
+                  <span>最后修改</span>
+                  <span>{item.acc}</span>
+                </div>
+                <div className="dline">
+                  <span>占用进程</span>
+                  <span>
+                    {lockedCat
                       ? item.lock
-                      : locks.length > 0
-                        ? locks.join('、')
-                        : '无占用'}
-              </span>
-            </div>
-            <div className="dline">
-              <span>判定依据</span>
-              <span>{item.why}</span>
-            </div>
-            {item.samples && item.samples.length > 0 ? (
-              <div className="dline">
-                <span>明细样本</span>
-                <div className="dsamples">
-                  {item.samples.map((s, idx) => (
-                    <code key={idx}>{s}</code>
-                  ))}
+                      : loadingLocks
+                        ? '正在检测…'
+                        : locks === null
+                          ? item.lock
+                          : locks.length > 0
+                            ? locks.join('、')
+                            : '无占用'}
+                  </span>
+                </div>
+                <div className="dline">
+                  <span>判定依据</span>
+                  <span>{item.why}</span>
+                </div>
+                {item.samples && item.samples.length > 0 ? (
+                  <div className="dline">
+                    <span>明细样本</span>
+                    <div className="dsamples">
+                      {item.samples.map((s, idx) => (
+                        <code key={idx}>{s}</code>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+                <div className="dacts">
+                  {item.id === 'sys_recycle' ? (
+                    <LiquidButton
+                      variant="glass"
+                      size="sm"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        api.openRecycleBin().catch((err) => toast_(`打开失败：${String(err)}`));
+                      }}
+                    >
+                      <Icon name="folder" />
+                      打开回收站查看
+                    </LiquidButton>
+                  ) : item.cat !== 'reg' && item.path && item.path !== '—' ? (
+                    <LiquidButton variant="glass" size="sm" onClick={(e) => openPath(e, item.path)}>
+                      <Icon name="folder" />
+                      打开所在文件夹
+                    </LiquidButton>
+                  ) : null}
+                  <LiquidButton
+                    variant="glass"
+                    size="sm"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      sendChat(
+                        `请用大白话精简告诉我「${item.name}」（路径：${item.path}，大小：${item.tot}）能不能放心删、删后会有什么影响？`,
+                      );
+                    }}
+                  >
+                    问问 AI
+                  </LiquidButton>
                 </div>
               </div>
             ) : null}
-            <div className="dacts">
-              {item.id === 'sys_recycle' ? (
-                <LiquidButton
-                  variant="glass"
-                  size="sm"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    api.openRecycleBin().catch((err) => toast_(`打开失败：${String(err)}`));
-                  }}
-                >
-                  <Icon name="folder" />
-                  打开回收站查看
-                </LiquidButton>
-              ) : item.cat !== 'reg' && item.path && item.path !== '—' ? (
-                <LiquidButton variant="glass" size="sm" onClick={(e) => openPath(e, item.path)}>
-                  <Icon name="folder" />
-                  打开所在文件夹
-                </LiquidButton>
-              ) : null}
-              <LiquidButton
-                variant="glass"
-                size="sm"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  sendChat(
-                    `请分析「${item.name}」（路径：${item.path}，大小：${item.tot}）能不能放心删，删了会有什么影响？`,
-                  );
-                }}
-              >
-                问问 AI
-              </LiquidButton>
-            </div>
           </div>
-        ) : null}
+        </div>
       </div>
     </div>
   );
-}
+});
 
 export function Main() {
   const {
@@ -248,7 +270,30 @@ export function Main() {
     startScan,
     toggleAllInCat,
     clearAgentProposals,
-  } = useStore();
+  } = useStore(
+    useShallow((s) => ({
+      scan: s.scan,
+      cat: s.cat,
+      scene: s.scene,
+      progress: s.progress,
+      scanning: s.scanning,
+      planning: s.planning,
+      cleaning: s.cleaning,
+      cleanProgress: s.cleanProgress,
+      cleanQueuedIds: s.cleanQueuedIds,
+      cleanActiveId: s.cleanActiveId,
+      cleanDoneIds: s.cleanDoneIds,
+      cleanItemStats: s.cleanItemStats,
+      lastClean: s.lastClean,
+      checked: s.checked,
+      error: s.error,
+      startScan: s.startScan,
+      toggleAllInCat: s.toggleAllInCat,
+      clearAgentProposals: s.clearAgentProposals,
+    })),
+  );
+
+  const [showReg, setShowReg] = useState(false);
 
   const renderCleanList = () => {
     if (scene === 'scan' || scanning) {
@@ -292,10 +337,10 @@ export function Main() {
         );
       }
       return (
-        <div className="view-pad">
+        <div className="view-pad idle-calm">
           <div className="sec-head">
             <h3>
-              扫描范围 <span>点击右上角「开始扫描」后可逐项查看并一键清理</span>
+              扫描范围 <span>点击右上角「开始扫描」后可逐项核对并一键清理</span>
             </h3>
           </div>
           <div className="glass-sheet">
@@ -308,153 +353,267 @@ export function Main() {
                   <div className="hrow-title">
                     <span>{s.name}</span>
                   </div>
-                  <div className="hrow-path">{s.desc}</div>
+                  <div className="idle-desc-line">{s.desc}</div>
                 </div>
                 <span className="tag mute">待扫描</span>
               </div>
             ))}
           </div>
           <div className="view-footnote">
-            提示：仅清理安全可重建的缓存与临时文件；左侧「C 盘体检」「卸载与搬家」和「实用整理」无需扫描也可直接使用。
+            扫描过程完全只读，不修改任何文件；深度清理、内存加速、软件卸载与 C 盘体检请从左侧栏对应页面进入。
           </div>
         </div>
       );
     }
 
-    const c = scan.categories.find((x) => x.id === cat);
-    const items = c?.items ?? [];
-    const editable = !LOCKED_CATS.has(cat);
     const busy = cleaning || planning;
     const queuedSet = cleaning ? new Set(cleanQueuedIds) : null;
     const doneSet = cleaning ? new Set(cleanDoneIds) : null;
-    const selectable = items.filter((i) => !i.pending);
-    const selectedCount = selectable.filter((i) => checked[i.id]).length;
-    const totalMb = selectable.reduce((s, i) => {
-      if (!doneSet) return s + i.mb;
-      return s + Math.max(0, i.mb - itemCleanedMb(i, doneSet, cleanItemStats[i.id]));
-    }, 0);
-    const allOn = selectable.length > 0 && selectedCount === selectable.length;
+
+    const renderItemRow = (it: ScanItem) => {
+      let rowState: 'normal' | 'queued' | 'active' | 'done' = 'normal';
+      let rowPct = 0;
+      let liveSizeText = it.tot;
+      let activeFile = '';
+      if (cleaning && queuedSet && doneSet && queuedSet.has(it.id)) {
+        if (doneSet.has(it.id)) {
+          rowState = 'done';
+          rowPct = 100;
+          liveSizeText = it.mb > 0 ? '0 B' : '已清';
+        } else if (cleanActiveId === it.id) {
+          rowState = 'active';
+          const stat = cleanItemStats[it.id];
+          rowPct = stat && stat.totalFiles > 0 ? (stat.doneFiles / stat.totalFiles) * 100 : 14;
+          const remMb = Math.max(0, it.mb - itemCleanedMb(it, doneSet, stat));
+          liveSizeText = it.mb > 0 ? fmtSize(remMb) : it.tot;
+          activeFile = cleanProgress?.itemId === it.id ? cleanProgress.currentFile : '';
+        } else {
+          rowState = 'queued';
+        }
+      }
+      return (
+        <Row
+          key={it.id}
+          item={it}
+          rowState={rowState}
+          rowPct={rowPct}
+          liveSizeText={liveSizeText}
+          activeFile={activeFile}
+          busy={busy}
+        />
+      );
+    };
+
+    const failBanner =
+      lastClean && (lastClean.failedCount ?? 0) > 0 ? (
+        <div className="clean-fail-banner glass-card">
+          <div className="clean-fail-head">
+            <b>本次有 {lastClean.failedCount} 个目标未能清理</b>
+            {lastClean.lockedBy && lastClean.lockedBy.length > 0 ? (
+              <span>可能正被以下程序占用：{lastClean.lockedBy.join('、')}</span>
+            ) : null}
+          </div>
+          {lastClean.failedItems && lastClean.failedItems.length > 0 ? (
+            <ul className="clean-fail-list">
+              {lastClean.failedItems.slice(0, 4).map(([p, reason], idx) => (
+                <li key={idx}>
+                  <code>{p}</code>
+                  <span>{reason}</span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      ) : null;
+
+    const emptySheet = (
+      <div className="empty-sheet glass-sheet">
+        {lastClean ? (
+          <>
+            <span className="done-badge" aria-hidden="true">
+              <Icon name="check" />
+            </span>
+            <b>
+              {lastClean.failedCount && lastClean.failedCount > 0
+                ? `部分清理完成（失败 ${lastClean.failedCount} 个）`
+                : lastClean.deletedFiles > 0
+                  ? lastClean.deleteMode === 'recycle'
+                    ? `已移入回收站 ${fmtBytes(lastClean.freedBytes)}`
+                    : `清理完成，已释放 ${fmtBytes(lastClean.freedBytes)}`
+                  : (lastClean.skippedCount ?? 0) > 0
+                    ? '目标文件正被占用，已安全跳过'
+                    : '清理完成'}
+            </b>
+            <p>
+              {lastClean.failedCount && lastClean.failedCount > 0
+                ? `已处理 ${lastClean.deletedFiles.toLocaleString()} 个文件，失败明细请查看上方提示或「设置 → 清理记录」。`
+                : lastClean.deletedFiles > 0
+                  ? `共处理 ${lastClean.deletedFiles.toLocaleString()} 个文件，明细已保存在「设置 → 清理记录」。`
+                  : (lastClean.skippedCount ?? 0) > 0
+                    ? '关闭正在使用这些缓存的软件后可重新扫描清理。'
+                    : '当前可安全清理的垃圾已清空，需要时可随时重新扫描。'}
+            </p>
+          </>
+        ) : (
+          <>
+            <b>{cat === 'agent' ? '当前暂无 AI 推荐项' : '当前非常干净'}</b>
+            <p>
+              {cat === 'agent'
+                ? '你可以让右侧 AI 助手排查陌生目录，核实后会把可删项放到这里。'
+                : '系统垃圾、软件缓存与无效快捷方式均未发现可清理项；如需深挖微信/游戏/大文件，可点左侧「深度清理」。'}
+            </p>
+          </>
+        )}
+      </div>
+    );
+
+    if (cat === 'agent') {
+      const c = scan.categories.find((x) => x.id === 'agent');
+      const items = c?.items ?? [];
+      const selectable = items.filter((i) => !i.pending);
+      const selectedCount = selectable.filter((i) => checked[i.id]).length;
+      const totalMb = selectable.reduce((s, i) => {
+        if (!doneSet) return s + i.mb;
+        return s + Math.max(0, i.mb - itemCleanedMb(i, doneSet, cleanItemStats[i.id]));
+      }, 0);
+      const allOn = selectable.length > 0 && selectedCount === selectable.length;
+
+      return (
+        <div className="view-pad">
+          {failBanner}
+          <div className="sec-head">
+            <h3>
+              {c?.name ?? 'AI 推荐'}
+              <span>
+                {totalMb > 0 ? `${fmtSize(totalMb)} · ` : ''}
+                {CAT_DESC.agent}
+              </span>
+            </h3>
+            <div className="sec-acts">
+              {selectable.length > 0 && !busy ? (
+                <button
+                  type="button"
+                  className="link-btn"
+                  onClick={() => toggleAllInCat('agent', !allOn)}
+                >
+                  {allOn ? '取消全选' : `全选 (${selectable.length})`}
+                </button>
+              ) : null}
+              {items.length > 0 && !busy ? (
+                <button type="button" className="link-btn danger" onClick={clearAgentProposals}>
+                  清空建议
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          {items.length === 0 ? emptySheet : <div className="glass-sheet">{items.map(renderItemRow)}</div>}
+
+          <div className="view-footnote">
+            提示：AI 推荐项默认不勾选，点击任意一项可展开查看路径和删后影响。
+          </div>
+        </div>
+      );
+    }
+
+    const quickOrder = ['sys', 'app', 'lnk', 'big'];
+    const quickGroups = quickOrder
+      .map((id) => scan.categories.find((x) => x.id === id))
+      .filter((c): c is NonNullable<typeof c> => !!c && c.items.length > 0);
+    const regCat = scan.categories.find((x) => x.id === 'reg');
+    const regItems = regCat?.items ?? [];
+    const regCount = regItems.reduce((s, i) => s + Math.max(1, i.files), 0);
 
     return (
       <div className="view-pad">
-        <div className="sec-head">
-          <h3>
-            {c?.name ?? '清理'}
-            <span>
-              {totalMb > 0 ? `${fmtSize(totalMb)} · ` : ''}
-              {CAT_DESC[cat] ?? ''}
-            </span>
-          </h3>
-          <div className="sec-acts">
-            {editable && selectable.length > 0 && !busy ? (
-              <button
-                type="button"
-                className="link-btn"
-                onClick={() => toggleAllInCat(cat, !allOn)}
-              >
-                {allOn ? '取消全选' : `全选 (${selectable.length})`}
-              </button>
-            ) : null}
-            {cat === 'agent' && items.length > 0 && !busy ? (
-              <button type="button" className="link-btn danger" onClick={clearAgentProposals}>
-                清空建议
-              </button>
-            ) : null}
-          </div>
-        </div>
+        {failBanner}
 
-        {items.length === 0 ? (
-          <div className="empty-sheet glass-sheet">
-            {lastClean ? (
-              <>
-                <span className="done-badge" aria-hidden="true">
-                  <Icon name="check" />
-                </span>
-                <b>
-                  {lastClean.failedCount && lastClean.failedCount > 0
-                    ? `部分清理完成（失败 ${lastClean.failedCount} 个）`
-                    : lastClean.deletedFiles > 0
-                      ? lastClean.deleteMode === 'recycle'
-                        ? `已移入回收站 ${fmtBytes(lastClean.freedBytes)}`
-                        : `清理完成，已释放 ${fmtBytes(lastClean.freedBytes)}`
-                      : (lastClean.skippedCount ?? 0) > 0
-                        ? '目标文件正被占用，已安全跳过'
-                        : '清理完成'}
-                </b>
-                <p>
-                  {lastClean.failedCount && lastClean.failedCount > 0
-                    ? `已处理 ${lastClean.deletedFiles.toLocaleString()} 个文件，失败明细请查看「设置 → 清理记录」。`
-                    : lastClean.deletedFiles > 0
-                      ? `共处理 ${lastClean.deletedFiles.toLocaleString()} 个文件，明细已保存在「设置 → 清理记录」。`
-                      : (lastClean.skippedCount ?? 0) > 0
-                        ? '关闭正在使用这些缓存的软件后可重新扫描清理。'
-                        : '当前可安全清理的垃圾已清空，需要时可随时重新扫描。'}
-                </p>
-              </>
-            ) : (
-              <>
-                <b>当前分类很干净</b>
-                <p>未发现需要处理的条目。你也可以让右侧 AI 助手结合磁盘占用继续排查。</p>
-              </>
-            )}
-          </div>
+        {quickGroups.length === 0 ? (
+          emptySheet
         ) : (
-          <div className="glass-sheet">
-            {items.map((it) => {
-              let rowState: 'normal' | 'queued' | 'active' | 'done' = 'normal';
-              let rowPct = 0;
-              let liveSizeText = it.tot;
-              let activeFile = '';
-              if (cleaning && queuedSet && doneSet && queuedSet.has(it.id)) {
-                if (doneSet.has(it.id)) {
-                  rowState = 'done';
-                  rowPct = 100;
-                  liveSizeText = it.mb > 0 ? '0 B' : '已清';
-                } else if (cleanActiveId === it.id) {
-                  rowState = 'active';
-                  const stat = cleanItemStats[it.id];
-                  rowPct = stat && stat.totalFiles > 0 ? (stat.doneFiles / stat.totalFiles) * 100 : 14;
-                  const remMb = Math.max(0, it.mb - itemCleanedMb(it, doneSet, stat));
-                  liveSizeText = it.mb > 0 ? fmtSize(remMb) : it.tot;
-                  activeFile = cleanProgress?.itemId === it.id ? cleanProgress.currentFile : '';
-                } else {
-                  rowState = 'queued';
-                }
-              }
-              return (
-                <Row
-                  key={it.id}
-                  item={it}
-                  rowState={rowState}
-                  rowPct={rowPct}
-                  liveSizeText={liveSizeText}
-                  activeFile={activeFile}
-                  busy={busy}
-                />
-              );
-            })}
-          </div>
+          quickGroups.map((g) => {
+            const selectable = g.items.filter((i) => !i.pending);
+            const selectedCount = selectable.filter((i) => checked[i.id]).length;
+            const groupMb = selectable.reduce((s, i) => {
+              if (!doneSet) return s + i.mb;
+              return s + Math.max(0, i.mb - itemCleanedMb(i, doneSet, cleanItemStats[i.id]));
+            }, 0);
+            const groupCount =
+              g.id === 'lnk'
+                ? g.items
+                    .filter((i) => !doneSet || !doneSet.has(i.id))
+                    .reduce((s, i) => s + i.files, 0)
+                : 0;
+            const allOn = selectable.length > 0 && selectedCount === selectable.length;
+            const summaryTxt =
+              groupMb > 0
+                ? fmtSize(groupMb)
+                : groupCount > 0
+                  ? `${groupCount} 项`
+                  : '';
+
+            return (
+              <section className="clean-group-block" key={g.id}>
+                <div className="sec-head">
+                  <h3>
+                    {g.name}
+                    <span>
+                      {summaryTxt ? `${summaryTxt} · ` : ''}
+                      {CAT_DESC[g.id] ?? ''}
+                    </span>
+                  </h3>
+                  <div className="sec-acts">
+                    {selectable.length > 0 && !busy ? (
+                      <button
+                        type="button"
+                        className="link-btn"
+                        onClick={() => toggleAllInCat(g.id, !allOn)}
+                      >
+                        {allOn ? '取消全选' : `全选 (${selectable.length})`}
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+                <div className="glass-sheet">{g.items.map(renderItemRow)}</div>
+              </section>
+            );
+          })
         )}
 
+        {regItems.length > 0 ? (
+          <div className="reg-disclosure">
+            <button
+              type="button"
+              className={`reg-disclosure-btn ${showReg ? 'open' : ''}`}
+              onClick={() => setShowReg((v) => !v)}
+              aria-expanded={showReg}
+            >
+              <span>
+                只读参考：发现 {regCount} 项软件卸载残留记录（为防影响系统，仅作展示不删除）
+              </span>
+              <Icon name="chev" className="reg-chev" />
+            </button>
+            {showReg ? <div className="glass-sheet">{regItems.map(renderItemRow)}</div> : null}
+          </div>
+        ) : null}
+
         <div className="view-footnote">
-          提示：点击任意一项可展开查看路径；聊天记录、个人照片视频与大文件不会自动勾选。
+          提示：点击任意一项可展开查看路径；系统垃圾、软件缓存与无效快捷方式已合并展示，聊天记录与个人文件不会被自动勾选。
         </div>
       </div>
     );
   };
 
   const renderContent = () => {
+    if (cat === 'deep') return <DeepCleanView />;
     if (cat === 'diagnose') return <DiagnoseView />;
     if (cat === 'booster') return <BoosterView variant="page" />;
-    if (cat === 'move') return <MoverView />;
-    if (cat === 'dup') return <DuplicatesView />;
+    if (cat === 'apps') return <AppsView />;
     if (cat === 'startup') return <StartupView />;
-    if (cat === 'archive') return <ArchiveView />;
-    if (cat === 'treemap') return <TreemapView />;
     return renderCleanList();
   };
 
-  const showHero = !['diagnose', 'booster', 'move', 'dup', 'startup', 'archive', 'treemap'].includes(cat);
+  const showHero = !['deep', 'diagnose', 'booster', 'apps', 'startup'].includes(cat);
 
   return (
     <main className="main">

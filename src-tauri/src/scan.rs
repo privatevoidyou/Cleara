@@ -1,8 +1,8 @@
 use crate::exec;
 use crate::model::{Category, CustomRule, ScanItem, ScanResult};
 use crate::util::{
-    canonical_key, dir_stats, expand, expand_env_strict, fmt_size, has_reparse_ancestor_or_self,
-    is_cloud_placeholder, is_in_sync_root, is_protected_root_or_library, is_reparse_point,
+    canonical_key, expand, expand_env_strict, fmt_size, has_reparse_ancestor_or_self,
+    is_in_sync_root, is_protected_root_or_library, is_reparse_point,
     rel_time, strict_path_string, to_mb, validate_local_abs_path, DirStat, Filter,
 };
 use crate::win;
@@ -124,18 +124,17 @@ pub fn rules_with_custom(custom: &[CustomRule]) -> Vec<Rule> {
     }
 
     let mut list = vec![
-        // ---- 系统垃圾（安全可自动重建，默认推荐勾选） ----
+        // ---- 系统与用户空间临时垃圾（零管理员权限、绝不碰 C:\Windows / ProgramData，安全可自动重建） ----
         r_builtin(
             "sys_temp",
             "sys",
-            "系统与软件临时文件",
+            "用户与软件临时文件",
             "safe",
-            "软件安装和运行留下的临时文件（自动跳过最近 2 小时内修改项与正在使用的文件）",
+            "当前账户下软件安装与运行留下的临时文件（绝不触碰 C:\\Windows，自动跳过最近 2 小时内修改项与占用文件）",
             vec![
                 r"%TEMP%".into(),
                 r"%TMP%".into(),
                 r"%LOCALAPPDATA%\Temp".into(),
-                r"C:\Windows\Temp".into(),
             ],
             Filter::OlderThanHours(2),
             10,
@@ -174,41 +173,12 @@ pub fn rules_with_custom(custom: &[CustomRule]) -> Vec<Rule> {
             true,
         ),
         r_builtin(
-            "sys_wu",
-            "sys",
-            "Windows 更新缓存",
-            "suggest",
-            "系统已下载的更新安装包缓存，清理后不影响已安装的更新",
-            vec![r"C:\Windows\SoftwareDistribution\Download".into()],
-            Filter::All,
-            10,
-            true,
-        ),
-        r_builtin(
-            "sys_delivery",
-            "sys",
-            "系统更新分发缓存",
-            "safe",
-            "Windows 更新用于加速下载的临时分发缓存，可放心清理",
-            vec![r"C:\Windows\SoftwareDistribution\DeliveryOptimization".into()],
-            Filter::All,
-            10,
-            true,
-        ),
-        r_builtin(
             "sys_wer",
             "sys",
-            "系统错误报告与崩溃日志",
+            "应用崩溃转储日志",
             "safe",
-            "程序闪退后生成的诊断报告和转储文件，日常使用无需保留",
-            vec![
-                r"%LOCALAPPDATA%\CrashDumps".into(),
-                r"C:\Windows\Minidump".into(),
-                r"C:\Windows\LiveKernelReports".into(),
-                r"C:\ProgramData\Microsoft\Windows\WER\ReportArchive".into(),
-                r"C:\ProgramData\Microsoft\Windows\WER\ReportQueue".into(),
-                r"C:\ProgramData\Microsoft\Windows\WER\Temp".into(),
-            ],
+            "当前账户下程序闪退后生成的转储文件（绝不触碰 C:\\Windows 或 ProgramData），日常使用无需保留",
+            vec![r"%LOCALAPPDATA%\CrashDumps".into()],
             Filter::All,
             10,
             true,
@@ -221,17 +191,6 @@ pub fn rules_with_custom(custom: &[CustomRule]) -> Vec<Rule> {
             "Windows 内置网页控件留下的临时图片与页面缓存",
             vec![r"%LOCALAPPDATA%\Microsoft\Windows\INetCache".into()],
             Filter::All,
-            10,
-            true,
-        ),
-        r_builtin(
-            "sys_logs",
-            "sys",
-            "系统运行日志",
-            "suggest",
-            "Windows 较早期的日常运行记录文件（自动跳过近 2 小时内日志与正在写入的日志）",
-            vec![r"C:\Windows\Logs".into(), r"C:\Windows\Debug".into()],
-            Filter::OlderThanHours(2),
             10,
             true,
         ),
@@ -367,13 +326,11 @@ pub fn rules_with_custom(custom: &[CustomRule]) -> Vec<Rule> {
             "app",
             "音乐软件播放缓存",
             "suggest",
-            "网易云音乐 / QQ 音乐 / Spotify 的在线试听缓存，清理后联网播放可重新缓冲",
+            "网易云音乐 / QQ 音乐的在线试听缓存（不触碰 Spotify 离线下载歌单），清理后联网播放可重新缓冲",
             vec![
                 r"%LOCALAPPDATA%\NetEase\CloudMusic\Cache".into(),
                 r"%APPDATA%\Tencent\QQMusic\Cache".into(),
                 r"%APPDATA%\Tencent\QQMusic\Log".into(),
-                r"%LOCALAPPDATA%\Spotify\Storage".into(),
-                r"%LOCALAPPDATA%\Spotify\Data".into(),
             ],
             Filter::All,
             8,
@@ -601,21 +558,23 @@ pub fn rules_with_custom(custom: &[CustomRule]) -> Vec<Rule> {
     list
 }
 
-/// 校验 %TEMP% / %TMP% 确实指向专用临时目录，防止用户将其改到普通工作目录后误删个人文档
+/// 校验 %TEMP% / %TMP% 确实指向专用临时目录，防止用户将其改到普通工作目录或 C:\Windows\Temp 后误删
 fn is_safe_temp_dir(p: &Path, clean: &str) -> bool {
+    if exec::forbidden_reason(clean).is_some() {
+        return false;
+    }
     let low = clean.trim_end_matches('\\').to_ascii_lowercase();
     let parts: Vec<&str> = low.split('\\').filter(|s| !s.is_empty()).collect();
     if parts.len() < 2 {
         return false;
     }
     if is_protected_root_or_library(clean, true) {
-        // 标准 %LOCALAPPDATA%\Temp 或 C:\Windows\Temp 允许通过，其余受保护个人库一律拒绝
-        let is_win_temp = low == r"c:\windows\temp";
+        // 仅允许标准用户级 %LOCALAPPDATA%\Temp 通过，彻底拒绝 C:\Windows\Temp 与个人库目录
         let is_local_temp = std::env::var("LOCALAPPDATA")
             .ok()
             .map(|la| low == format!("{}\\temp", la.trim_end_matches('\\').to_ascii_lowercase()))
             .unwrap_or(false);
-        if !is_win_temp && !is_local_temp {
+        if !is_local_temp {
             return false;
         }
     }
@@ -653,14 +612,14 @@ fn expand_rule_paths(r: &Rule) -> Vec<PathBuf> {
     paths
 }
 
-fn run_rule(r: &Rule, whitelist: &[String]) -> Option<(ScanItem, usize)> {
+fn run_rule(r: &Rule, matcher: &crate::util::WhitelistMatcher) -> Option<(ScanItem, usize)> {
     let paths = expand_rule_paths(r);
     if paths.is_empty() {
         return None;
     }
     let mut st = DirStat::default();
     for p in &paths {
-        st.merge(dir_stats(p, &r.filter, r.depth, whitelist));
+        st.merge(crate::util::dir_stats_with_matcher(p, &r.filter, r.depth, matcher));
     }
     if st.files == 0 {
         return None;
@@ -693,6 +652,12 @@ fn run_rule(r: &Rule, whitelist: &[String]) -> Option<(ScanItem, usize)> {
     Some((item, paths.len()))
 }
 
+#[cfg(test)]
+fn run_rule_with_list(r: &Rule, whitelist: &[String]) -> Option<(ScanItem, usize)> {
+    let matcher = crate::util::WhitelistMatcher::compile(whitelist);
+    run_rule(r, &matcher)
+}
+
 struct BigHit {
     path: PathBuf,
     bytes: u64,
@@ -703,8 +668,9 @@ fn scan_big_files(
     min_mb: u64,
     limit: usize,
     budget: Duration,
-    whitelist: &[String],
+    matcher: &crate::util::WhitelistMatcher,
 ) -> (Vec<BigHit>, bool) {
+    use std::os::windows::fs::MetadataExt;
     let start = Instant::now();
     let mut hits: Vec<BigHit> = Vec::new();
     let mut truncated = false;
@@ -722,7 +688,8 @@ fn scan_big_files(
         .follow_root_links(false)
         .into_iter()
         .filter_entry(|e| {
-            if is_reparse_point(e.path()) {
+            let ep = e.path();
+            if is_reparse_point(ep) || is_in_sync_root(ep) || matcher.matches_fast(ep) {
                 return false;
             }
             if e.depth() > 0 && e.file_type().is_dir() {
@@ -736,8 +703,10 @@ fn scan_big_files(
             }
             true
         });
+    let mut seen = 0u64;
     for entry in walker.filter_map(|e| e.ok()) {
-        if start.elapsed() > budget {
+        seen += 1;
+        if (seen & 255) == 0 && start.elapsed() > budget {
             truncated = true;
             break;
         }
@@ -745,16 +714,15 @@ fn scan_big_files(
             continue;
         }
         let ep = entry.path();
-        if strict_path_string(ep).is_none()
-            || is_in_sync_root(ep)
-            || is_cloud_placeholder(ep)
-            || crate::util::is_whitelisted(ep, whitelist)
-        {
+        if strict_path_string(ep).is_none() {
             continue;
         }
-        let Ok(md) = std::fs::symlink_metadata(ep) else {
+        let Ok(md) = entry.metadata() else {
             continue;
         };
+        if (md.file_attributes() & 0x0000_0400) != 0 || crate::util::is_cloud_attr(md.file_attributes()) {
+            continue;
+        }
         if md.len() < min_bytes {
             continue;
         }
@@ -787,16 +755,39 @@ pub fn run_scan_with_rules(
 ) -> ScanResult {
     let t0 = Instant::now();
     let rs = rules_with_custom(&custom_rules);
-    let total = rs.len() + 5;
+    let total = rs.len() + 4;
     let done = AtomicUsize::new(0);
     let paths = AtomicUsize::new(0);
     let items: Mutex<Vec<ScanItem>> = Mutex::new(Vec::new());
     let truncated = Mutex::new(false);
-    let wl: &[String] = &whitelist;
+    let matcher = crate::util::WhitelistMatcher::compile(&whitelist);
+    let rule_idx = AtomicUsize::new(0);
+    let worker_count = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 6))
+        .unwrap_or(4);
 
     std::thread::scope(|s| {
+        // 有界工作池并发执行所有扫描规则，避免为每条规则起几十个线程争抢硬盘
+        for _ in 0..worker_count {
+            let (rs, items, done, paths, rule_idx, matcher) =
+                (&rs, &items, &done, &paths, &rule_idx, &matcher);
+            s.spawn(move || loop {
+                let idx = rule_idx.fetch_add(1, Ordering::Relaxed);
+                if idx >= rs.len() {
+                    break;
+                }
+                let r = &rs[idx];
+                if let Some((it, np)) = run_rule(r, matcher) {
+                    items.lock().unwrap_or_else(|e| e.into_inner()).push(it);
+                    paths.fetch_add(np, Ordering::Relaxed);
+                }
+                report(emit, &r.name, done, total);
+            });
+        }
+
+        // 专项快速扫描（回收站、注册表残留、无效快捷方式、大文件）
         {
-            let (items, done) = (&items, &done);
+            let (items, done, matcher) = (&items, &done, &matcher);
             s.spawn(move || {
                 let (rb_bytes, rb_items) = win::query_recycle_bin();
                 if rb_bytes > 0 || rb_items > 0 {
@@ -818,23 +809,7 @@ pub fn run_scan_with_rules(
                     });
                 }
                 report(emit, "回收站", done, total);
-            });
-        }
 
-        for r in &rs {
-            let (items, done, paths) = (&items, &done, &paths);
-            s.spawn(move || {
-                if let Some((it, np)) = run_rule(r, wl) {
-                    items.lock().unwrap_or_else(|e| e.into_inner()).push(it);
-                    paths.fetch_add(np, Ordering::Relaxed);
-                }
-                report(emit, &r.name, done, total);
-            });
-        }
-
-        {
-            let (items, done) = (&items, &done);
-            s.spawn(move || {
                 let (n, samples) = win::uninstall_leftovers();
                 if n > 0 {
                     items.lock().unwrap_or_else(|e| e.into_inner()).push(ScanItem {
@@ -858,13 +833,11 @@ pub fn run_scan_with_rules(
                     });
                 }
                 report(emit, "注册表残留", done, total);
-            });
-        }
 
-        {
-            let (items, done) = (&items, &done);
-            s.spawn(move || {
-                let list = win::broken_shortcut_paths();
+                let list: Vec<_> = win::broken_shortcut_paths()
+                    .into_iter()
+                    .filter(|(p, _, _)| !matcher.matches_strict(p))
+                    .collect();
                 if !list.is_empty() {
                     let broken = list.len();
                     let bytes: u64 = list.iter().map(|(_, sz, _)| *sz).sum();
@@ -895,36 +868,10 @@ pub fn run_scan_with_rules(
         }
 
         {
-            let (items, done) = (&items, &done);
-            s.spawn(move || {
-                let apps = win::installed_apps();
-                for (i, a) in apps.iter().filter(|a| a.can_move).take(40).enumerate() {
-                    items.lock().unwrap_or_else(|e| e.into_inner()).push(ScanItem {
-                        id: format!("move_{}", i),
-                        cat: "move".into(),
-                        name: a.name.clone(),
-                        tot: a.size_text.clone(),
-                        mb: a.size_mb,
-                        files: 0,
-                        risk: "suggest".into(),
-                        path: a.location.clone(),
-                        acc: "—".into(),
-                        lock: "—".into(),
-                        why: a.reason.clone(),
-                        default_on: false,
-                        pending: false,
-                        samples: vec![],
-                    });
-                }
-                report(emit, "已安装软件", done, total);
-            });
-        }
-
-        {
-            let (items, done, truncated) = (&items, &done, &truncated);
+            let (items, done, truncated, matcher) = (&items, &done, &truncated, &matcher);
             s.spawn(move || {
                 if with_big {
-                    let (hits, tr) = scan_big_files(500, 40, Duration::from_secs(25), wl);
+                    let (hits, tr) = scan_big_files(500, 40, Duration::from_secs(25), matcher);
                     *truncated.lock().unwrap_or_else(|e| e.into_inner()) = tr;
                     for (i, h) in hits.iter().enumerate() {
                         items.lock().unwrap_or_else(|e| e.into_inner()).push(ScanItem {
@@ -960,7 +907,6 @@ pub fn run_scan_with_rules(
         ("app", "软件缓存", "app", 1),
         ("reg", "注册表残留", "reg", 1),
         ("lnk", "无效快捷方式", "lnk", 1),
-        ("move", "卸载与搬家", "move", 2),
         ("big", "大文件", "big", 2),
     ];
     let order: Vec<&str> = meta.iter().map(|m| m.0).collect();
@@ -996,7 +942,7 @@ pub fn run_scan_with_rules(
         categories,
         total_mb,
         default_mb,
-        elapsed_ms: t0.elapsed().as_millis(),
+        elapsed_ms: t0.elapsed().as_millis().min(u64::MAX as u128) as u64,
         scanned_paths: paths.load(Ordering::Relaxed),
         truncated: is_truncated,
     }
@@ -1009,14 +955,29 @@ pub fn files_for_item_with_rules(
     whitelist: &[String],
     custom_rules: &[CustomRule],
 ) -> Vec<(PathBuf, u64)> {
+    files_for_item_limited(id, cat, path, whitelist, custom_rules, None)
+}
+
+pub fn files_for_item_limited(
+    id: &str,
+    cat: &str,
+    path: &str,
+    whitelist: &[String],
+    custom_rules: &[CustomRule],
+    limit: Option<usize>,
+) -> Vec<(PathBuf, u64)> {
     if cat == "lnk" && id == "lnk_broken" {
-        return win::broken_shortcut_paths()
+        let matcher = crate::util::WhitelistMatcher::compile(whitelist);
+        let iter = win::broken_shortcut_paths()
             .into_iter()
-            .filter(|(p, _, _)| !crate::util::is_whitelisted(p, whitelist))
-            .map(|(p, sz, _)| (p, sz))
-            .collect();
+            .filter(|(p, _, _)| !matcher.matches_strict(p))
+            .map(|(p, sz, _)| (p, sz));
+        return match limit {
+            Some(n) => iter.take(n).collect(),
+            None => iter.collect(),
+        };
     }
-    if cat == "big" || cat == "agent" || cat == "dup" {
+    if cat == "big" || cat == "agent" {
         let Ok(clean) = validate_local_abs_path(path) else {
             return vec![];
         };
@@ -1042,11 +1003,15 @@ pub fn files_for_item_with_rules(
             }
         }
         if md.file_type().is_file() {
+            if cat == "agent" && !crate::chat::agent_descendant_allowed(&p) {
+                return vec![];
+            }
             return vec![(p, md.len())];
         }
         if cat == "agent" && md.file_type().is_dir() {
             let mut out = Vec::new();
-            crate::util::walk_files(&p, &Filter::All, 8, whitelist, &mut out);
+            let guard = |ep: &Path| !crate::chat::agent_descendant_allowed(ep);
+            crate::util::walk_files_capped(&p, &Filter::All, 8, whitelist, limit, Some(&guard), &mut out);
             return out;
         }
         return vec![];
@@ -1057,12 +1022,23 @@ pub fn files_for_item_with_rules(
     let mut out: Vec<(PathBuf, u64)> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for root in expand_rule_paths(&r) {
+        if let Some(max_n) = limit {
+            if out.len() >= max_n {
+                break;
+            }
+        }
+        let rem = limit.map(|n| n.saturating_sub(out.len()));
         let mut tmp = Vec::new();
-        crate::util::walk_files(&root, &r.filter, r.depth, whitelist, &mut tmp);
+        crate::util::walk_files_capped(&root, &r.filter, r.depth, whitelist, rem, None, &mut tmp);
         for (p, len) in tmp {
             let key = canonical_key(&p);
             if seen.insert(key) {
                 out.push((p, len));
+                if let Some(max_n) = limit {
+                    if out.len() >= max_n {
+                        break;
+                    }
+                }
             }
         }
     }
@@ -1103,7 +1079,7 @@ mod tests {
             depth: 2,
             default_on: false,
         };
-        let (item, count) = run_rule(&rule, &[]).expect("应扫描到测试文件");
+        let (item, count) = run_rule_with_list(&rule, &[]).expect("应扫描到测试文件");
         assert_eq!(count, 1);
         assert_eq!(item.files, 1);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1122,7 +1098,7 @@ mod tests {
             !is_safe_temp_dir(Path::new(r"C:\Users\Demo\Documents"), r"C:\Users\Demo\Documents"),
             "个人文档目录不应被当作专用 TEMP"
         );
-        assert!(is_safe_temp_dir(Path::new(r"C:\Windows\Temp"), r"C:\Windows\Temp"));
+        assert!(!is_safe_temp_dir(Path::new(r"C:\Windows\Temp"), r"C:\Windows\Temp"));
         assert!(is_safe_temp_dir(
             Path::new(r"C:\Users\Demo\AppData\Local\Temp"),
             r"C:\Users\Demo\AppData\Local\Temp"
@@ -1133,6 +1109,14 @@ mod tests {
             }
             for pat in &r.patterns {
                 let low = pat.to_lowercase();
+                assert!(
+                    !low.starts_with(r"c:\windows")
+                        && !low.starts_with(r"c:\programdata")
+                        && !low.starts_with(r"c:\program files"),
+                    "规则 {} 严禁指向 C 盘管理员级系统目录 {}",
+                    r.id,
+                    pat
+                );
                 for forbidden in [
                     "all_users",
                     "db_storage",
@@ -1149,6 +1133,7 @@ mod tests {
                     "login data",
                     r"jianyingpro\user data\projects",
                     r"office6\backup",
+                    r"spotify\storage",
                 ] {
                     assert!(!low.contains(forbidden), "规则 {} 禁止包含敏感路径 {}", r.id, forbidden);
                 }
@@ -1157,6 +1142,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "手工真机扫描诊断用例"]
     fn dump_scan() {
         let res = run_scan_with_rules(&|_, _, _| {}, false, vec![], vec![]);
         println!(

@@ -137,38 +137,37 @@ fn record_issue(out: &mut DeleteOutcome, path: String, issue: DeleteIssue) -> bo
 }
 
 /// 系统盘禁止目录（相对盘符根，组件边界匹配）
+/// 严守零蓝屏底线：覆盖全部 Windows 系统目录、Windows 内置程序与 Microsoft 系统组件/修复缓存
 const SYS_VOLUME_FORBIDDEN: &[&str] = &[
-    "windows\\system32",
-    "windows\\syswow64",
-    "windows\\winsxs",
-    "windows\\boot",
-    "windows\\system",
-    "windows\\installer",
-    "windows\\panther",
-    "windows\\servicing",
-    "windows\\policydefinitions",
-    "windows\\assembly",
-    "windows\\drivers",
-    "windows\\inf",
-    "windows\\fonts",
-    "windows\\ime",
-    "windows\\inputmethod",
-    "windows\\speech",
-    "windows\\speech_onecore",
-    "windows\\media",
-    "windows\\globalization",
-    "windows\\resources",
-    "windows\\systemapps",
-    "windows\\systemresources",
-    "windows\\immersivecontrolpanel",
-    "windows\\microsoft.net",
-    "windows\\security",
+    "windows",
     "programdata\\package cache",
-    "programdata\\microsoft\\windows defender",
-    "programdata\\microsoft\\crypto",
-    "programdata\\microsoft\\windows\\systemdata",
+    "programdata\\microsoft",
     "program files\\windowsapps",
     "program files\\windows defender",
+    "program files\\windows nt",
+    "program files\\windows mail",
+    "program files\\windows media player",
+    "program files\\windows multimedia platform",
+    "program files\\windows photo viewer",
+    "program files\\windows portable devices",
+    "program files\\windows security",
+    "program files\\windowspowershell",
+    "program files\\internet explorer",
+    "program files\\common files\\system",
+    "program files\\common files\\microsoft shared",
+    "program files\\microsoft update health tools",
+    "program files\\modifiablewindowsapps",
+    "program files (x86)\\windows defender",
+    "program files (x86)\\windows nt",
+    "program files (x86)\\windows mail",
+    "program files (x86)\\windows media player",
+    "program files (x86)\\windows multimedia platform",
+    "program files (x86)\\windows photo viewer",
+    "program files (x86)\\windows portable devices",
+    "program files (x86)\\windowspowershell",
+    "program files (x86)\\internet explorer",
+    "program files (x86)\\common files\\system",
+    "program files (x86)\\common files\\microsoft shared",
 ];
 
 /// 所有盘符通用的禁止系统目录（组件边界匹配）
@@ -229,14 +228,131 @@ fn check_clean_forbidden(clean: &str) -> Option<&'static str> {
 
     let sys_drv = system_drive_lower();
     if drive == "c:" || drive == sys_drv {
-        if rel == "windows" || rel == "users" || rel == "program files" || rel == "program files (x86)" || rel == "programdata" {
+        // 铁律底线：彻底封死 C:\Windows 全子树与顶级根目录，绝不删系统组件防蓝屏；
+        // 非微软第三方 ProgramData / 残留目录由上层安全提示与用户确认把关（Windows/Microsoft 组件与 Package Cache 已由 SYS_VOLUME_FORBIDDEN 永久拦截）
+        if rel == "users"
+            || rel == "program files"
+            || rel == "program files (x86)"
+            || rel == "programdata"
+        {
             return Some("系统顶级目录，禁止操作");
+        }
+        if path_has_component_prefix(rel, "windows") {
+            return Some("Windows 系统核心目录，严禁删除以防系统崩溃或蓝屏");
         }
     }
 
     let name = rel.rsplit('\\').next().unwrap_or("");
     if FORBIDDEN_FILE.contains(&name) {
         return Some("系统核心文件，禁止操作");
+    }
+
+    // 铁律保护：严禁删除微信 / QQ / 飞书 / 钉钉 / 企业微信 / Telegram 聊天核心数据库与账号登录配置（防软件崩溃与聊天记录毁损）
+    const CHAT_DB_FORBIDDEN_SEGS: &[&str] = &[
+        "\\db_storage",
+        "\\nt_db",
+        "\\all_users",
+        "\\all users",
+        "\\telegram desktop\\tdata",
+    ];
+    if CHAT_DB_FORBIDDEN_SEGS.iter().any(|seg| {
+        low.ends_with(seg) || low.contains(&format!("{seg}\\"))
+    }) {
+        return Some("聊天软件核心数据库/账号配置目录，严禁删除以防软件崩溃");
+    }
+    const CHAT_APP_MARKERS: &[&str] = &[
+        "\\wechat files\\",
+        "\\xwechat_files\\",
+        "\\tencent files\\",
+        "\\wxwork\\",
+        "\\larkshell\\",
+        "\\feishu\\",
+        "\\dingtalk\\",
+    ];
+    if CHAT_APP_MARKERS.iter().any(|m| low.contains(m)) {
+        let low_slash = format!("{low}\\");
+        if low_slash.contains("\\msg\\")
+            && !low_slash.contains("\\msg\\attach\\")
+            && !low_slash.contains("\\msg\\video\\")
+            && !low_slash.contains("\\msg\\file\\")
+            && !low_slash.contains("\\msg\\image\\")
+        {
+            return Some("微信聊天核心数据库目录，严禁直接删除（请在微信设置中清理）");
+        }
+        if name.ends_with(".db")
+            || name.ends_with(".db-wal")
+            || name.ends_with(".db-shm")
+            || name.ends_with(".db-journal")
+            || name.ends_with(".sqlite")
+            || name.ends_with(".sqlite3")
+            || name == "userdatainfo.ini"
+            || name == "3ebffe94.ini"
+        {
+            return Some("聊天软件核心数据库或配置文件，严禁直接删除");
+        }
+    }
+
+    // 保护 Windows DPAPI 密钥库、用户凭据保险箱、SSH/云密钥与 Cleara 自身配置，以及 AI CLI 登录凭据文件
+    let rel_parts: Vec<&str> = rel.split('\\').filter(|s| !s.is_empty()).collect();
+    if rel_parts.len() >= 3 && rel_parts[0] == "users" {
+        let user_rel = rel_parts[2..].join("\\");
+        const USER_CRITICAL: &[&str] = &[
+            "appdata\\roaming\\microsoft\\protect",
+            "appdata\\roaming\\microsoft\\crypto",
+            "appdata\\roaming\\microsoft\\credentials",
+            "appdata\\roaming\\microsoft\\systemcertificates",
+            "appdata\\local\\microsoft\\credentials",
+            "appdata\\local\\microsoft\\vault",
+            "appdata\\roaming\\cleaner",
+            "appdata\\local\\cleaner",
+            "appdata\\roaming\\cleara",
+            "appdata\\local\\cleara",
+            "appdata\\roaming\\io.github.privatevoidyou.cleara",
+            "appdata\\local\\io.github.privatevoidyou.cleara",
+            ".ssh",
+            ".gnupg",
+            ".aws",
+            ".kube",
+            ".azure",
+            ".gcloud",
+        ];
+        if USER_CRITICAL
+            .iter()
+            .any(|seg| path_has_component_prefix(&user_rel, seg))
+        {
+            return Some("系统凭据/加密密钥/SSH 密钥或软件核心配置目录，严禁删除");
+        }
+        // 允许用户按需清理 .codex / .claude / .workbuddy-ai / .gemini / .opencode / .cc-switch / .config\magpie 里的日志与历史，但硬保护登录鉴权、数据库与主配置文件
+        if path_has_component_prefix(&user_rel, ".codex")
+            || path_has_component_prefix(&user_rel, ".claude")
+            || path_has_component_prefix(&user_rel, ".workbuddy-ai")
+            || path_has_component_prefix(&user_rel, ".gemini")
+            || path_has_component_prefix(&user_rel, ".opencode")
+            || path_has_component_prefix(&user_rel, ".cc-switch")
+            || path_has_component_prefix(&user_rel, ".config\\magpie")
+            || path_has_component_prefix(&user_rel, ".config\\opencode")
+            || path_has_component_prefix(&user_rel, "appdata\\roaming\\magpie")
+        {
+            if matches!(
+                name,
+                "auth.json"
+                    | "config.toml"
+                    | "credentials.json"
+                    | ".credentials.json"
+                    | "oauth_creds.json"
+                    | "settings.json"
+                    | "models.json"
+                    | "providers.json"
+                    | "opencode.json"
+                    | "opencode.jsonc"
+                    | "cc-switch.db"
+                    | "cc-switch.db-wal"
+                    | "cc-switch.db-shm"
+                    | ".claude.json"
+            ) {
+                return Some("AI 工具/网关登录凭据、数据库或主配置文件，已自动保护（历史会话/日志可按需清理）");
+            }
+        }
     }
     None
 }
@@ -259,24 +375,6 @@ pub fn forbidden_reason(path: &str) -> Option<&'static str> {
         }
     }
     None
-}
-
-/// 需要管理员权限才能操作的路径（组件边界匹配）
-pub fn needs_admin(path: &str) -> bool {
-    let Ok(clean) = validate_local_abs_path(path) else {
-        return false;
-    };
-    let low = clean.trim_end_matches('\\').to_lowercase();
-    let drive = &low[..2];
-    let sys_drv = system_drive_lower();
-    if drive != "c:" && drive != sys_drv {
-        return false;
-    }
-    let rel = low.get(3..).unwrap_or("");
-    path_has_component_prefix(rel, "windows")
-        || path_has_component_prefix(rel, "program files")
-        || path_has_component_prefix(rel, "program files (x86)")
-        || path_has_component_prefix(rel, "programdata")
 }
 
 /// 删除前对单个普通文件执行全套保守验证（可选比对预览时冻结的 FileIdentity）
@@ -623,8 +721,21 @@ mod tests {
         assert!(forbidden_reason(r"\\?\C:\Windows\Temp\a.tmp").is_some());
         assert!(forbidden_reason(r"C:\Temp\..\Windows\System32\a.dll").is_some());
         assert!(forbidden_reason(r"C:\Temp\foo.\a.tmp").is_some());
-        assert!(forbidden_reason(r"C:\Windows\System32Backup\note.txt").is_none());
-        assert!(forbidden_reason(r"C:\Windows\Temp\a.tmp").is_none());
+        assert!(forbidden_reason(r"C:\Windows\System32Backup\note.txt").is_some());
+        assert!(forbidden_reason(r"C:\Windows\Temp\a.tmp").is_some());
+        assert!(forbidden_reason(r"C:\Program Files\WindowsApps\pkg\a.dll").is_some());
+        assert!(forbidden_reason(r"C:\ProgramData\Microsoft\WER\a.tmp").is_some());
+        assert!(forbidden_reason(r"C:\ProgramData\Package Cache\abc\a.msi").is_some());
+        assert!(forbidden_reason(r"C:\ProgramData\NVIDIA Corporation\Downloader\old.exe").is_none());
+        assert!(forbidden_reason(r"C:\Users\Demo\.ssh\id_ed25519").is_some());
+        assert!(forbidden_reason(r"C:\Users\Demo\.codex\auth.json").is_some());
+        assert!(forbidden_reason(r"C:\Users\Demo\.codex\sessions\2025\rollout.jsonl").is_none());
+        assert!(forbidden_reason(r"D:\WeChat Files\wxid_1\Msg\MicroMsg.db").is_some());
+        assert!(forbidden_reason(r"D:\xwechat_files\wxid_1\db_storage\message.db").is_some());
+        assert!(forbidden_reason(r"D:\Tencent Files\123456\nt_qq\nt_db\nt_msg.db").is_some());
+        assert!(forbidden_reason(r"D:\WeChat Files\wxid_1\FileStorage\Video\2025-01\clip.mp4").is_none());
+        assert!(forbidden_reason(r"D:\xwechat_files\wxid_1\msg\video\2025-01\clip.mp4").is_none());
+        assert!(forbidden_reason(r"C:\Users\Demo\AppData\Local\Temp\a.tmp").is_none());
     }
 
     #[test]
@@ -702,5 +813,18 @@ mod tests {
         assert_eq!(out.skipped[0].kind, "in_use");
         drop(_guard);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn protects_cleara_install_and_webview_dirs() {
+        assert!(
+            check_clean_forbidden(r"C:\Users\demo\AppData\Local\Cleara\cleara.exe").is_some()
+        );
+        assert!(
+            check_clean_forbidden(
+                r"C:\Users\demo\AppData\Local\io.github.privatevoidyou.cleara\EBWebView\Default\Cache\data_0"
+            )
+            .is_some()
+        );
     }
 }

@@ -1,7 +1,7 @@
 [package]
 name = "cleara"
-version = "0.4.1"
-description = "Clean, ad-free Windows disk cleaner, C-drive diagnostics, app uninstaller/mover, and resident memory & port booster"
+version = "0.7.0"
+description = "Clean, ad-free Windows disk cleaner, C-drive diagnostics, app uninstaller, and resident memory & port booster"
 license = "MIT"
 edition = "2021"
 rust-version = "1.77"
@@ -18,11 +18,16 @@ opt-level = 1
 debug = 1
 incremental = true
 
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
 [dependencies]
 blake3 = "1.8.9"
 dirs = "7.0.0"
 futures-util = "0.3.34"
-junction = "2.0.0"
 reqwest = { version = "0.13.3", default-features = false, features = ["json", "rustls", "stream"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

@@ -5,13 +5,49 @@
 <h1 align="center">Cleara</h1>
 
 <p align="center">
-  <b>AI 只读深度排查 × 安全核验注入 × 句柄级防误删执行</b><br/>
-  清爽、无广告的 Windows 11 磁盘清理、C 盘体检、软件卸载搬家与常驻内存/端口加速工具
+  <b>全盘深度清理 × 零管理员安全底线 × 只读 AI 深度排查 × 常驻托盘内存加速</b><br/>
+  免费开源、零广告的 Windows 10/11 全盘软件缓存清理、C 盘体检、软件官方卸载与托盘内存/端口加速工具
 </p>
 
 <p align="center">
-  <sub>Tauri 2 · Rust · React 19 · TypeScript · 原生 Win32 API · 零后台广告与全家桶</sub>
+  <sub>Tauri 2 · Rust · React 19 · TypeScript · 原生 Win32 API · 单文件免安装便携版 · 默认零管理员权限启动 · 绝不删 C:\Windows</sub>
 </p>
+
+<p align="center">
+  <a href="https://cleara-app.pages.dev"><b>官方网站直下（Cloudflare Pages）</b></a> ·
+  <a href="https://github.com/privatevoidyou/Cleara/releases"><b>GitHub Releases 下载</b></a>
+</p>
+
+---
+
+## 核心安全底线：绝不把用户的电脑或聊天记录搞崩
+
+- **默认零管理员权限运行（`asInvoker`）**：双击即开，不弹吓人的 UAC 管理员警告；仅在「开机启动项（系统级）」或「内存深度回收 Standby List」中提供可选的「按需提权」入口，且文件删除引擎**永不使用管理员提权通道**。
+- **精准硬封死 OS 与凭证红线（不把用户当傻瓜）**：后端删除引擎 [exec.rs](./src-tauri/src/exec.rs) 写死系统与安全红线——绝对禁止删除 `C:\Windows`、`Program Files` / `Program Files (x86)` 下的 Windows 内置系统组件、`ProgramData\Microsoft` 与 `ProgramData\Package Cache`、Windows 凭证库（DPAPI）、`.ssh` / `.gnupg` / `.aws` / `.kube`、AI 工具登录态配置文件（`auth.json`、`config.toml`、`credentials.json`、`models.json`）以及个人库根目录本身；同时**放开用户自主选择权**——像 `.codex\sessions` / `.claude\projects` 历史记录、`ProgramData\NVIDIA Corporation\Downloader` 等第三方大缓存、非系统盘临时目录与聊天媒体文件，都可以清晰标明「是什么、删了有什么后果」，交由用户勾选并二次确认后删除（或一键改移回收站）。
+- **聊天核心数据库永久只读锁定**：微信（`Msg` / `db_storage`）、QQ / QQNT（`nt_db` / `Msg3.0.db`）、企业微信、飞书、Telegram（`tdata`）数据库本体绝不外部硬删，只展示占用并提供软件内官方清理指引。
+- **句柄级防误删执行**：清理前冻结每个文件唯一 `FileIdentity`，删除时同句柄二次核验消除 TOCTOU 窗口；正在占用的文件自动跳过，绝不强关软件。
+
+---
+
+## 全新「深度清理」（全盘符 × 四层安全分区 × 多账号拆分 × 游戏本体硬保护）
+
+- **不止 C 盘，全盘符扫描与四层清晰分区**：自动遍历本机 `C:` / `D:` / `E:` / `F:` 全部固定磁盘，按 **🟢 安全与建议缓存 / 🟡 聊天图片视频与文件 / 🟠 全盘大文件（按文件夹归组） / 🔒 已保护核心数据库与游戏本体** 四区展示，并提供**「一键勾选建议清理」**免去逐个手点小缓存。
+- **覆盖市面主流软件 + 通用 Electron 缓存自动嗅探**：
+  - **社交与办公**：跨盘自动探测微信（v3/v4）、QQ / QQNT、飞书、企业微信、钉钉（多账号自动独立拆分，展示各目录实测大小与 Top 5 最大文件样本）、Discord、Slack、腾讯会议、WPS、Office
+  - **主流浏览器**：Edge、Chrome、Firefox、Brave、360 极速/安全、QQ 浏览器、Opera、Vivaldi、搜狗（仅纯缓存，不碰密码/Cookie/书签）
+  - **影音与创作**：剪映、Adobe Premiere/AE/PS 媒体缓存、B 站、抖音、网易云、QQ 音乐、酷狗、汽水音乐、爱奇艺、腾讯视频、优酷、Figma、OBS
+  - **游戏与显卡**：Steam 全盘库、Epic、WeGame、战网、Riot、EA、Ubisoft、米哈游启动器缓存与 NVIDIA/AMD/Intel/DX 着色器
+  - **网盘与开发**：百度/夸克/阿里云盘、迅雷、30 天前旧安装包（`.exe/.msi/.iso`）、VS Code / Cursor / Windsurf / Trae / JetBrains / npm / yarn / bun / pip / uv / Go / NuGet / Cargo 缓存 + 自动识别其他桌面应用 Electron/Chromium 缓存
+  - **全盘大文件（按目录折叠归组 + 游戏本体硬保护）**：跨全部固定盘符将 ≥ 200 MB 大文件按所属文件夹折叠归组；自动识别穿越火线 `.rez`、英雄联盟 `.wad.client`、Unreal `.pak/.ucas`、Unity 资源及虚拟机/WSL `.vhdx/.vmdk` 镜像并硬锁定保护，严防误删游戏与子系统
+- **聊天媒体安全分层**：微信/QQ/飞书的图片、视频、接收文件与朋友圈缓存默认**绝不勾选**，支持 **全部 / 90 天前 / 180 天前 / 1 年前** 实时筛选，且深度清理默认开启**移入回收站**（可后悔还原）。
+
+---
+
+## 零成本双源分发与原地自动更新（GitHub Releases + Cloudflare Pages）
+
+- **单文件绿色便携版**：体积约 **11.6 MB**，双击即开、免安装、零 UAC 弹窗。
+- **双源自动更新 + 原地热替换**：内置 [`updater.rs`](./src-tauri/src/updater.rs) 双通道更新器，优先直连 GitHub Releases（自动遵循系统代理），不可达时无缝切换至官方 Cloudflare 镜像（`https://cleara-app.pages.dev/releases/latest/latest.json`）；强制 64 位 SHA-256 边下边校验，通过后自动完成便携版原地无缝替换与重启。
+- **云端自动化构建**：附带完整发布工作流模板 [`scripts/github-release-workflow.yml`](./scripts/github-release-workflow.yml)，静态官网 [`website/`](./website/) 已部署于 [https://cleara-app.pages.dev](https://cleara-app.pages.dev)，完整维护指南见 [`docs/DEPLOY_CLOUDFLARE_GITHUB.md`](./docs/DEPLOY_CLOUDFLARE_GITHUB.md)。
 
 ---
 
@@ -25,10 +61,10 @@
 
 ```mermaid
 flowchart LR
-  A["用户提问 / 粘贴截图<br/>(如 C 盘陌生目录、Edge 旧站点)"] --> B["只读 AI 助手<br/>(零配置复用 Codex / Claude / Ollama)"]
-  B --> C["调用只读探测工具<br/>目录实测 / 磁盘占用 / 已装软件 / 启动项"]
-  C --> D{"后端安全守卫实时核验<br/>禁止系统/个人库/软件本体/云盘"}
-  D -->|合法清理目录| E["一键注入左侧「AI 推荐」<br/>(默认不勾选 · 实测大小与风险标签)"]
+  A["用户提问 / 粘贴截图<br/>(全盘大缓存、.codex 历史、陌生目录)"] --> B["只读 AI 助手<br/>(统一接入 Antigravity / Codex / Claude / OpenCode / Magpie / CC Switch / 豆包 / 硅基流动)"]
+  B --> C["全盘深度雷达只读探测<br/>全盘汇总 / 多盘热点 / 目录实测 / 已装软件 / 启动项"]
+  C --> D{"后端安全守卫实时核验<br/>仅拦截 OS 系统组件 / .ssh 密钥 / 聊天数据库"}
+  D -->|合法用户可选项| E["批量注入左侧「AI 推荐」(单轮最多 40 项)<br/>(默认不勾选 · 讲清用途与删后影响 · 支持一键改回收站)"]
   D -->|真实已装软件| F["生成回复下方「官方卸载卡片」<br/>(严格匹配实时 appId)"]
   E --> G["句柄级 FileIdentity 核验清理<br/>(占用自动跳过 · 绝不跟随软链接)"]
   F --> H["二次确认后调用官方卸载程序<br/>或 Windows「已安装的应用」"]
@@ -36,21 +72,23 @@ flowchart LR
 
 ### AI 注入能为你做什么？
 
-1. **看懂「看不懂的 C 盘空间」，直接把能删的注入左侧清单**
-   - 直接问 *“帮我深挖 C 盘还有哪些能删的”*，AI 会主动逐层探测 `C:\`、`<用户目录>` 隐藏点目录、`AppData\Local`、`AppData\Roaming`、`ProgramData`，核实每个目录的真实体积、用途与删后影响。
-   - 确认可重建的缓存、旧安装包、日志与卸载残留，会通过 `propose_cleanup_items` **自动注入左侧「AI 推荐」分组**（或点消息底部按钮一键提取注入），默认**绝不自动勾选**，你扫一眼勾选即可原地安全清理。
+1. **全盘深度雷达 + 批量注入左侧清单（选择权交还用户）**
+   - 点击快捷按钮 **「全盘深度雷达」** 或直接问 *“扫一下我全盘还有哪些能删的大文件/隐藏缓存”*，AI 会先调用 `get_deep_scan_summary` 拿到 `C:` / `D:` / `E:` / `F:` 全盘深度雷达与多盘 Top 热点，再结合 `inspect_directory` 逐层核实 `.codex\sessions` / `.claude\projects` 等 AI 历史记录、`ProgramData\NVIDIA Corporation\Downloader` 等第三方缓存、聊天媒体与用户各盘旧文件。
+   - 所有处于 OS/密钥/数据库红线之外的可清理项，AI 可通过 `propose_cleanup_items` **单轮批量注入最多 40 项到左侧「AI 推荐」分组**，每项用大白话写清「它是什么、删掉后会发生什么」。默认**绝不自动勾选**，确认弹窗中对所有 AI/谨慎项强制要求明确勾选知情确认，并提供一键切换 **「改用移入回收站（可后悔找回）」**。
 2. **直接贴截图排查（多模态识图 + 真盘核验注入）**
    - 看到 Edge / Chrome 网站存储里几百个早就不用的旧网站，或者资源管理器里某个说不清来源的大文件夹？直接 **`Ctrl+V` 粘贴截图 / 拖入图片**发给 AI。
    - AI 读取截图中的站点域名或目录名后，自动调用带关键词筛选和最后修改时间的 `inspect_directory` 去磁盘上核对**真实存在的路径**（绝不凭空瞎编路径），把可安全清理的旧站点数据库（如按域名命名的 `IndexedDB` 目录）或弃用配置注入左侧「AI 推荐」；对于无法绕过内部索引的目录（如 `WebStorage` 桶），则坦诚引导去 `edge://settings/content/all` 处理。
 3. **问完「这软件能卸吗」，直接出「官方安全卸载卡片」**
    - 遇到预装软件（如厂商文档包、陌生运行库、不认识的后台工具），右键点 **「问 AI」**。
    - AI 先调用 `list_installed_apps` 核对本机真实安装记录与卸载入口，再通过 `propose_uninstall_apps` 在回复下方直接渲染**一键官方卸载卡片**——无需再到处翻找卸载按钮，点两下二次确认，直接走后端白名单官方卸载接口（无官方入口的自动复制软件名并打开 Windows「已安装的应用」）。
-4. **即开即用，不绑死任何厂商（且完全支持离线）**
-   - 默认 `自动选择` 模式会按 **`Codex CLI → Claude Code → Ollama`** 顺位自动复用你电脑里已登录的本地 AI，零配置上手；也支持在设置中接入任意 OpenAI 兼容 HTTPS 接口（DeepSeek / OpenAI / 本地代理等）。
-   - 关闭 AI 助手或断网状态下，全部磁盘清理、C 盘体检、卸载搬家与内存加速功能 **100% 离线可用**。
+4. **统一 AI 模型中心（本机 CLI + 本地网关 + 国内主流大模型一键预设，且完全支持离线）**
+   - 默认 `自动选择` 模式按 **`Antigravity CLI (agy) → Codex CLI → Claude Code → OpenCode CLI → WorkBuddy / CodeBuddy → Magpie 本地网关 → CC Switch 本地代理 → Ollama → LM Studio → 已配云模型`** 顺位自动复用你电脑里已登录的本地工具与路由网关，零配置上手。
+   - **原生适配本地路由网关**：自动探测并直连 **Magpie 本地网关**（默认 `127.0.0.1:3425/v1`，自动读取配置文件端口，可复用 Magpie 汇聚的 Antigravity/Claude/Codex/GLM/Kimi 订阅）与 **CC Switch 本地代理**（默认 `127.0.0.1:15721/v1`，自动跟随当前路由线路）。
+   - 设置页内置**统一云端模型快捷预设**：**豆包（火山方舟 Ark，支持自定义推理接入点 `ep-...`）**、**硅基流动（SiliconFlow）**、**DeepSeek**、**智谱 GLM / ZCode**、**通义千问（DashScope）**、**Kimi（月之暗面）**、**MiniMax**、**OpenRouter / 自定义 OpenAI 兼容网关**，点一下填 Key 即可用。
+   - 关闭 AI 助手或断网状态下，全部全盘深度清理、C 盘体检、软件卸载与内存加速功能 **100% 离线可用**。
 5. **铁律级 AI 隔离边界（绝不越权）**
    - **AI 零写权限**：后端根本不向模型暴露删除、移动或任意命令行工具。
-   - **双端路径强守卫**：所有 AI 注入的清理条目在提案与生成冻结清理计划时均经过 `agent_path_allowed`、`exec::forbidden_reason`、`is_installed_app_root` 与用户白名单复检——彻底拦截系统盘根、个人库（桌面/文档/下载/照片/视频）、OneDrive 云同步目录、`Program Files` 及所有已安装软件本体子树、符号链接与目录联接。
+   - **双端路径强守卫**：所有 AI 注入的清理条目在提案与生成冻结清理计划时均经过 `agent_path_allowed`、`exec::forbidden_reason`、`is_installed_app_root` 与用户白名单复检——彻底拦截 `C:\Windows`、Windows 系统内置组件、`ProgramData\Microsoft`、`.ssh` / DPAPI 凭证、AI 登录配置文件、聊天核心数据库、个人库根目录本身、OneDrive 云同步目录与符号链接/目录联接。
    - **路径隐私脱敏**：默认开启用户名与个人路径脱敏（如 `<用户目录>`），仅在本地核验时还原。
 
 ---
@@ -67,20 +105,20 @@ flowchart LR
   - 自动跳过云占位文件并单列 WinSxS 硬链接虚胖提示；追踪近 7 天 / 30 天修改文件占用并留存本地轻量快照对比「谁在悄悄涨」，给出按需评估的官方恢复指引。
 - **常驻托盘内存与端口加速**
   - 启动即驻留系统托盘（支持单实例防双开）；左键点击托盘秒弹磨砂悬浮小窗，与主界面「内存加速」页面实时同步。
-  - 三栏视图：**应用**（前台 + 托盘程序，自动识别真实 `.exe` 图标、PE `FileDescription` 与监听端口）、**后台**（全部非系统后台进程分组）、**端口**（原生 `GetExtendedTcpTable` 枚举本机 TCP4/TCP6 监听端口，支持二次确认精准释放）。
+  - **1:1 互斥父子进程归组与小白化双动作**：自动将 `WeChatAppEx`、`WebView2`、`steamwebhelper` 等内嵌小程序/网页子进程归入主软件统一统计与瘦身（彻底消除父子双倍计费，同时保持外部独立打开的浏览器独立分组）；主界面清晰区分**「一键整理内存（不关软件）」**与**「关闭所选闲置应用」**两个直白动作，并隐藏端口号等技术噪音（端口管理独立归入「端口」分页）。
   - 严格保护系统关键进程、Windows 目录与内置能力、声卡/音频/蓝牙/显卡/触控板驱动、输入法、安全软件、自身进程树、跨会话服务与用户白名单；整理后台自动跳过前台/托盘应用子进程与 WASAPI 实时放音会话且不降级内存优先级，「深度回收」仅安全清理低优先级备用缓存页（Standby List），绝不打断音频播放；所有结束与释放前均校验 `PID + created_100ns` 防 PID 复用误杀；带可见窗口程序先发 `WM_CLOSE` 并等待进程真实退出，保留弹出保存框的程序。
-- **软件卸载与无损搬家（NTFS Junction）**
-  - 统一列出 Windows 已安装软件、Steam 游戏与 Epic 游戏，支持右键菜单、软件详情弹窗与官方安全卸载（自动修正 MSI `/I` 为 `/X`，拦截脚本解释器，失败可一键跳转系统应用页）。
-  - 五步事务无损搬家（全树预检 → 独占暂存复制 → `blake3` 完整性校验 → 切流前二次占用锁检测 → 建立 Junction 并保留旧备份观察期），支持**零破坏一键还原**，自动拦截内核反作弊（AntiCheatExpert、Riot Vanguard、EasyAntiCheat、BattlEye 等）。
-- **实用整理工具箱 & 五套纯正毛玻璃皮肤**
-  - 三阶段精确重复文件查重（每组强制保留至少一份原件）、与任务管理器同步的开机启动项管理、下载/桌面可撤销文件归档、多线程空间分布 Treemap。
-  - 内置 5 套克制磨砂皮肤：**晨雾瓷白**（默认）、**曜石烟熏**、**暖沙纸雾**、**冰川暗雾**、**冰川浅雾**。
+- **软件卸载（纯官方安全通道）**
+  - 统一列出 Windows 已安装软件、Steam 游戏与 Epic 游戏，支持右键菜单、文件夹大小实测、软件详情弹窗与官方安全卸载（自动修正 MSI `/I` 为 `/X`，拦截脚本解释器，失败可一键跳转系统应用页）。
+- **开机启动项管理 & 七套高质感材质皮肤与物理动效**
+  - 与 Windows 任务管理器同步的 `StartupApproved` 无损开机启动开关，不删原始记录，随时一键恢复；内置「开机自动静默驻留托盘」（零 UAC 弹窗）开关。
+  - 内置 7 套克制高级材质主题：**晨雾瓷白**（默认）、**漆木鎏金**（乌木黑漆 × 典藏香槟烫金全息微光）、**精密铝灰**（阳极氧化铝 × 国际橙精密刻度）、**曜石烟熏**、**暖沙纸雾**、**冰川暗雾**、**冰川浅雾**；并搭载速度拉伸液态页签、侧栏弹簧浮标、弹窗 `0.94` 起步景深抽屉、克制 3D 全息烫金倾斜卡与指针边缘追光。
 
 ---
 
 ## 权限与安全架构说明
 
-- **一次性管理员权限**：Release 构建通过 `src-tauri/build.rs` 嵌入 `requireAdministrator` 清单，避免清理系统缓存、查询卷影副本、深度回收内存与无损搬家时反复弹 UAC；开发模式（`debug`）保持 `asInvoker`。
+- **默认普通用户启动 & 零 UAC 开机自启**：Release 构建通过 `src-tauri/build.rs` 嵌入 `asInvoker`、`PerMonitorV2` DPI 与长路径支持清单，双击打开零管理员弹窗；在设置中开启「开机自动启动（后台静默驻留托盘）」后，通过当前用户 `HKCU\...\Run` 以 `--tray` 模式无弹窗静默驻留托盘。
+- **可选按需提权（绝不用于删文件）**：在「开机启动」修改系统级启动项或「内存加速」启用 Standby List 深度回收时，可手动点击「按需提权」以管理员身份重启；即使处于管理员态，文件删除引擎依然硬拦截 `C:\Windows`、Windows 系统内置组件、`ProgramData\Microsoft`、`.ssh` / DPAPI 凭证与聊天核心数据库。
 - **单实例常驻**：开启「关闭主窗口时隐藏到系统托盘」后，重复启动会通过 Win32 命名互斥锁与事件直接唤醒已有主窗口，防止多实例并发写入配置。
 - **严格 WebView2 CSP**：正式包默认启用受限 Content Security Policy，阻断远端脚本注入，仅允许本地资源与经魔数校验的 Data URL 图标/截图。
 
@@ -116,7 +154,10 @@ Set-Location ..
 npm run tauri dev
 
 # 构建 Release 便携版（产物位于 src-tauri\target\release\cleara.exe）
-npm run tauri build
+npm run tauri build -- --no-bundle
+
+# 一键安装到本地并创建桌面 + 开始菜单快捷方式
+powershell -ExecutionPolicy Bypass -File scripts\install-local.ps1
 ```
 
 ## License

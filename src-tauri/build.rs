@@ -1,8 +1,8 @@
 fn main() {
     let profile = std::env::var("PROFILE").unwrap_or_default();
     if profile == "release" {
-        // 正式打包版默认启动时申请一次管理员权限，避免清理系统缓存、搬家或改启动项时反复弹 UAC；
-        // debug 模式维持 asInvoker，确保本地 cargo test 与非管理员 dev 启动不受 740 阻塞。
+        // 正式版默认以普通用户权限（asInvoker）启动，打开零 UAC 弹窗、从内核层兜底绝不误删系统盘；
+        // 仅当用户在「开机启动」或「内存加速」中主动点击「按需提权」时才会临时重启提权（且删除引擎仍硬封死 C:\Windows）。
         let windows = tauri_build::WindowsAttributes::new().app_manifest(
             r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <dependency>
@@ -17,10 +17,22 @@ fn main() {
       />
     </dependentAssembly>
   </dependency>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}" />
+    </application>
+  </compatibility>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+    </windowsSettings>
+  </application>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>
-        <requestedExecutionLevel level="requireAdministrator" uiAccess="false" />
+        <requestedExecutionLevel level="asInvoker" uiAccess="false" />
       </requestedPrivileges>
     </security>
   </trustInfo>

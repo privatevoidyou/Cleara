@@ -1,4 +1,4 @@
-name: Release Cleara (Windows)
+name: Release Cleara (Windows Portable + Cloudflare Pages)
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.4.0)'
+        description: 'Release tag (e.g. v0.7.0)'
         required: true
 
 permissions:
@@ -23,7 +23,7 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           if ($env:RELEASE_TAG -notmatch '^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
-            throw "Invalid release tag format: $env:RELEASE_TAG (expected semver like v0.4.0)"
+            throw "Invalid release tag format: $env:RELEASE_TAG (expected semver like v0.7.0)"
           }
           Write-Host "Validated release tag: $env:RELEASE_TAG"
 
@@ -71,21 +71,40 @@ jobs:
         working-directory: src-tauri
         run: cargo test -- --test-threads=1
 
-      - name: Build Tauri release binary
-        run: npm run tauri build
+      - name: Build Tauri single-file portable binary
+        run: npm run tauri build -- --no-bundle
 
-      - name: Package portable exe & SHA256 checksum
+      - name: Package portable exe, SHA256SUMS & latest.json
         shell: pwsh
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           $tag = $env:RELEASE_TAG
+          $ver = $tag.TrimStart('v')
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
-          $outExe = "release-assets/Cleara-$tag-windows-x64-portable.exe"
-          Copy-Item "src-tauri/target/release/cleara.exe" $outExe
-          $hash = (Get-FileHash $outExe -Algorithm SHA256).Hash.ToLower()
-          "$hash  Cleara-$tag-windows-x64-portable.exe" | Set-Content -Encoding utf8 "release-assets/SHA256SUMS.txt"
-          Write-Host "Built $outExe ($hash)"
+
+          $portableName = "Cleara-$tag-windows-x64-portable.exe"
+          $portablePath = "release-assets/$portableName"
+          Copy-Item "src-tauri/target/release/cleara.exe" $portablePath -Force
+          $portableHash = (Get-FileHash $portablePath -Algorithm SHA256).Hash.ToLower()
+          $portableBytes = (Get-Item $portablePath).Length
+
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          [System.IO.File]::WriteAllText((Join-Path $PWD "release-assets/SHA256SUMS.txt"), "$portableHash  $portableName`n", $utf8NoBom)
+
+          $latest = [ordered]@{
+            tag = $tag
+            version = $ver
+            publishedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            portable = [ordered]@{
+              file = $portableName
+              sha256 = $portableHash
+              bytes = $portableBytes
+            }
+          }
+          $jsonText = ($latest | ConvertTo-Json -Depth 4) + "`n"
+          [System.IO.File]::WriteAllText((Join-Path $PWD "release-assets/latest.json"), $jsonText, $utf8NoBom)
+          Write-Host "Packaged $portableName ($portableBytes bytes, sha256=$portableHash)"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -96,3 +115,40 @@ jobs:
           files: |
             release-assets/Cleara-*-windows-x64-portable.exe
             release-assets/SHA256SUMS.txt
+            release-assets/latest.json
+
+      - name: Deploy website & portable mirror to Cloudflare Pages (optional)
+        if: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          $portableName = "Cleara-$tag-windows-x64-portable.exe"
+          New-Item -ItemType Directory -Force -Path "website/releases/latest" | Out-Null
+          Copy-Item "release-assets/$portableName" "website/releases/latest/Cleara-windows-x64-portable.exe" -Force
+          Copy-Item "release-assets/SHA256SUMS.txt" "website/releases/latest/SHA256SUMS.txt" -Force
+          Copy-Item "release-assets/latest.json" "website/releases/latest/latest.json" -Force
+          npx --yes wrangler@4 pages deploy website --project-name cleara-app --branch main --commit-dirty=true
+
+      - name: Sync release assets to Cloudflare R2 (optional custom domain mirror)
+        if: ${{ secrets.R2_ACCESS_KEY_ID != '' && secrets.R2_SECRET_ACCESS_KEY != '' && secrets.R2_ENDPOINT != '' && secrets.R2_BUCKET != '' }}
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          $portableName = "Cleara-$tag-windows-x64-portable.exe"
+          aws s3 cp "release-assets/$portableName" "s3://$env:R2_BUCKET/releases/$tag/$portableName" --endpoint-url $env:R2_ENDPOINT --cache-control "public, max-age=31536000, immutable"
+          aws s3 cp "release-assets/SHA256SUMS.txt" "s3://$env:R2_BUCKET/releases/$tag/SHA256SUMS.txt" --endpoint-url $env:R2_ENDPOINT --cache-control "public, max-age=3600"
+          aws s3 cp "release-assets/$portableName" "s3://$env:R2_BUCKET/releases/latest/Cleara-windows-x64-portable.exe" --endpoint-url $env:R2_ENDPOINT --cache-control "public, max-age=300"
+          aws s3 cp "release-assets/SHA256SUMS.txt" "s3://$env:R2_BUCKET/releases/latest/SHA256SUMS.txt" --endpoint-url $env:R2_ENDPOINT --cache-control "public, max-age=60"
+          aws s3 cp "release-assets/latest.json" "s3://$env:R2_BUCKET/releases/latest/latest.json" --endpoint-url $env:R2_ENDPOINT --cache-control "public, max-age=60" --content-type "application/json"
+          Write-Host "Synced release $tag to Cloudflare R2 bucket $env:R2_BUCKET"

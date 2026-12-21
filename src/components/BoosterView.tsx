@@ -61,6 +61,7 @@ export function BoosterView({
   const toast_ = useStore((s) => s.toast_);
   const refreshMem = useStore((s) => s.refreshMem);
   const sendChat = useStore((s) => s.sendChat);
+  const relaunchAdmin = useStore((s) => s.relaunchAdmin);
   const theme = normalizeTheme(themeOverride ?? storeTheme);
   const palette = SKINS[theme].treePalette;
   const isPopup = variant === 'popup';
@@ -69,7 +70,9 @@ export function BoosterView({
   const [snap, setSnap] = useState<BoosterSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [boosting, setBoosting] = useState(false);
+  const [trimmingKey, setTrimmingKey] = useState<string | null>(null);
   const [query, setQuery] = useState('');
+  const [showAdv, setShowAdv] = useState(false);
   const [showWl, setShowWl] = useState(false);
   const [showSysPorts, setShowSysPorts] = useState(false);
   const [confirmPortKey, setConfirmPortKey] = useState<string | null>(null);
@@ -83,21 +86,29 @@ export function BoosterView({
   >(null);
   const reqSeqRef = useRef(0);
   const boostingRef = useRef(false);
+  const noticeTimerRef = useRef<number | undefined>(undefined);
   boostingRef.current = boosting;
 
   const notify = useCallback(
     (msg: string) => {
       if (isPopup) {
         setPopupNotice(msg);
-        window.setTimeout(() => {
+        window.clearTimeout(noticeTimerRef.current);
+        noticeTimerRef.current = window.setTimeout(() => {
           setPopupNotice((cur) => (cur === msg ? null : cur));
-        }, 3000);
+        }, 3200);
       } else {
         toast_(msg);
       }
     },
     [isPopup, toast_],
   );
+
+  useEffect(() => {
+    return () => {
+      window.clearTimeout(noticeTimerRef.current);
+    };
+  }, []);
 
   const reload = useCallback(
     async (silent = false) => {
@@ -123,7 +134,9 @@ export function BoosterView({
     let disposed = false;
     void reload();
     const timer = window.setInterval(() => {
-      if (!document.hidden && !boostingRef.current) void reload(true);
+      if (document.hidden || boostingRef.current) return;
+      if (isPopup && !document.hasFocus()) return;
+      void reload(true);
     }, 6000);
     const unsubs: (() => void)[] = [];
     const sub = (p: Promise<() => void>) => {
@@ -135,6 +148,30 @@ export function BoosterView({
     sub(
       api.onBoosterChanged(() => {
         if (!disposed && !boostingRef.current) void reload(true);
+      }),
+    );
+    sub(
+      api.onBoosterConfigChanged((cfg) => {
+        if (disposed) return;
+        const checkedSet = new Set(cfg.checked.map((k) => k.replace(/\//g, '\\').toLowerCase()));
+        setSnap((cur) => {
+          if (!cur) return cur;
+          const prevWl = cur.whitelist.join('\n');
+          const nextWl = cfg.whitelist.join('\n');
+          const killTreeChanged = cur.config.killTree !== cfg.killTree;
+          if (prevWl !== nextWl || killTreeChanged) {
+            if (!boostingRef.current) void reload(true);
+          }
+          return {
+            ...cur,
+            config: cfg,
+            whitelist: cfg.whitelist,
+            groups: cur.groups.map((item) => ({
+              ...item,
+              checked: checkedSet.has(item.key.replace(/\//g, '\\').toLowerCase()),
+            })),
+          };
+        });
       }),
     );
     if (isPopup) {
@@ -194,6 +231,27 @@ export function BoosterView({
     }
   };
 
+  const clearAllChecked = async () => {
+    if (!snap || boosting) return;
+    const checkedGroups = snap.groups.filter((g) => g.checked);
+    if (checkedGroups.length === 0) return;
+    setSnap((cur) =>
+      cur
+        ? {
+            ...cur,
+            groups: cur.groups.map((item) => (item.checked ? { ...item, checked: false } : item)),
+          }
+        : cur,
+    );
+    for (const g of checkedGroups) {
+      try {
+        await api.boosterSetChecked(g.key, false);
+      } catch {
+        /* ignore */
+      }
+    }
+  };
+
   const patchCfg = async (patch: Partial<BoosterSnapshot['config']>) => {
     if (!snap || boosting) return;
     const nextCfg = { ...snap.config, ...patch };
@@ -213,23 +271,40 @@ export function BoosterView({
   const setWhitelist = async (key: string, add: boolean, label?: string) => {
     try {
       await api.boosterUpdateWhitelist(key, add);
-      notify(add ? `已将「${label ?? shortKeyLabel(key)}」加入白名单` : '已移出白名单');
+      notify(add ? `已将「${label ?? shortKeyLabel(key)}」加入白名单保护` : '已移出白名单');
       await reload(true);
     } catch (e) {
       notify(String(e));
     }
   };
 
-  const executeBoost = async () => {
+  /** 安全动作 1：一键整理后台与闲置内存（绝不关闭任何软件，零数据丢失风险） */
+  const executeSafeTrimOnly = async () => {
+    if (!snap || boosting) return;
+    const killTree = snap.config.killTree;
+    const deepTrim = snap.elevated && snap.config.deepTrim;
+    setBoosting(true);
+    setReport(null);
+    try {
+      const rep = await api.boosterRun([], true, killTree, deepTrim);
+      setReport(rep);
+      await reload(true);
+      void refreshMem();
+    } catch (e) {
+      notify(`整理失败：${String(e)}`);
+    } finally {
+      setBoosting(false);
+    }
+  };
+
+  /** 显式动作 2：温和关闭用户主动勾选的闲置应用，并顺带整理内存 */
+  const executeCloseSelected = async () => {
     if (!snap || boosting) return;
     const selectedKeys = snap.groups.filter((g) => g.checked).map((g) => g.key);
+    if (selectedKeys.length === 0) return;
     const trimBg = snap.config.trimMemory;
     const killTree = snap.config.killTree;
     const deepTrim = snap.elevated && snap.config.deepTrim;
-    if (selectedKeys.length === 0 && !trimBg && !deepTrim) {
-      notify('请先勾选要结束的程序，或开启「整理后台」');
-      return;
-    }
     setBoosting(true);
     setReport(null);
     try {
@@ -238,7 +313,7 @@ export function BoosterView({
       await reload(true);
       void refreshMem();
     } catch (e) {
-      notify(`加速失败：${String(e)}`);
+      notify(`关闭失败：${String(e)}`);
     } finally {
       setBoosting(false);
     }
@@ -260,7 +335,8 @@ export function BoosterView({
   };
 
   const trimSingleGroup = async (g: BoosterGroup) => {
-    if (boosting) return;
+    if (boosting || trimmingKey) return;
+    setTrimmingKey(g.key);
     try {
       const msg = await api.boosterTrimGroup(g.key);
       notify(msg);
@@ -268,6 +344,8 @@ export function BoosterView({
       void refreshMem();
     } catch (e) {
       notify(String(e));
+    } finally {
+      setTrimmingKey(null);
     }
   };
 
@@ -311,8 +389,7 @@ export function BoosterView({
         g.name.toLowerCase().includes(q) ||
         g.windowTitle.toLowerCase().includes(q) ||
         g.exeName.toLowerCase().includes(q) ||
-        g.childrenNames.some((c) => c.toLowerCase().includes(q)) ||
-        g.ports.some((pt) => String(pt).includes(q)),
+        g.childrenNames.some((c) => c.toLowerCase().includes(q)),
     );
   }, [snap, q]);
 
@@ -323,8 +400,7 @@ export function BoosterView({
       (g) =>
         g.name.toLowerCase().includes(q) ||
         g.exeName.toLowerCase().includes(q) ||
-        g.path.toLowerCase().includes(q) ||
-        g.ports.some((pt) => String(pt).includes(q)),
+        g.path.toLowerCase().includes(q),
     );
   }, [snap, q]);
 
@@ -346,15 +422,20 @@ export function BoosterView({
     };
   }, [snap, q]);
 
-  const checkedCount = (snap?.groups ?? []).filter((g) => g.checked).length;
+  const { checkedCount, checkedBytes } = useMemo(() => {
+    let cnt = 0;
+    let bytes = 0;
+    for (const g of snap?.groups ?? []) {
+      if (g.checked) {
+        cnt += 1;
+        bytes += g.privateBytes;
+      }
+    }
+    return { checkedCount: cnt, checkedBytes: bytes };
+  }, [snap]);
+
   const pct = snap?.memory.percent ?? 0;
   const memTone = pct >= 88 ? 'bad' : pct >= 78 ? 'warn' : '';
-  const ctaLabel = boosting
-    ? '正在整理…'
-    : checkedCount > 0
-      ? `结束 ${checkedCount} 项并加速`
-      : '一键整理内存';
-
   const currentGroups = tab === 'apps' ? appGroups : bgGroups;
 
   return (
@@ -363,7 +444,7 @@ export function BoosterView({
         <div className="boost-pop-head">
           <div className="boost-pop-title">
             <BrandMark size={18} />
-            <b>内存与端口</b>
+            <b>内存加速</b>
             <span className={`boost-pct-badge ${memTone}`}>{pct}%</span>
           </div>
           <div className="boost-pop-acts">
@@ -372,8 +453,8 @@ export function BoosterView({
               className="tb-tool"
               onClick={() => reload(false)}
               disabled={loading || boosting}
-              title="刷新进程与端口"
-              aria-label="刷新进程与端口"
+              title="刷新运行软件列表"
+              aria-label="刷新运行软件列表"
             >
               <Icon name="refresh" />
             </button>
@@ -399,7 +480,7 @@ export function BoosterView({
               ) : null}
             </h2>
             <p>
-              统一管理前台与托盘软件、后台常驻进程，以及本机存活的监听端口与服务；带窗口程序关闭时自动保留 5 秒保存提示，绝不触碰系统关键进程。
+              平时直接点右下角「一键整理内存」即可无损回收闲置占用（不关任何软件、不卡音乐语音）；也可勾选暂时不用的软件温和关闭（未保存文档会自动保留）。
             </p>
           </div>
           <div className="view-head-acts">
@@ -439,8 +520,8 @@ export function BoosterView({
               setConfirmPortKey(null);
             }}
             options={[
-              { value: 'apps', label: `应用 (${snap?.appCount ?? 0})` },
-              { value: 'bg', label: `后台 (${snap?.bgGroupCount ?? 0})` },
+              { value: 'apps', label: `运行软件 (${snap?.appCount ?? 0})` },
+              { value: 'bg', label: `后台服务 (${snap?.bgGroupCount ?? 0})` },
               { value: 'ports', label: `端口 (${snap?.portCount ?? 0})` },
             ]}
           />
@@ -451,7 +532,7 @@ export function BoosterView({
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={
-                  tab === 'ports' ? '搜端口号、程序名或父进程…' : '搜软件名、进程名或端口…'
+                  tab === 'ports' ? '搜端口号或程序名…' : '搜软件名称（如微信、浏览器）…'
                 }
               />
               {query ? (
@@ -474,7 +555,7 @@ export function BoosterView({
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder={tab === 'ports' ? '搜索端口号或服务进程…' : '搜索软件名、后台进程或端口…'}
+              placeholder={tab === 'ports' ? '搜索端口号或服务…' : '搜索正在运行的软件…'}
             />
             {query ? (
               <button
@@ -490,51 +571,95 @@ export function BoosterView({
         ) : null}
 
         {snap ? (
-          <div className="boost-pill-row">
-            <div className="boost-pills">
-              <button
-                type="button"
-                className={`boost-pill ${snap.config.trimMemory ? 'on' : ''}`}
-                disabled={boosting}
-                onClick={() => patchCfg({ trimMemory: !snap.config.trimMemory })}
-                title={`加速时温和整理 ${snap.bgCount} 个纯闲置后台进程，自动跳过前台/托盘应用、正在放音的音频进程与系统驱动`}
-              >
-                <i aria-hidden="true" />
-                <span>整理后台 ({snap.bgCount})</span>
-              </button>
-              <button
-                type="button"
-                className={`boost-pill ${snap.config.killTree ? 'on' : ''}`}
-                disabled={boosting}
-                onClick={() => patchCfg({ killTree: !snap.config.killTree })}
-                title="结束选中项时连同创建时间校验过的子进程一起结束"
-              >
-                <i aria-hidden="true" />
-                <span>含子进程</span>
-              </button>
-              <button
-                type="button"
-                className={`boost-pill ${snap.elevated && snap.config.deepTrim ? 'on' : ''}`}
-                disabled={boosting || !snap.elevated}
-                onClick={() => patchCfg({ deepTrim: !snap.config.deepTrim })}
-                title={
-                  snap.elevated
-                    ? '安全回收系统低优先级备用缓存页（Standby List），绝不打断音频播放与系统服务'
-                    : '需要管理员权限'
-                }
-              >
-                <i aria-hidden="true" />
-                <span>深度回收</span>
-              </button>
-            </div>
+          <div className="boost-sub-hint-row">
+            <span className="boost-calm-tip">
+              {checkedCount > 0 ? (
+                <>
+                  已选 <b>{checkedCount}</b> 款软件（共 {fmtBytes(checkedBytes)}）·{' '}
+                  <button
+                    type="button"
+                    className="link-btn"
+                    disabled={boosting}
+                    onClick={() => void clearAllChecked()}
+                  >
+                    取消勾选
+                  </button>
+                </>
+              ) : tab === 'ports' ? (
+                '开发调试端口冲突时可在此精准释放；系统关键端口已只读保护'
+              ) : isPopup ? (
+                '不勾选直接点整理即可，不会关闭任何软件'
+              ) : (
+                '直接点底部「一键整理内存」不会关闭任何软件；如需腾出大块内存可勾选闲置应用关闭'
+              )}
+            </span>
 
-            {snap.whitelist.length > 0 ? (
+            <div className="boost-sub-links">
+              {snap.whitelist.length > 0 ? (
+                <button
+                  type="button"
+                  className="link-btn"
+                  onClick={() => setShowWl((v) => !v)}
+                >
+                  {showWl ? '收起白名单' : `白名单 (${snap.whitelist.length})`}
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="link-btn"
-                onClick={() => setShowWl((v) => !v)}
+                onClick={() => setShowAdv((v) => !v)}
               >
-                {showWl ? '收起白名单' : `白名单 (${snap.whitelist.length})`}
+                {showAdv ? '收起选项' : '高级选项'}
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        {showAdv && snap ? (
+          <div className="boost-pills">
+            <button
+              type="button"
+              className={`boost-pill ${snap.config.trimMemory ? 'on' : ''}`}
+              disabled={boosting}
+              onClick={() => patchCfg({ trimMemory: !snap.config.trimMemory })}
+              title={`关闭应用时顺带整理 ${snap.bgCount} 个闲置后台进程，自动跳过前台与正在播放声音的软件`}
+            >
+              <i aria-hidden="true" />
+              <span>顺带整理闲置后台 ({snap.bgCount})</span>
+            </button>
+            <button
+              type="button"
+              className={`boost-pill ${snap.config.killTree ? 'on' : ''}`}
+              disabled={boosting}
+              onClick={() => patchCfg({ killTree: !snap.config.killTree })}
+              title="将小程序、内嵌网页等附属组件合并到主软件统一统计与关闭"
+            >
+              <i aria-hidden="true" />
+              <span>合并附属组件（推荐）</span>
+            </button>
+            <button
+              type="button"
+              className={`boost-pill ${snap.elevated && snap.config.deepTrim ? 'on' : ''}`}
+              disabled={boosting || !snap.elevated}
+              onClick={() => patchCfg({ deepTrim: !snap.config.deepTrim })}
+              title={
+                snap.elevated
+                  ? '安全回收系统低优先级备用缓存页（Standby List），绝不打断音频播放与系统服务'
+                  : '需点右侧「按需提权」后启用（仅用于内存备用缓存回收，绝不删除系统盘文件）'
+              }
+            >
+              <i aria-hidden="true" />
+              <span>深度回收备用缓存</span>
+            </button>
+            {!snap.elevated && !isPopup ? (
+              <button
+                type="button"
+                className="boost-pill"
+                disabled={boosting}
+                onClick={() => void relaunchAdmin()}
+                title="以管理员身份重启以开启深度回收 Standby List（文件清理仍硬封死 C:\Windows）"
+              >
+                <span>按需提权</span>
               </button>
             ) : null}
           </div>
@@ -560,7 +685,7 @@ export function BoosterView({
 
       <div className={isPopup ? 'boost-pop-list' : 'glass-sheet boost-list'}>
         {!snap && loading ? (
-          <div className="boost-empty">正在读取运行中的软件、后台进程与监听端口…</div>
+          <div className="boost-empty">正在读取运行中的软件与内存占用…</div>
         ) : tab === 'ports' ? (
           userPorts.length === 0 && sysPorts.length === 0 ? (
             <div className="boost-empty">
@@ -641,9 +766,7 @@ export function BoosterView({
                     className="port-sys-toggle"
                     onClick={() => setShowSysPorts((v) => !v)}
                   >
-                    <span>
-                      系统与受保护端口（{sysPorts.length}，仅作查看防误杀）
-                    </span>
+                    <span>系统与受保护端口（{sysPorts.length}，仅作查看防误杀）</span>
                     <Icon name="chev" className={`diag-chev ${showSysPorts ? 'open' : ''}`} />
                   </button>
                   {showSysPorts
@@ -685,19 +808,25 @@ export function BoosterView({
         ) : currentGroups.length === 0 ? (
           <div className="boost-empty">
             {q
-              ? '没有匹配的进程'
+              ? '没有找到匹配的软件'
               : tab === 'apps'
-                ? '暂无运行中的前台或托盘软件，可切到「后台」或「端口」查看'
-                : '当前没有其他非系统后台进程'}
+                ? '当前没有运行中的前台或托盘软件'
+                : '当前没有其他非系统后台服务'}
           </div>
         ) : (
           currentGroups.map((g, idx) => {
             const tileBg = palette[idx % palette.length];
-            const hasChildren = g.childrenNames.length > 0;
             const showWinTitle =
-              g.windowTitle &&
-              g.windowTitle.toLowerCase() !== g.name.toLowerCase() &&
-              !hasChildren;
+              g.windowTitle && g.windowTitle.trim().toLowerCase() !== g.name.trim().toLowerCase();
+            const calmSub = showWinTitle
+              ? g.windowTitle
+              : g.kind === 'foreground'
+                ? `正在运行${g.processCount > 1 ? ` · 含 ${g.processCount} 个关联进程` : ''}`
+                : g.kind === 'tray'
+                  ? `驻留系统托盘${g.processCount > 1 ? ` · 含 ${g.processCount} 个关联进程` : ''}`
+                  : `后台常驻服务${g.processCount > 1 ? ` · ${g.processCount} 个进程` : ''}`;
+            const isTrimmingThis = trimmingKey === g.key;
+
             return (
               <div
                 key={g.key}
@@ -726,39 +855,26 @@ export function BoosterView({
                 <div className="boost-meta">
                   <div className="boost-title">
                     <b title={g.windowTitle || g.name}>{g.name}</b>
-                    {g.processCount > 1 ? <em>({g.processCount})</em> : null}
                     {g.kind === 'tray' ? <span className="boost-kind-pill">托盘</span> : null}
-                    {g.ports.slice(0, isPopup ? 1 : 2).map((pt) => (
-                      <code key={pt} className="port-mini" title={`正在监听端口 ${pt}`}>
-                        :{pt}
-                      </code>
-                    ))}
-                    {g.ports.length > (isPopup ? 1 : 2) ? (
-                      <code
-                        className="port-mini"
-                        title={`共监听 ${g.ports.length} 个端口：${g.ports.map((x) => `:${x}`).join('、')}`}
-                      >
-                        +{g.ports.length - (isPopup ? 1 : 2)}
-                      </code>
-                    ) : null}
                   </div>
-                  {hasChildren ? (
-                    <div
-                      className="boost-kids"
-                      title={`连同结束：${g.childrenNames.join('、')}`}
-                    >
-                      连同结束：{g.childrenNames.join('、')}
-                    </div>
-                  ) : showWinTitle ? (
-                    <div className="boost-exe" title={g.windowTitle}>
-                      {g.windowTitle}
-                    </div>
-                  ) : (
-                    <div className="boost-exe" title={g.path}>
-                      {g.exeName}
-                    </div>
-                  )}
+                  <div className="boost-exe" title={g.windowTitle || g.path}>
+                    {calmSub}
+                  </div>
                 </div>
+                {!isPopup ? (
+                  <button
+                    type="button"
+                    className="mini-glass boost-row-trim"
+                    disabled={boosting || !!trimmingKey}
+                    title={`仅整理「${g.name}」的闲置内存，不关闭软件`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void trimSingleGroup(g);
+                    }}
+                  >
+                    {isTrimmingThis ? '瘦身中…' : '仅瘦身'}
+                  </button>
+                ) : null}
                 <span className="boost-size">{g.sizeText}</span>
               </div>
             );
@@ -767,13 +883,26 @@ export function BoosterView({
       </div>
 
       {report ? (
-        <div className={`boost-report ${report.retainedGroups > 0 ? 'warn' : ''}`}>
-          <span>{report.summary}</span>
-          {report.beforePercent !== report.afterPercent ? (
-            <b>
-              {report.beforePercent}% → {report.afterPercent}%
-            </b>
-          ) : null}
+        <div className={`boost-report ${report.retainedGroups > 0 ? 'warn' : 'ok'}`}>
+          <div className="boost-report-main">
+            <span className="boost-report-delta">
+              {report.beforePercent !== report.afterPercent
+                ? `内存 ${report.beforePercent}% → ${report.afterPercent}%`
+                : `当前内存 ${report.afterPercent}%`}
+            </span>
+            {report.realAvailGain > 1024 * 1024 ? (
+              <b className="boost-report-gain">可用 +{fmtBytes(report.realAvailGain)}</b>
+            ) : null}
+            <span className="boost-report-txt">{report.summary}</span>
+          </div>
+          <button
+            type="button"
+            className="boost-clr"
+            aria-label="收起提示"
+            onClick={() => setReport(null)}
+          >
+            <Icon name="close" />
+          </button>
         </div>
       ) : null}
       {popupNotice ? <div className="boost-notice">{popupNotice}</div> : null}
@@ -817,15 +946,38 @@ export function BoosterView({
             ) : null}
           </div>
 
-          <LiquidButton
-            variant="primary"
-            size="md"
-            disabled={boosting || !snap}
-            onClick={executeBoost}
-          >
-            <Icon name="bolt" />
-            {ctaLabel}
-          </LiquidButton>
+          <div className="boost-cta-btns">
+            {checkedCount > 0 ? (
+              <LiquidButton
+                variant="danger"
+                size={isPopup ? 'sm' : 'md'}
+                disabled={boosting || !snap}
+                onClick={executeCloseSelected}
+                title="温和关闭已勾选的软件（有未保存提示的窗口会自动保留不强退）"
+              >
+                <Icon name="close" />
+                {isPopup
+                  ? `关闭所选 (${checkedCount})`
+                  : `关闭所选 ${checkedCount} 款 (${fmtBytes(checkedBytes)})`}
+              </LiquidButton>
+            ) : null}
+
+            <LiquidButton
+              variant="primary"
+              size={isPopup ? 'sm' : 'md'}
+              sheen={!boosting && !!snap}
+              disabled={boosting || !snap}
+              onClick={executeSafeTrimOnly}
+              title="仅回收后台与闲置内存，绝不关闭任何正在运行的软件"
+            >
+              <Icon name="bolt" />
+              {boosting
+                ? '正在整理…'
+                : isPopup
+                  ? '整理内存(不关软件)'
+                  : '一键整理内存（不关软件）'}
+            </LiquidButton>
+          </div>
         </div>
       </div>
 
@@ -847,7 +999,7 @@ export function BoosterView({
             }}
           >
             <Icon name="bolt" />
-            <span>仅瘦身内存（不关闭程序）</span>
+            <span>仅瘦身内存（不关闭软件）</span>
           </button>
           <button
             type="button"
@@ -860,7 +1012,7 @@ export function BoosterView({
             }}
           >
             <Icon name="close" />
-            <span>结束此项（先温和关闭）</span>
+            <span>温和关闭此软件（未保存自动保留）</span>
           </button>
           <div className="ctx-sep" />
           <button
@@ -887,7 +1039,7 @@ export function BoosterView({
             }}
           >
             <Icon name="folder" />
-            <span>打开程序所在位置</span>
+            <span>打开程序所在文件夹</span>
           </button>
           <button
             type="button"
@@ -914,12 +1066,12 @@ export function BoosterView({
                 const g = ctxMenu.group;
                 setCtxMenu(null);
                 sendChat(
-                  `我电脑里正在运行「${g.name}」（进程 ${g.exeName}，路径 ${g.path}，占用 ${g.sizeText}${g.ports.length ? `，监听端口 ${g.ports.map((x) => `:${x}`).join('、')}` : ''}），它是干什么用的？可以安全结束吗？`,
+                  `我电脑里正在运行「${g.name}」（进程 ${g.exeName}，路径 ${g.path}，占用 ${g.sizeText}），它是干什么用的？可以安全关闭吗？`,
                 );
               }}
             >
               <Icon name="spark" />
-              <span>问 AI 这是什么 / 能否结束</span>
+              <span>问 AI 这是什么 / 能否关闭</span>
             </button>
           ) : null}
         </div>

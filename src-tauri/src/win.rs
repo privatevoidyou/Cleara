@@ -1,4 +1,4 @@
-use crate::exec::{self, ComStaGuard};
+use crate::exec::ComStaGuard;
 use crate::model::{AppInfo, DiskInfo};
 use crate::util::{
     canonical_key, expand_env, fmt_size, has_reparse_ancestor_or_self, is_fixed_drive_letter,
@@ -214,6 +214,66 @@ fn is_valid_wechat_v4_root(p: &Path) -> bool {
             .unwrap_or(false)
 }
 
+fn scan_non_system_drive_dirs(target_names: &[&str]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let sys_drv = std::env::var("SystemDrive")
+        .ok()
+        .filter(|s| s.len() == 2 && s.as_bytes()[1] == b':')
+        .unwrap_or_else(|| "C:".into())
+        .to_ascii_uppercase();
+    for d in disks() {
+        let drv = d.drive.to_ascii_uppercase();
+        if drv == sys_drv {
+            continue;
+        }
+        let root = PathBuf::from(format!("{}\\", drv));
+        if !root.is_dir() || has_reparse_ancestor_or_self(&root) {
+            continue;
+        }
+        let Ok(rd1) = std::fs::read_dir(&root) else { continue };
+        for e1 in rd1.flatten() {
+            let p1 = e1.path();
+            if is_reparse_point(&p1) || !p1.is_dir() {
+                continue;
+            }
+            let n1 = e1.file_name().to_string_lossy().to_ascii_lowercase();
+            if matches!(
+                n1.as_str(),
+                "$recycle.bin"
+                    | "system volume information"
+                    | "windows"
+                    | "program files"
+                    | "program files (x86)"
+                    | "programdata"
+                    | "recovery"
+                    | "perflogs"
+                    | "efi"
+                    | "boot"
+            ) {
+                continue;
+            }
+            if target_names.iter().any(|t| n1 == *t) {
+                found.push(p1);
+                continue;
+            }
+            // 再下探 1 层（如 D:\Documents\WeChat Files、D:\Tencent\Tencent Files、E:\AppData\WeChat Files）
+            if let Ok(rd2) = std::fs::read_dir(&p1) {
+                for e2 in rd2.flatten().take(96) {
+                    let p2 = e2.path();
+                    if is_reparse_point(&p2) || !p2.is_dir() {
+                        continue;
+                    }
+                    let n2 = e2.file_name().to_string_lossy().to_ascii_lowercase();
+                    if target_names.iter().any(|t| n2 == *t) {
+                        found.push(p2);
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
 pub fn wechat_roots() -> (Vec<PathBuf>, Vec<PathBuf>) {
     let mut v3_roots = Vec::new();
     let mut v4_roots = Vec::new();
@@ -274,7 +334,170 @@ pub fn wechat_roots() -> (Vec<PathBuf>, Vec<PathBuf>) {
             }
         }
     }
+    // 跨全部固定非系统盘扫描自定义迁移的微信数据目录
+    for cand in scan_non_system_drive_dirs(&["wechat files", "xwechat_files"]) {
+        if is_valid_wechat_v3_root(&cand) && seen.insert(canonical_key(&cand)) {
+            v3_roots.push(cand);
+        } else if is_valid_wechat_v4_root(&cand) && seen.insert(canonical_key(&cand)) {
+            v4_roots.push(cand);
+        }
+    }
     (v3_roots, v4_roots)
+}
+
+fn is_valid_qq_root(p: &Path) -> bool {
+    if !p.is_dir() || has_reparse_ancestor_or_self(p) {
+        return false;
+    }
+    p.join("All Users").is_dir()
+        || std::fs::read_dir(p)
+            .ok()
+            .map(|rd| {
+                rd.flatten().any(|e| {
+                    let ep = e.path();
+                    ep.is_dir()
+                        && (ep.join("nt_qq").is_dir()
+                            || ep.join("FileRecv").is_dir()
+                            || ep.join("Image").is_dir()
+                            || ep.join("Msg3.0.db").is_file())
+                })
+            })
+            .unwrap_or(false)
+}
+
+/// 跨盘符探测 QQ / QQNT 数据目录（Documents\Tencent Files、UserDataInfo.ini 与其他盘自定义目录）
+pub fn qq_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push_cand = |base: PathBuf| {
+        let cand = if base.join("Tencent Files").is_dir() {
+            base.join("Tencent Files")
+        } else {
+            base
+        };
+        if is_valid_qq_root(&cand) && seen.insert(canonical_key(&cand)) {
+            roots.push(cand);
+        }
+    };
+    let doc_dir = dirs::document_dir()
+        .or_else(|| std::env::var("USERPROFILE").ok().map(|u| PathBuf::from(u).join("Documents")));
+    if let Some(ref d) = doc_dir {
+        push_cand(d.join("Tencent Files"));
+    }
+    if let Ok(public_dir) = std::env::var("PUBLIC") {
+        let ini = PathBuf::from(public_dir).join(r"Documents\Tencent\QQ\UserDataInfo.ini");
+        if let Ok(bytes) = std::fs::read(&ini) {
+            let txt = String::from_utf8_lossy(&bytes);
+            for line in txt.lines() {
+                if let Some((_, rhs)) = line.split_once('=') {
+                    let trimmed = rhs.trim().trim_matches('\0').trim();
+                    if trimmed.len() >= 3 && trimmed.as_bytes().get(1) == Some(&b':') {
+                        push_cand(PathBuf::from(trimmed));
+                    }
+                }
+            }
+        }
+    }
+    for cand in scan_non_system_drive_dirs(&["tencent files"]) {
+        push_cand(cand);
+    }
+    roots
+}
+
+fn is_valid_wxwork_root(p: &Path) -> bool {
+    if !p.is_dir() || has_reparse_ancestor_or_self(p) {
+        return false;
+    }
+    p.join("Global").is_dir()
+        || std::fs::read_dir(p)
+            .ok()
+            .map(|rd| {
+                rd.flatten()
+                    .any(|e| e.path().join("Cache").is_dir() || e.path().join("Data").is_dir())
+            })
+            .unwrap_or(false)
+}
+
+/// 跨盘符探测企业微信数据目录
+pub fn wxwork_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push_cand = |base: PathBuf| {
+        let cand = if base.join("WXWork").is_dir() {
+            base.join("WXWork")
+        } else {
+            base
+        };
+        if is_valid_wxwork_root(&cand) && seen.insert(canonical_key(&cand)) {
+            roots.push(cand);
+        }
+    };
+    let doc_dir = dirs::document_dir()
+        .or_else(|| std::env::var("USERPROFILE").ok().map(|u| PathBuf::from(u).join("Documents")));
+    if let Some(ref d) = doc_dir {
+        push_cand(d.join("WXWork"));
+    }
+    if let Ok(hkcu) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(r"Software\Tencent\WXWork") {
+        if let Ok(loc) = hkcu.get_value::<String, _>("DataLocationPath") {
+            let s = loc.trim();
+            if s.len() >= 3 && s.as_bytes().get(1) == Some(&b':') {
+                push_cand(PathBuf::from(s));
+            }
+        }
+    }
+    for cand in scan_non_system_drive_dirs(&["wxwork"]) {
+        push_cand(cand);
+    }
+    roots
+}
+
+/// 跨盘符探测飞书（LarkShell / Feishu）数据目录
+pub fn feishu_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push_if = |p: PathBuf| {
+        if p.is_dir() && !has_reparse_ancestor_or_self(&p) && seen.insert(canonical_key(&p)) {
+            roots.push(p);
+        }
+    };
+    if let Ok(ap) = std::env::var("APPDATA") {
+        push_if(PathBuf::from(&ap).join("LarkShell"));
+        push_if(PathBuf::from(&ap).join("Feishu"));
+    }
+    if let Ok(la) = std::env::var("LOCALAPPDATA") {
+        push_if(PathBuf::from(&la).join("LarkShell"));
+        push_if(PathBuf::from(&la).join("Feishu"));
+    }
+    for cand in scan_non_system_drive_dirs(&["larkshell", "feishu"]) {
+        push_if(cand);
+    }
+    roots
+}
+
+/// 跨盘符探测钉钉数据目录
+pub fn dingtalk_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push_if = |p: PathBuf| {
+        if p.is_dir() && !has_reparse_ancestor_or_self(&p) && seen.insert(canonical_key(&p)) {
+            roots.push(p);
+        }
+    };
+    if let Ok(ap) = std::env::var("APPDATA") {
+        push_if(PathBuf::from(&ap).join("DingTalk"));
+    }
+    if let Ok(la) = std::env::var("LOCALAPPDATA") {
+        push_if(PathBuf::from(&la).join("DingTalk"));
+    }
+    let doc_dir = dirs::document_dir()
+        .or_else(|| std::env::var("USERPROFILE").ok().map(|u| PathBuf::from(u).join("Documents")));
+    if let Some(ref d) = doc_dir {
+        push_if(d.join("DingTalk"));
+    }
+    for cand in scan_non_system_drive_dirs(&["dingtalk"]) {
+        push_if(cand);
+    }
+    roots
 }
 
 fn steam_apps() -> Vec<AppInfo> {
@@ -312,8 +535,6 @@ fn steam_apps() -> Vec<AppInfo> {
             }
             let loc_str = loc.to_string_lossy().to_string();
             let drive = loc_str.get(..2).unwrap_or("").to_uppercase();
-            let is_j = is_reparse_point(&loc);
-            let can_move = !is_j && drive == "C:" && to_mb(size_bytes) >= 150.0;
             out.push(AppInfo {
                 id: if valid_appid {
                     format!("steam:{}", appid)
@@ -326,23 +547,15 @@ fn steam_apps() -> Vec<AppInfo> {
                 location: loc_str,
                 size_mb: to_mb(size_bytes),
                 size_text: if size_bytes > 0 { fmt_size(size_bytes) } else { "未知".into() },
-                drive: drive.clone(),
-                can_move,
+                drive,
                 can_uninstall: valid_appid,
                 uninstall_hint: if valid_appid {
                     "将调用 Steam 官方卸载窗口".into()
                 } else {
                     String::new()
                 },
-                reason: if is_j {
-                    "已搬家到其他盘".into()
-                } else if drive != "C:" {
-                    format!("已在 {} 盘，无需搬家", drive)
-                } else {
-                    "Steam 游戏 · 搬家前请确认未在更新".into()
-                },
+                reason: "Steam 游戏".into(),
                 source: "steam".into(),
-                is_junction: is_j,
                 estimated: false,
             });
         }
@@ -368,8 +581,6 @@ fn epic_apps() -> Vec<AppInfo> {
             continue;
         }
         let drive = loc.get(..2).unwrap_or("").to_uppercase();
-        let is_j = is_reparse_point(Path::new(&loc));
-        let can_move = !is_j && drive == "C:" && to_mb(size_bytes) >= 150.0;
         let app_ver = v.get("AppVersionString").and_then(|s| s.as_str()).unwrap_or("").trim().to_string();
         let app_key = v.get("AppName").and_then(|s| s.as_str()).unwrap_or(&name).trim().to_string();
         out.push(AppInfo {
@@ -380,69 +591,15 @@ fn epic_apps() -> Vec<AppInfo> {
             location: loc,
             size_mb: to_mb(size_bytes),
             size_text: if size_bytes > 0 { fmt_size(size_bytes) } else { "未知".into() },
-            drive: drive.clone(),
-            can_move,
+            drive,
             can_uninstall: false,
             uninstall_hint: "请在 Epic 客户端中卸载".into(),
-            reason: if is_j {
-                "已搬家到其他盘".into()
-            } else if drive != "C:" {
-                format!("已在 {} 盘，无需搬家", drive)
-            } else {
-                "Epic 游戏 · 退出客户端后可搬家".into()
-            },
+            reason: "Epic 游戏".into(),
             source: "epic".into(),
-            is_junction: is_j,
             estimated: false,
         });
     }
     out
-}
-
-/// 高风险系统组件 / 云同步 / 浏览器 / 驱动目录（保守禁止搬家）
-pub fn high_risk_move_app_reason(loc: &str) -> Option<&'static str> {
-    let low = loc.to_lowercase().replace('/', "\\");
-    const BLOCKED_HINTS: &[(&str, &str)] = &[
-        (r"\package cache", "安装包缓存目录，移动会导致软件无法修复或卸载"),
-        (r"\windowsapps", "UWP 应用容器目录，禁止手动目录联接"),
-        (r"\windows defender", "系统安全组件，禁止迁移"),
-        (r"\microsoft onedrive", "OneDrive 云同步组件，使用目录联接极易损坏同步"),
-        (r"\onedrive", "云同步目录，禁止搬家"),
-        (r"\microsoft\edge", "Edge 与系统 WebView2 紧密耦合，保守禁止迁移"),
-        (r"\microsoft\copilot", "系统内置组件，保守禁止迁移"),
-        (r"\google\chrome", "Chrome 更新服务依赖固定 ACL，保守禁止迁移"),
-        (r"\mozilla firefox", "浏览器维护服务依赖固定路径，保守禁止迁移"),
-        (r"\microsoft visual studio", "Visual Studio 含大量系统服务与 SDK 注册，保守禁止迁移"),
-        (r"\common files", "公共共享组件目录，禁止迁移"),
-        (r"\nvidia corporation", "显卡驱动组件，禁止迁移"),
-        (r"\amd\", "显卡驱动组件，禁止迁移"),
-        (r"\intel\", "硬件驱动组件，禁止迁移"),
-        (r"\realtek", "声卡/网卡驱动组件，禁止迁移"),
-        (r"\dolby", "音频驱动与音效组件，禁止迁移"),
-        (r"\dts", "音频驱动与音效组件，禁止迁移"),
-        (r"\waves", "音频驱动与音效组件，禁止迁移"),
-        (r"\nahimic", "音频驱动与音效组件，禁止迁移"),
-        (r"\synaptics", "触控板驱动组件，禁止迁移"),
-        (r"\elantech", "触控板驱动组件，禁止迁移"),
-        (r"\huorong", "系统安全防护软件，禁止迁移"),
-        (r"\sogouinput", "系统输入法组件，保守禁止迁移"),
-        (r"\baiduinput", "系统输入法组件，保守禁止迁移"),
-        (r"\qqpinyin", "系统输入法组件，保守禁止迁移"),
-        (r"\wetype", "系统输入法组件，保守禁止迁移"),
-        (r"\anticheatexpert", "内核反作弊组件，迁移可能导致游戏无法启动或异常"),
-        (r"\riot vanguard", "内核反作弊组件，迁移可能导致游戏无法启动"),
-        (r"\easyanticheat", "反作弊服务组件，保守禁止迁移"),
-        (r"\battleye", "反作弊服务组件，保守禁止迁移"),
-        (r"\faceit ac", "内核反作弊组件，禁止迁移"),
-        (r"\gameguard", "游戏反作弊保护组件，保守禁止迁移"),
-        (r"\nprotect", "反作弊保护组件，保守禁止迁移"),
-    ];
-    for (needle, reason) in BLOCKED_HINTS {
-        if low.contains(needle) {
-            return Some(reason);
-        }
-    }
-    None
 }
 
 const UNINSTALL_KEYS: [&str; 3] = [
@@ -558,35 +715,14 @@ pub fn installed_apps() -> Vec<AppInfo> {
                 return;
             }
         }
-        let is_j = exists && is_reparse_point(path_obj);
-        let blocked_reason = if !exists {
-            None
-        } else if let Some(r) = exec::forbidden_reason(&loc) {
-            Some(r)
-        } else {
-            high_risk_move_app_reason(&loc)
-        };
-        let can_move = exists
-            && !is_j
-            && blocked_reason.is_none()
-            && drive == "C:"
-            && to_mb(bytes) >= 150.0;
         let reason = if loc.is_empty() {
-            "仅支持官方卸载".to_string()
+            "支持官方卸载".to_string()
         } else if !exists {
             "安装目录已不存在，可尝试卸载清理".to_string()
-        } else if is_j {
-            "已搬家到其他盘".to_string()
-        } else if let Some(r) = blocked_reason {
-            r.to_string()
-        } else if drive != "C:" {
-            format!("已在 {} 盘，无需搬家", drive)
         } else if bytes == 0 {
             "大小未知（可点「测大小」）".to_string()
-        } else if to_mb(bytes) < 150.0 {
-            "占用较小，通常无需搬家".to_string()
         } else {
-            "可无损搬家到其他硬盘分区".to_string()
+            "已安装程序".to_string()
         };
         out.push(AppInfo {
             id: format!("reg:{}:{}", tag, subkey_name),
@@ -597,12 +733,10 @@ pub fn installed_apps() -> Vec<AppInfo> {
             size_mb: to_mb(bytes),
             size_text: if bytes > 0 { fmt_size(bytes) } else { "未知".into() },
             drive,
-            can_move,
             can_uninstall,
             uninstall_hint,
             reason,
             source: "registry".into(),
-            is_junction: is_j,
             estimated: true,
         });
     });
@@ -611,7 +745,7 @@ pub fn installed_apps() -> Vec<AppInfo> {
         b.size_mb
             .partial_cmp(&a.size_mb)
             .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| b.can_move.cmp(&a.can_move))
+            .then_with(|| b.can_uninstall.cmp(&a.can_uninstall))
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
     out.dedup_by(|a, b| a.name == b.name && a.location.eq_ignore_ascii_case(&b.location));
@@ -643,14 +777,17 @@ pub fn uninstall_leftovers() -> (usize, Vec<String>) {
 
 fn lnk_dirs() -> Vec<PathBuf> {
     let mut v = Vec::new();
-    if let Ok(up) = std::env::var("USERPROFILE") {
+    if let Some(d) = dirs::desktop_dir() {
+        v.push(d);
+    } else if let Ok(up) = std::env::var("USERPROFILE") {
         v.push(PathBuf::from(up).join("Desktop"));
     }
     v.push(PathBuf::from(r"C:\Users\Public\Desktop"));
     if let Ok(ad) = std::env::var("APPDATA") {
         v.push(PathBuf::from(ad).join(r"Microsoft\Windows\Start Menu\Programs"));
     }
-    v.push(PathBuf::from(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs"));
+    let pd = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
+    v.push(PathBuf::from(pd).join(r"Microsoft\Windows\Start Menu\Programs"));
     v
 }
 
@@ -695,7 +832,7 @@ pub fn broken_shortcut_paths() -> Vec<(PathBuf, u64, String)> {
     };
     let mut out = Vec::new();
     for dir in lnk_dirs() {
-        if crate::util::has_reparse_ancestor_or_self(&dir) {
+        if crate::util::has_reparse_ancestor_or_self(&dir) || crate::util::is_in_sync_root(&dir) {
             continue;
         }
         for e in walkdir::WalkDir::new(&dir)
@@ -1027,6 +1164,75 @@ pub fn open_http_url(raw: &str) -> Result<(), String> {
     shell_open_url_or_runas("open", url, "")
 }
 
+const AUTOSTART_TASK_NAME: &str = "ClearaAutoStart";
+const AUTOSTART_RUN_SUBKEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
+const AUTOSTART_RUN_VALUE: &str = "Cleara";
+
+fn schtasks_exe() -> String {
+    let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    format!(r"{}\System32\schtasks.exe", sys_root)
+}
+
+fn has_legacy_autostart_task() -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::process::Command::new(schtasks_exe())
+        .args(["/Query", "/TN", AUTOSTART_TASK_NAME])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn has_hkcu_autostart() -> bool {
+    let Ok(k) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(AUTOSTART_RUN_SUBKEY) else {
+        return false;
+    };
+    k.get_value::<String, _>(AUTOSTART_RUN_VALUE)
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+}
+
+/// 查询是否已开启「开机静默驻留托盘」（零管理员权限优先使用当前用户 HKCU\Run，同时兼容旧版计划任务）
+pub fn get_autostart_enabled() -> bool {
+    has_hkcu_autostart() || has_legacy_autostart_task()
+}
+
+/// 开关「开机自动启动（后台静默驻留托盘）」：无需管理员权限，通过当前用户 HKCU\Run 以 --tray 模式静默自启
+pub fn set_autostart_enabled(enabled: bool) -> Result<bool, String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if !enabled {
+        if let Ok(k) = RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey_with_flags(AUTOSTART_RUN_SUBKEY, KEY_SET_VALUE)
+        {
+            let _ = k.delete_value(AUTOSTART_RUN_VALUE);
+        }
+        if has_legacy_autostart_task() {
+            let _ = std::process::Command::new(schtasks_exe())
+                .args(["/Delete", "/F", "/TN", AUTOSTART_TASK_NAME])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+        }
+        if !get_autostart_enabled() {
+            return Ok(false);
+        }
+        return Err("检测到旧版管理员级开机计划任务，请按需提权后关闭或前往任务计划程序移除 ClearaAutoStart".into());
+    }
+    let exe = std::env::current_exe().map_err(|e| format!("无法定位当前程序路径：{e}"))?;
+    let exe_str = exe.to_string_lossy().to_string();
+    let clean = crate::util::validate_local_abs_path(&exe_str)?;
+    let cmd_val = format!("\"{}\" --tray", clean);
+    let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
+        .create_subkey_with_flags(AUTOSTART_RUN_SUBKEY, KEY_SET_VALUE)
+        .map_err(|e| format!("写入用户开机自启项失败：{e}"))?;
+    key.set_value(AUTOSTART_RUN_VALUE, &cmd_val)
+        .map_err(|e| format!("保存开机自启路径失败：{e}"))?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1052,10 +1258,7 @@ mod tests {
     }
 
     #[test]
-    fn anticheat_is_blocked_from_move_and_guid_checked() {
-        assert!(high_risk_move_app_reason(r"C:\Program Files\AntiCheatExpert").is_some());
-        assert!(high_risk_move_app_reason(r"C:\Program Files\Riot Vanguard").is_some());
-        assert!(high_risk_move_app_reason(r"C:\Program Files\Blender Foundation").is_none());
+    fn guid_and_url_validation() {
         assert!(is_braced_guid("{12345678-1234-1234-1234-1234567890AB}"));
         assert!(!is_braced_guid("{not-a-valid-guid}"));
         assert!(open_http_url("file:///C:/Windows/win.ini").is_err());

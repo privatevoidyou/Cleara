@@ -101,27 +101,42 @@ fn snapshots_path() -> PathBuf {
         .join("disk_snapshots.json")
 }
 
-fn load_snapshots(path: &Path) -> Vec<DiskSnapshot> {
-    if std::fs::symlink_metadata(path)
-        .map(|m| (m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
-        .unwrap_or(false)
-    {
-        return Vec::new();
+static SNAPSHOT_LOCK: Mutex<()> = Mutex::new(());
+
+fn load_snapshots(path: &Path) -> Result<Vec<DiskSnapshot>, String> {
+    if std::fs::symlink_metadata(path).is_ok() && crate::util::has_reparse_ancestor_or_self(path) {
+        return Err("历史快照路径包含重解析点".into());
     }
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<Vec<DiskSnapshot>>(&s).ok())
-        .unwrap_or_default()
+    match std::fs::read_to_string(path) {
+        Ok(s) => serde_json::from_str::<Vec<DiskSnapshot>>(s.trim_start_matches('\u{feff}'))
+            .map_err(|e| format!("历史快照 JSON 损坏：{e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("读取历史快照失败：{e}")),
+    }
 }
 
 fn save_snapshots(path: &Path, list: &[DiskSnapshot]) {
     if let Ok(txt) = serde_json::to_string(list) {
-        let _ = atomic_write_bytes(path, txt.as_bytes());
+        if let Err(e) = atomic_write_bytes(path, txt.as_bytes()) {
+            crate::logger::warn(&format!("写入 C 盘历史快照失败：{e}"));
+        }
     }
 }
 
 fn record_snapshot(path: &Path, snap: DiskSnapshot) -> (Vec<DiskSnapshot>, usize) {
-    let mut history = load_snapshots(path);
+    let _g = SNAPSHOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut history = match load_snapshots(path) {
+        Ok(list) => list,
+        Err(e) => {
+            // 损坏时先重命名备份，绝不静默覆盖抹除历史基线
+            crate::logger::warn(&format!("C 盘历史快照读取异常，已备份旧文件：{e}"));
+            if std::fs::symlink_metadata(path).is_ok() && !is_reparse_point(path) {
+                let backup = path.with_file_name(format!("disk_snapshots.corrupt-{}.json", now_secs()));
+                let _ = std::fs::rename(path, backup);
+            }
+            Vec::new()
+        }
+    };
     let prior = history.clone();
     if let Some(last) = history.last_mut() {
         let dt = snap.scanned_at.saturating_sub(last.scanned_at);
@@ -372,16 +387,27 @@ fn parse_size_token(text: &str) -> Option<u64> {
                 i += 1;
             }
             let raw_num = &text[start..i];
-            let num_str = if raw_num.contains(',') && !raw_num.contains('.') {
+            let num_str = if raw_num.contains(',') && raw_num.contains('.') {
+                // 同时含点与逗号：看最后一个分隔符决定哪一个是小数点（兼容 1,234.56 与欧陆 1.234,56）
+                let last_dot = raw_num.rfind('.').unwrap_or(0);
                 let last_comma = raw_num.rfind(',').unwrap_or(0);
+                if last_comma > last_dot {
+                    raw_num.replace('.', "").replace(',', ".")
+                } else {
+                    raw_num.replace(',', "")
+                }
+            } else if raw_num.contains(',') {
+                let last_comma = raw_num.rfind(',').unwrap_or(0);
+                let before = &raw_num[..last_comma];
                 let after = &raw_num[last_comma + 1..];
-                if after.len() == 3 && raw_num.len() > 4 {
+                // 仅当前缀非 "0" 且每组 3 位时视为千分位，防止欧陆 "0,500 GB" 被误算成 500 GB
+                if after.len() == 3 && !before.is_empty() && before != "0" && raw_num.matches(',').count() >= 1 && !before.starts_with('0') {
                     raw_num.replace(',', "")
                 } else {
                     raw_num.replace(',', ".")
                 }
             } else {
-                raw_num.replace(',', "")
+                raw_num.to_string()
             };
             let rest = text[i..].trim_start();
             let mult: f64 = if rest.starts_with("字节") {
@@ -442,6 +468,7 @@ fn parse_vss_used_bytes(output: &str) -> Option<u64> {
 }
 
 fn query_shadow_storage_c() -> Option<u64> {
+    use std::io::Read;
     if !win::is_elevated() {
         return None;
     }
@@ -454,6 +481,21 @@ fn query_shadow_storage_c() -> Option<u64> {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .ok()?;
+    // 独立线程并发排空 stdout/stderr，彻底消除 Windows 4 KB 匿名管道缓冲写满死锁
+    let out_reader = child.stdout.take().map(|mut r| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = r.by_ref().take(512 * 1024).read_to_end(&mut buf);
+            buf
+        })
+    });
+    let err_reader = child.stderr.take().map(|mut r| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = r.by_ref().take(64 * 1024).read_to_end(&mut buf);
+            buf
+        })
+    });
     let deadline = Instant::now() + Duration::from_secs(6);
     loop {
         match child.try_wait() {
@@ -466,8 +508,11 @@ fn query_shadow_storage_c() -> Option<u64> {
             }
         }
     }
-    let out = child.wait_with_output().ok()?;
-    let txt = decode_console_bytes(&out.stdout);
+    if let Some(h) = err_reader {
+        let _ = h.join();
+    }
+    let stdout = out_reader.and_then(|h| h.join().ok()).unwrap_or_default();
+    let txt = decode_console_bytes(&stdout);
     parse_vss_used_bytes(&txt)
 }
 
@@ -1031,7 +1076,7 @@ fn build_scan_tasks() -> Vec<ScanTask> {
                     name: fname,
                     path: ep,
                     tag: tag.into(),
-                    note: "软件安装本体目录，请前往左侧「卸载与搬家」卸载不需要的程序或无损迁到其他盘，勿手动直接删文件夹".into(),
+                    note: "软件安装本体目录，请前往左侧「软件卸载」移除不需要的程序，勿手动直接删文件夹".into(),
                     excluded,
                     per_task_budget_ms: 1600,
                     hardlink_note: false,
@@ -1312,7 +1357,7 @@ fn build_actions(inp: &ActionInputs<'_>) -> Vec<DiagnoseAction> {
             action_kind: "ask_ai".into(),
             action_label: "让 AI 深度排查".into(),
             action_target: format!(
-                "请帮我逐个检查这几个 C 盘占比较大的应用或隐藏目录里，哪些子目录属于可安全删除的缓存、旧日志或临时版本（绝不要碰个人重要数据），核实后把可删项整理出来：{}",
+                "请帮我快速检查这几个 C 盘大目录，用大白话精简告诉我哪些放心删、哪些建议删、哪些别碰，能删的直接放到左侧「AI 推荐」：{}",
                 paths.join("；")
             ),
             command: String::new(),
@@ -1320,22 +1365,21 @@ fn build_actions(inp: &ActionInputs<'_>) -> Vec<DiagnoseAction> {
         });
     }
 
-    if inp.apps_total >= 8 * GB && !inp.best_alt_drive.is_empty() {
+    if inp.apps_total >= 8 * GB {
         actions.push(DiagnoseAction {
-            id: "act_move_apps".into(),
-            title: format!("卸载不用软件或无损搬家到 {} 盘", inp.best_alt_drive),
+            id: "act_uninstall_apps".into(),
+            title: "卸载不常用的大型软件释放 C 盘".into(),
             priority_label: "按需".into(),
             priority: "low".into(),
             estimate_text: format!("软件目录共 {}", fmt_size(inp.apps_total)),
             estimate_bytes: inp.apps_total / 5,
-            why: "大型软件与游戏留在 C 盘会长期挤压剩余空间；支持无损搬家的程序迁走后桌面快捷方式仍照常使用。".into(),
+            why: "大型软件与游戏长期留在 C 盘会持续占用剩余空间，通过官方卸载入口可干净释放。".into(),
             steps: vec![
-                "前往左侧「卸载与搬家」，直接卸载不再使用的软件".into(),
-                format!("把体积较大的独立软件或游戏一键搬到 {} 盘", inp.best_alt_drive),
+                "前往左侧「软件卸载」，按体积排序卸载不再使用的软件或游戏".into(),
             ],
             action_kind: "nav".into(),
-            action_label: "去卸载与搬家".into(),
-            action_target: "move".into(),
+            action_label: "去软件卸载".into(),
+            action_target: "apps".into(),
             command: String::new(),
             command_hint: String::new(),
         });
@@ -1421,6 +1465,10 @@ pub fn run_c_diagnose(emit: &(dyn Fn(ScanProgress) + Sync)) -> Result<DiskDiagno
     std::thread::scope(|s| {
         for _ in 0..workers {
             s.spawn(|| loop {
+                if t0.elapsed() > global_budget {
+                    any_truncated.store(true, Ordering::Relaxed);
+                    break;
+                }
                 let idx = cursor.fetch_add(1, Ordering::Relaxed);
                 if idx >= tasks.len() {
                     break;
@@ -1585,7 +1633,7 @@ pub fn run_c_diagnose(emit: &(dyn Fn(ScanProgress) + Sync)) -> Result<DiskDiagno
         ("chat_browser", "社交软件与浏览器", "微信、QQ、剪映及浏览器的离线缓存与媒体文件，默认不随垃圾清理误删"),
         ("user_app", "隐藏目录与应用数据", "用户根目录隐藏文件夹与各类软件沉淀的缓存、历史记录，最容易越用越大"),
         ("sys_grow", "系统更新、驱动与还原点", "Windows 历史更新、驱动备份与系统保护快照，请通过系统自带工具安全瘦身"),
-        ("apps", "已安装软件目录", "Program Files 等目录中的软件本体，建议前往「卸载与搬家」统一处理"),
+        ("apps", "已安装软件目录", "Program Files 等目录中的软件本体，建议前往「软件卸载」统一处理"),
         ("personal", "个人文件库", "下载、桌面、文档、视频与图片（已剔除上方单独列出的聊天目录）"),
     ];
 
@@ -1755,7 +1803,7 @@ pub fn run_c_diagnose(emit: &(dyn Fn(ScanProgress) + Sync)) -> Result<DiskDiagno
     if truncated {
         caveats.push("为保证扫描迅速，极少数文件数特别庞大的目录已快速抽样截止；其余部分已归入「其他系统文件」。".into());
     }
-    caveats.push("OneDrive 等仅在云端的占位文件与已无损搬家的目录已自动排除，不虚增 C 盘占用。".into());
+    caveats.push("OneDrive 等仅在云端的占位文件已自动排除，不虚增 C 盘占用。".into());
 
     let chat_group = groups.iter().find(|g| g.id == "chat_browser");
     let user_group = groups.iter().find(|g| g.id == "user_app");
@@ -1784,7 +1832,7 @@ pub fn run_c_diagnose(emit: &(dyn Fn(ScanProgress) + Sync)) -> Result<DiskDiagno
     Ok(DiskDiagnoseResult {
         drive: "C:".into(),
         scanned_at: now,
-        elapsed_ms: t0.elapsed().as_millis(),
+        elapsed_ms: t0.elapsed().as_millis().min(u64::MAX as u128) as u64,
         elevated,
         truncated,
         total_bytes,

@@ -1,5 +1,7 @@
-import { useEffect } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { api, isTauriRuntime } from '../api';
+import { applyPointerGlow, prefersReducedMotion, stepSpring, stretchFromVelocity } from '../lib/motion';
 import { itemCleanedMb, useStore } from '../state/store';
 import { fmtSize, type Category, type CleanItemStat, type NavSection } from '../types';
 import { Icon } from './Icons';
@@ -19,47 +21,56 @@ function compactMb(mb: number): string {
   return fmtSize(mb);
 }
 
-function catMeta(
-  c: Category | undefined,
-  id: NavSection,
+function quickCleanMeta(
+  byId: Map<string, Category>,
   doneSet: Set<string> | null,
   stats: Record<string, CleanItemStat>,
 ): string {
-  if (!c) return '';
   const liveMb = (items: Category['items']) =>
     items.reduce((s, i) => {
       if (!doneSet) return s + i.mb;
       return s + Math.max(0, i.mb - itemCleanedMb(i, doneSet, stats[i.id]));
     }, 0);
-  if (id === 'move') {
-    return compactMb(c.items.reduce((s, i) => s + i.mb, 0));
-  }
-  if (id === 'big') {
-    return compactMb(liveMb(c.items.filter((i) => !i.pending)));
-  }
-  if (id === 'reg' || id === 'lnk') {
-    const tot = c.items
-      .filter((i) => !doneSet || !doneSet.has(i.id))
-      .reduce((s, i) => s + i.files, 0);
-    return tot > 0 ? `${tot} 项` : '';
-  }
-  return compactMb(liveMb(c.items));
+  const sysItems = byId.get('sys')?.items ?? [];
+  const appItems = byId.get('app')?.items ?? [];
+  const lnkItems = byId.get('lnk')?.items ?? [];
+  const bigItems = (byId.get('big')?.items ?? []).filter((i) => !i.pending);
+  const totalMb = liveMb(sysItems) + liveMb(appItems) + liveMb(lnkItems) + liveMb(bigItems);
+  if (totalMb > 0) return compactMb(totalMb);
+  const lnkCount = lnkItems
+    .filter((i) => !doneSet || !doneSet.has(i.id))
+    .reduce((s, i) => s + i.files, 0);
+  return lnkCount > 0 ? `${lnkCount} 项` : '';
 }
 
 export function Sidebar() {
   const {
     scan,
+    deepScan,
     cat,
     disks,
     mem,
     unreadProposals,
-    moveRecords,
     cleaning,
     cleanDoneIds,
     cleanItemStats,
     setCat,
     refreshMem,
-  } = useStore();
+  } = useStore(
+    useShallow((s) => ({
+      scan: s.scan,
+      deepScan: s.deepScan,
+      cat: s.cat,
+      disks: s.disks,
+      mem: s.mem,
+      unreadProposals: s.unreadProposals,
+      cleaning: s.cleaning,
+      cleanDoneIds: s.cleanDoneIds,
+      cleanItemStats: s.cleanItemStats,
+      setCat: s.setCat,
+      refreshMem: s.refreshMem,
+    })),
+  );
 
   useEffect(() => {
     void refreshMem();
@@ -68,20 +79,26 @@ export function Sidebar() {
     }, 10000);
     return () => window.clearInterval(timer);
   }, [refreshMem]);
+
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const pillRef = useRef<HTMLSpanElement>(null);
+  const itemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const springRef = useRef({ pos: 0, vel: 0, target: 0, h: 33, ready: false });
+  const rafRef = useRef<number | null>(null);
+
   const byId = new Map((scan?.categories ?? []).map((c) => [c.id, c]));
   const doneSet = cleaning ? new Set(cleanDoneIds) : null;
-  const observingMoves = moveRecords.filter(
-    (m) => m.status === 'observing' && m.backupExists,
-  ).length;
+
+  const deepMeta = deepScan ? compactMb(deepScan.totalCleanableMb) : '全盘';
+  const quickMeta = scan ? quickCleanMeta(byId, doneSet, cleanItemStats) : '';
 
   const cleanGroup: NavEntry[] = [
-    { id: 'sys', name: '系统垃圾', icon: 'sys', meta: catMeta(byId.get('sys'), 'sys', doneSet, cleanItemStats) },
-    { id: 'app', name: '软件缓存', icon: 'app', meta: catMeta(byId.get('app'), 'app', doneSet, cleanItemStats) },
-    { id: 'lnk', name: '无效快捷方式', icon: 'lnk', meta: catMeta(byId.get('lnk'), 'lnk', doneSet, cleanItemStats) },
-    { id: 'reg', name: '注册表残留', icon: 'reg', meta: catMeta(byId.get('reg'), 'reg', doneSet, cleanItemStats) },
+    { id: 'sys', name: '一键清理', icon: 'sys', meta: quickMeta },
+    { id: 'deep', name: '深度清理', icon: 'harddrive', meta: deepMeta },
   ];
   const agentCat = byId.get('agent');
-  if (agentCat && agentCat.items.length > 0) {
+  const hasAgentCat = !!(agentCat && agentCat.items.length > 0);
+  if (hasAgentCat && agentCat) {
     cleanGroup.push({
       id: 'agent',
       name: 'AI 推荐',
@@ -91,25 +108,63 @@ export function Sidebar() {
     });
   }
 
-  const spaceGroup: NavEntry[] = [
-    { id: 'diagnose', name: 'C 盘体检', icon: 'pulse', meta: '' },
+  const toolsGroup: NavEntry[] = [
     { id: 'booster', name: '内存加速', icon: 'bolt', meta: mem ? `${mem.percent}%` : '' },
-    {
-      id: 'move',
-      name: '卸载与搬家',
-      icon: 'move',
-      meta: '',
-      badge: observingMoves > 0 ? observingMoves : undefined,
-    },
-    { id: 'big', name: '大文件', icon: 'big', meta: catMeta(byId.get('big'), 'big', doneSet, cleanItemStats) },
+    { id: 'apps', name: '软件卸载', icon: 'move', meta: '' },
+    { id: 'diagnose', name: 'C 盘体检', icon: 'pulse', meta: '' },
+    { id: 'startup', name: '开机启动', icon: 'startup', meta: '' },
   ];
 
-  const organizeGroup: NavEntry[] = [
-    { id: 'dup', name: '重复文件', icon: 'dup', meta: '' },
-    { id: 'startup', name: '开机启动', icon: 'startup', meta: '' },
-    { id: 'archive', name: '文件归档', icon: 'archive', meta: '' },
-    { id: 'treemap', name: '空间分布', icon: 'treemap', meta: '' },
-  ];
+  // 侧边栏液态弹簧激活胶囊（随切换速度微拉伸，贴合当前选中导航项）
+  useLayoutEffect(() => {
+    const sc = scrollRef.current;
+    const pill = pillRef.current;
+    const btn = itemRefs.current[cat];
+    if (!sc || !pill || !btn) return;
+    const scRect = sc.getBoundingClientRect();
+    const btnRect = btn.getBoundingClientRect();
+    const targetY = btnRect.top - scRect.top + sc.scrollTop;
+    const h = btnRect.height || 33;
+    const st = springRef.current;
+    st.target = targetY;
+    st.h = h;
+    pill.style.height = `${h}px`;
+    pill.style.opacity = '1';
+
+    if (!st.ready || prefersReducedMotion()) {
+      st.pos = targetY;
+      st.vel = 0;
+      st.ready = true;
+      pill.style.transform = `translate3d(0, ${targetY.toFixed(1)}px, 0)`;
+      return;
+    }
+
+    let last = performance.now();
+    const tick = (now: number) => {
+      const dt = (now - last) / 1000;
+      last = now;
+      const next = stepSpring(st, st.target, dt, 440, 31);
+      st.pos = next.pos;
+      st.vel = next.vel;
+      const { sx: stretchY, sy: squashX } = stretchFromVelocity(next.vel / 55, 0.14);
+      pill.style.transform = `translate3d(0, ${next.pos.toFixed(2)}px, 0) scaleY(${stretchY.toFixed(4)}) scaleX(${squashX.toFixed(4)})`;
+      if (!next.settled) {
+        rafRef.current = requestAnimationFrame(tick);
+      } else {
+        pill.style.transform = `translate3d(0, ${st.target.toFixed(1)}px, 0)`;
+        rafRef.current = null;
+      }
+    };
+    if (rafRef.current === null) {
+      rafRef.current = requestAnimationFrame(tick);
+    }
+    return () => {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, [cat, hasAgentCat]);
 
   const renderGroup = (title: string, items: NavEntry[]) => (
     <div className="nav-group">
@@ -117,6 +172,9 @@ export function Sidebar() {
       {items.map((item) => (
         <button
           key={item.id}
+          ref={(el) => {
+            itemRefs.current[item.id] = el;
+          }}
           type="button"
           className={`nav-item ${cat === item.id ? 'on' : ''}`}
           onClick={() => setCat(item.id)}
@@ -138,18 +196,19 @@ export function Sidebar() {
 
   return (
     <nav className="side" aria-label="主导航">
-      <div className="side-scroll">
-        {renderGroup('一键清理', cleanGroup)}
-        {renderGroup('软件与空间', spaceGroup)}
-        {renderGroup('实用整理', organizeGroup)}
+      <div className="side-scroll" ref={scrollRef}>
+        <span className="side-pill" ref={pillRef} aria-hidden="true" />
+        {renderGroup('空间清理', cleanGroup)}
+        {renderGroup('常用工具', toolsGroup)}
       </div>
 
       <div className="side-dock">
         {cDisk ? (
           <button
             type="button"
-            className="disk-card"
+            className="disk-card glow-card"
             onClick={() => setCat('diagnose')}
+            onPointerMove={(e) => applyPointerGlow(e.currentTarget, e.clientX, e.clientY)}
             title="打开 C 盘空间体检，查看空间去向与恢复建议"
           >
             <div className="disk-card-row">
@@ -168,8 +227,9 @@ export function Sidebar() {
           <div className="mem-card-wrap">
             <button
               type="button"
-              className="disk-card mem-card"
+              className="disk-card mem-card glow-card"
               onClick={() => setCat('booster')}
+              onPointerMove={(e) => applyPointerGlow(e.currentTarget, e.clientX, e.clientY)}
               title="打开内存加速，温和关闭占用应用并整理后台内存"
             >
               <div className="disk-card-row">

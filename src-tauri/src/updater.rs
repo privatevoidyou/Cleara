@@ -1,0 +1,1137 @@
+use crate::model::{UpdateApplyResult, UpdateCheckResult, UpdateProgress};
+use futures_util::StreamExt;
+use serde_json::Value;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+pub const GITHUB_REPO: &str = "privatevoidyou/Cleara";
+pub const GITHUB_RELEASES_PAGE: &str = "https://github.com/privatevoidyou/Cleara/releases";
+/// 默认内置 Cloudflare Pages 官方同域镜像源（国内无代理环境下自动无缝回退拉取 /releases/latest/latest.json）
+pub const DEFAULT_CLOUDFLARE_MIRROR: &str = "https://cleara-app.pages.dev";
+
+const MAX_UPDATE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_META_BYTES: usize = 2 * 1024 * 1024;
+
+static META_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+static DL_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+
+fn meta_client() -> Result<&'static reqwest::Client, String> {
+    META_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .user_agent(format!("Cleara/{}", env!("CARGO_PKG_VERSION")))
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(9))
+                .build()
+                .map_err(|e| format!("初始化更新检查客户端失败：{e}"))
+        })
+        .as_ref()
+        .map_err(|e| e.clone())
+}
+
+fn download_client() -> Result<&'static reqwest::Client, String> {
+    DL_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .user_agent(format!("Cleara/{}", env!("CARGO_PKG_VERSION")))
+                .connect_timeout(Duration::from_secs(10))
+                .read_timeout(Duration::from_secs(45))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|e| format!("初始化更新下载客户端失败：{e}"))
+        })
+        .as_ref()
+        .map_err(|e| e.clone())
+}
+
+pub fn current_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+pub(crate) fn detect_install_kind_for_path(exe: &Path) -> &'static str {
+    if let Some(dir) = exe.parent() {
+        if dir.join("uninstall.exe").is_file() || dir.join("uninst.exe").is_file() {
+            return "setup";
+        }
+    }
+    "portable"
+}
+
+pub(crate) fn old_backup_path(exe: &Path) -> PathBuf {
+    let mut os = exe.as_os_str().to_os_string();
+    os.push(".old");
+    PathBuf::from(os)
+}
+
+pub(crate) fn cleanup_old_executable_for_path(exe: &Path) {
+    let old = old_backup_path(exe);
+    if let Ok(meta) = std::fs::symlink_metadata(&old) {
+        if meta.file_type().is_file() {
+            let _ = std::fs::remove_file(&old);
+        }
+    }
+}
+
+/// 启动时静默清理上一次便携版原地升级留下的 `<Cleara.exe>.old` 备份文件
+pub fn cleanup_old_executable() {
+    if let Ok(exe) = std::env::current_exe() {
+        cleanup_old_executable_for_path(&exe);
+    }
+}
+
+pub(crate) fn swap_executable_in_place(cur_exe: &Path, verified_new: &Path) -> Result<(), String> {
+    let old_bak = old_backup_path(cur_exe);
+    if let Ok(meta) = std::fs::symlink_metadata(&old_bak) {
+        if meta.file_type().is_dir() {
+            return Err("旧备份路径被目录占用".into());
+        }
+        std::fs::remove_file(&old_bak).map_err(|e| format!("清理历史旧版本备份失败：{e}"))?;
+    }
+    std::fs::rename(cur_exe, &old_bak).map_err(|e| format!("重命名当前运行程序失败：{e}"))?;
+    if let Err(e) = std::fs::rename(verified_new, cur_exe) {
+        let _ = std::fs::rename(&old_bak, cur_exe);
+        return Err(format!("写入新版可执行文件失败：{e}"));
+    }
+    Ok(())
+}
+
+fn eligible_in_place_exe() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let meta = std::fs::symlink_metadata(&exe).ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    let low = exe.to_string_lossy().to_ascii_lowercase();
+    if low.contains(r"\target\debug\") || low.contains(r"\target\release\") {
+        return None;
+    }
+    let dir = exe.parent()?;
+    let probe = dir.join(format!(".cleara-probe-{}.tmp", crate::util::random_token_hex()));
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+        Ok(f) => {
+            drop(f);
+            let _ = std::fs::remove_file(&probe);
+            Some(exe)
+        }
+        Err(_) => None,
+    }
+}
+
+/// 识别当前是以安装版（NSIS）还是免安装便携版运行（兼容自定义安装目录）
+pub fn detect_install_kind() -> &'static str {
+    let Ok(exe) = std::env::current_exe() else {
+        return "portable";
+    };
+    detect_install_kind_for_path(&exe)
+}
+
+pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
+    let core = raw
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .split(['-', '+'])
+        .next()?
+        .trim();
+    let mut parts = core.split('.');
+    let maj = parts.next()?.parse::<u64>().ok()?;
+    let min = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    let pat = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    Some((maj, min, pat))
+}
+
+pub fn is_newer_version(current: &str, latest: &str) -> bool {
+    match (parse_semver(current), parse_semver(latest)) {
+        (Some(c), Some(l)) => l > c,
+        _ => false,
+    }
+}
+
+/// 严格校验 HTTPS 镜像基址（禁止 HTTP / 凭据 / 查询串）
+pub fn normalize_https_mirror(raw: &str) -> Result<String, String> {
+    let s = raw.trim().trim_end_matches('/');
+    if s.is_empty() {
+        return Ok(String::new());
+    }
+    let u = reqwest::Url::parse(s).map_err(|_| "镜像地址格式无效，请输入完整的 https:// 域名".to_string())?;
+    if u.scheme() != "https" {
+        return Err("为确保安装包安全，镜像地址仅支持 https://".into());
+    }
+    if !u.username().is_empty() || u.password().is_some() {
+        return Err("镜像地址不能包含认证凭据".into());
+    }
+    if u.host_str().map(|h| h.is_empty()).unwrap_or(true) {
+        return Err("镜像地址缺少有效域名".into());
+    }
+    Ok(s.to_string())
+}
+
+fn origin_of(url: &str) -> Option<String> {
+    let u = reqwest::Url::parse(url).ok()?;
+    if u.scheme() != "https" {
+        return None;
+    }
+    let host = u.host_str()?.to_ascii_lowercase();
+    let port = u.port().map(|p| format!(":{p}")).unwrap_or_default();
+    Some(format!("https://{host}{port}"))
+}
+
+fn is_allowed_download_url(url: &str, mirror_base: &str) -> bool {
+    let Ok(u) = reqwest::Url::parse(url.trim()) else {
+        return false;
+    };
+    if u.scheme() != "https" || !u.username().is_empty() || u.password().is_some() {
+        return false;
+    }
+    let Some(host) = u.host_str().map(|h| h.to_ascii_lowercase()) else {
+        return false;
+    };
+    if host == "github.com"
+        || host == "objects.githubusercontent.com"
+        || host == "release-assets.githubusercontent.com"
+        || host == "github-releases.githubusercontent.com"
+        || host.ends_with(".githubusercontent.com")
+    {
+        return true;
+    }
+    if let (Some(u_orig), Some(m_orig)) = (origin_of(url), origin_of(mirror_base)) {
+        if u_orig == m_orig {
+            return true;
+        }
+    }
+    false
+}
+
+/// 零依赖纯 Rust RFC 6234 SHA-256（供离线编译与下载包完整性强制校验）
+struct Sha256 {
+    state: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_bits: u64,
+}
+
+impl Sha256 {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+
+    fn new() -> Self {
+        Self {
+            state: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+            ],
+            buf: [0u8; 64],
+            buf_len: 0,
+            total_bits: 0,
+        }
+    }
+
+    fn compress(&mut self, block: &[u8; 64]) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                block[i * 4],
+                block[i * 4 + 1],
+                block[i * 4 + 2],
+                block[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(Self::K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        self.state[0] = self.state[0].wrapping_add(a);
+        self.state[1] = self.state[1].wrapping_add(b);
+        self.state[2] = self.state[2].wrapping_add(c);
+        self.state[3] = self.state[3].wrapping_add(d);
+        self.state[4] = self.state[4].wrapping_add(e);
+        self.state[5] = self.state[5].wrapping_add(f);
+        self.state[6] = self.state[6].wrapping_add(g);
+        self.state[7] = self.state[7].wrapping_add(h);
+    }
+
+    fn update(&mut self, mut data: &[u8]) {
+        self.total_bits = self.total_bits.wrapping_add((data.len() as u64) * 8);
+        if self.buf_len > 0 {
+            let need = 64 - self.buf_len;
+            let take = need.min(data.len());
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take;
+            data = &data[take..];
+            if self.buf_len == 64 {
+                let blk = self.buf;
+                self.compress(&blk);
+                self.buf_len = 0;
+            }
+        }
+        while data.len() >= 64 {
+            let mut blk = [0u8; 64];
+            blk.copy_from_slice(&data[..64]);
+            self.compress(&blk);
+            data = &data[64..];
+        }
+        if !data.is_empty() {
+            self.buf[..data.len()].copy_from_slice(data);
+            self.buf_len = data.len();
+        }
+    }
+
+    fn finalize_hex(mut self) -> String {
+        let bit_len = self.total_bits;
+        self.buf[self.buf_len] = 0x80;
+        self.buf_len += 1;
+        if self.buf_len > 56 {
+            for b in &mut self.buf[self.buf_len..64] {
+                *b = 0;
+            }
+            let blk = self.buf;
+            self.compress(&blk);
+            self.buf = [0u8; 64];
+            self.buf_len = 0;
+        }
+        for b in &mut self.buf[self.buf_len..56] {
+            *b = 0;
+        }
+        self.buf[56..64].copy_from_slice(&bit_len.to_be_bytes());
+        let blk = self.buf;
+        self.compress(&blk);
+        let mut out = String::with_capacity(64);
+        for word in self.state {
+            out.push_str(&format!("{word:08x}"));
+        }
+        out
+    }
+}
+
+fn parse_sha256sums(txt: &str, target_file: &str) -> String {
+    let want = target_file.trim().to_ascii_lowercase();
+    for line in txt.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let mut parts = t.split_whitespace();
+        let Some(hash) = parts.next() else { continue };
+        let Some(fname) = parts.next() else { continue };
+        let clean_name = fname.trim_start_matches('*').to_ascii_lowercase();
+        if clean_name == want && hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()) {
+            return hash.to_ascii_lowercase();
+        }
+    }
+    String::new()
+}
+
+async fn read_bytes_capped(resp: reqwest::Response, cap: usize) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let b = chunk.map_err(|e| format!("读取更新信息中断：{e}"))?;
+        if out.len().saturating_add(b.len()) > cap {
+            return Err("更新元数据体积超出上限".into());
+        }
+        out.extend_from_slice(&b);
+    }
+    Ok(out)
+}
+
+fn parse_github_release_json(v: &Value, install_kind: &str) -> Result<(UpdateCheckResult, Option<String>), String> {
+    let tag = v
+        .get("tag_name")
+        .and_then(|s| s.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "GitHub Release 缺少版本号标签".to_string())?
+        .to_string();
+    let latest_ver = tag.trim_start_matches(['v', 'V']).to_string();
+    let cur = current_version().to_string();
+    let notes = v
+        .get("body")
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(1200)
+        .collect::<String>();
+    let published_at = v
+        .get("published_at")
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_string();
+    let release_page = v
+        .get("html_url")
+        .and_then(|s| s.as_str())
+        .filter(|s| s.starts_with("https://"))
+        .unwrap_or(GITHUB_RELEASES_PAGE)
+        .to_string();
+
+    let empty = vec![];
+    let assets = v.get("assets").and_then(|a| a.as_array()).unwrap_or(&empty);
+    let pick_asset = |suffix: &str| {
+        assets.iter().find(|a| {
+            a.get("name")
+                .and_then(|s| s.as_str())
+                .map(|n| n.to_ascii_lowercase().ends_with(suffix))
+                .unwrap_or(false)
+        })
+    };
+    let setup_asset = pick_asset("-setup.exe").or_else(|| pick_asset("setup.exe"));
+    let portable_asset = pick_asset("-portable.exe").or_else(|| pick_asset("portable.exe"));
+    let preferred = if install_kind == "setup" {
+        setup_asset.or(portable_asset)
+    } else {
+        portable_asset.or(setup_asset)
+    };
+    let picked_kind = if preferred.is_some() && std::ptr::eq(preferred.unwrap(), setup_asset.unwrap_or(&Value::Null)) {
+        "setup"
+    } else if setup_asset.is_some() && install_kind == "setup" {
+        "setup"
+    } else {
+        "portable"
+    };
+
+    let file_name = preferred
+        .and_then(|a| a.get("name"))
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_string();
+    let download_url = preferred
+        .and_then(|a| a.get("browser_download_url"))
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_string();
+    let size_bytes = preferred
+        .and_then(|a| a.get("size"))
+        .and_then(|n| n.as_u64())
+        .unwrap_or(0);
+    let sha_url = pick_asset("sha256sums.txt")
+        .and_then(|a| a.get("browser_download_url"))
+        .and_then(|s| s.as_str())
+        .map(str::to_string);
+
+    let res = UpdateCheckResult {
+        current_version: cur.clone(),
+        latest_version: latest_ver.clone(),
+        tag,
+        has_update: is_newer_version(&cur, &latest_ver),
+        source: "github".into(),
+        source_label: "GitHub Releases 直连".into(),
+        install_kind: picked_kind.into(),
+        file_name,
+        download_url,
+        size_bytes,
+        sha256: String::new(),
+        notes,
+        published_at,
+        release_page,
+        fallback_used: false,
+    };
+    Ok((res, sha_url))
+}
+
+fn parse_cloudflare_latest_json(
+    v: &Value,
+    mirror_base: &str,
+    install_kind: &str,
+    fallback_used: bool,
+) -> Result<UpdateCheckResult, String> {
+    let base = mirror_base.trim_end_matches('/');
+    let raw_tag = v.get("tag").and_then(|s| s.as_str()).unwrap_or("").trim();
+    let raw_ver = v.get("version").and_then(|s| s.as_str()).unwrap_or("").trim();
+    let tag = if !raw_tag.is_empty() {
+        raw_tag.to_string()
+    } else if !raw_ver.is_empty() {
+        format!("v{}", raw_ver.trim_start_matches(['v', 'V']))
+    } else {
+        return Err("镜像 latest.json 缺少版本字段".into());
+    };
+    let latest_ver = if !raw_ver.is_empty() {
+        raw_ver.trim_start_matches(['v', 'V']).to_string()
+    } else {
+        tag.trim_start_matches(['v', 'V']).to_string()
+    };
+    let cur = current_version().to_string();
+    let notes = v
+        .get("notes")
+        .or_else(|| v.get("body"))
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(1200)
+        .collect::<String>();
+    let published_at = v
+        .get("publishedAt")
+        .or_else(|| v.get("published_at"))
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let setup_obj = v.get("setup");
+    let portable_obj = v.get("portable");
+    let (picked_kind, obj) = if install_kind == "setup" && setup_obj.is_some() {
+        ("setup", setup_obj)
+    } else if portable_obj.is_some() {
+        ("portable", portable_obj)
+    } else {
+        ("setup", setup_obj)
+    };
+
+    let default_fname = if picked_kind == "setup" {
+        format!("Cleara-{tag}-windows-x64-setup.exe")
+    } else {
+        format!("Cleara-{tag}-windows-x64-portable.exe")
+    };
+    let fixed_latest_name = if picked_kind == "setup" {
+        "Cleara-windows-x64-setup.exe"
+    } else {
+        "Cleara-windows-x64-portable.exe"
+    };
+
+    let file_name = obj
+        .and_then(|o| o.get("file"))
+        .and_then(|s| s.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&default_fname)
+        .to_string();
+    let download_url = obj
+        .and_then(|o| o.get("url"))
+        .and_then(|s| s.as_str())
+        .map(str::trim)
+        .filter(|s| s.starts_with("https://"))
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{base}/releases/latest/{fixed_latest_name}"));
+    let size_bytes = obj
+        .and_then(|o| o.get("bytes").or_else(|| o.get("size")))
+        .and_then(|n| n.as_u64())
+        .unwrap_or(0);
+    let sha256 = obj
+        .and_then(|o| o.get("sha256"))
+        .and_then(|s| s.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()))
+        .unwrap_or_default();
+
+    Ok(UpdateCheckResult {
+        current_version: cur.clone(),
+        latest_version: latest_ver.clone(),
+        tag,
+        has_update: is_newer_version(&cur, &latest_ver),
+        source: "cloudflare".into(),
+        source_label: if fallback_used {
+            "Cloudflare 国内极速镜像（自动切换）".into()
+        } else {
+            "Cloudflare 国内极速镜像".into()
+        },
+        install_kind: picked_kind.into(),
+        file_name,
+        download_url,
+        size_bytes,
+        sha256,
+        notes,
+        published_at,
+        release_page: base.to_string(),
+        fallback_used,
+    })
+}
+
+fn resolve_checked_redirect_target(
+    current: &reqwest::Url,
+    location: &str,
+    mirror_base: &str,
+) -> Result<reqwest::Url, String> {
+    let next = current
+        .join(location.trim())
+        .map_err(|_| "更新服务器返回了无效的重定向地址，已拦截".to_string())?;
+    if !is_allowed_download_url(next.as_str(), mirror_base) {
+        return Err("更新下载发生不安全跳转（非 HTTPS 或不在信任域名白名单内），已自动拦截".into());
+    }
+    Ok(next)
+}
+
+async fn send_get_checked_redirects(
+    client: &reqwest::Client,
+    initial_url: &str,
+    mirror_base: &str,
+) -> Result<reqwest::Response, String> {
+    const MAX_HOPS: usize = 5;
+    if !is_allowed_download_url(initial_url, mirror_base) {
+        return Err("下载地址不在官方 GitHub 或已配置的 HTTPS 镜像白名单内，已拦截".into());
+    }
+    let mut cur = reqwest::Url::parse(initial_url.trim())
+        .map_err(|_| "更新下载地址格式无效".to_string())?;
+    for hop in 0..=MAX_HOPS {
+        let resp = client
+            .get(cur.clone())
+            .send()
+            .await
+            .map_err(|e| format!("连接下载服务器失败：{e}"))?;
+        if resp.status().is_redirection() {
+            if hop == MAX_HOPS {
+                return Err("更新下载跳转次数过多，已中止".into());
+            }
+            let loc = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| "更新服务器返回重定向但缺少目标地址".to_string())?;
+            cur = resolve_checked_redirect_target(&cur, loc, mirror_base)?;
+            continue;
+        }
+        return Ok(resp);
+    }
+    Err("更新下载跳转次数过多，已中止".into())
+}
+
+async fn check_github(install_kind: &str) -> Result<UpdateCheckResult, String> {
+    let client = meta_client()?;
+    let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
+    let resp = client
+        .get(&url)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| format!("无法连接 GitHub：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("GitHub API 返回 HTTP {}", resp.status().as_u16()));
+    }
+    let bytes = read_bytes_capped(resp, MAX_META_BYTES).await?;
+    let v: Value = serde_json::from_slice(&bytes).map_err(|e| format!("解析 GitHub Release 失败：{e}"))?;
+    let (mut res, sha_url) = parse_github_release_json(&v, install_kind)?;
+    if let Some(su) = sha_url {
+        let dl = download_client()?;
+        let sr = send_get_checked_redirects(dl, &su, "").await?;
+        if !sr.status().is_success() {
+            return Err(format!("获取官方校验文件 SHA256SUMS.txt 失败（HTTP {}）", sr.status().as_u16()));
+        }
+        let sb = read_bytes_capped(sr, 64 * 1024).await?;
+        let txt = String::from_utf8_lossy(&sb);
+        res.sha256 = parse_sha256sums(&txt, &res.file_name);
+    }
+    if res.has_update && res.sha256.len() != 64 {
+        return Err("检测到新版本，但未找到对应的官方 SHA-256 校验码，为确保安全已暂缓更新".into());
+    }
+    Ok(res)
+}
+
+async fn check_cloudflare(
+    mirror_base: &str,
+    install_kind: &str,
+    fallback_used: bool,
+) -> Result<UpdateCheckResult, String> {
+    let clean = normalize_https_mirror(mirror_base)?;
+    if clean.is_empty() {
+        return Err("尚未配置加速镜像地址".into());
+    }
+    let client = meta_client()?;
+    let url = format!("{clean}/releases/latest/latest.json");
+    let resp = client
+        .get(&url)
+        .header("Cache-Control", "no-cache")
+        .send()
+        .await
+        .map_err(|e| format!("无法连接加速镜像：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("加速镜像返回 HTTP {}", resp.status().as_u16()));
+    }
+    let bytes = read_bytes_capped(resp, MAX_META_BYTES).await?;
+    let v: Value = serde_json::from_slice(&bytes).map_err(|e| format!("解析镜像版本清单失败：{e}"))?;
+    let mut res = parse_cloudflare_latest_json(&v, &clean, install_kind, fallback_used)?;
+    if res.has_update && res.sha256.len() != 64 {
+        let sha_url = format!("{clean}/releases/latest/SHA256SUMS.txt");
+        if let Ok(dl) = download_client() {
+            if let Ok(sr) = send_get_checked_redirects(dl, &sha_url, &clean).await {
+                if sr.status().is_success() {
+                    if let Ok(sb) = read_bytes_capped(sr, 64 * 1024).await {
+                        let txt = String::from_utf8_lossy(&sb);
+                        res.sha256 = parse_sha256sums(&txt, &res.file_name);
+                    }
+                }
+            }
+        }
+    }
+    if res.has_update && res.sha256.len() != 64 {
+        return Err("镜像源缺少有效的 SHA-256 校验码，为保障安全已拒绝使用该更新包".into());
+    }
+    Ok(res)
+}
+
+/// 双源智能检查更新：优先直连 GitHub Releases（支持系统代理）；连接失败或超时后自动回退 Cloudflare 镜像（R2 / Pages）
+pub async fn check_for_updates(mirror_override: &str) -> Result<UpdateCheckResult, String> {
+    let install_kind = detect_install_kind();
+    let effective_mirror = if !mirror_override.trim().is_empty() {
+        normalize_https_mirror(mirror_override)?
+    } else {
+        DEFAULT_CLOUDFLARE_MIRROR.to_string()
+    };
+
+    match check_github(install_kind).await {
+        Ok(res) => Ok(res),
+        Err(gh_err) => {
+            if !effective_mirror.is_empty() {
+                match check_cloudflare(&effective_mirror, install_kind, true).await {
+                    Ok(cf_res) => Ok(cf_res),
+                    Err(cf_err) => Err(format!(
+                        "检查更新失败，暂时无法连接更新服务器（主通道：{gh_err}；镜像通道：{cf_err}）"
+                    )),
+                }
+            } else {
+                Err(format!(
+                    "暂时无法连接更新服务器，请检查网络后稍后重试，或点击「前往发布页」手动下载最新版。（{gh_err}）"
+                ))
+            }
+        }
+    }
+}
+
+fn sanitize_exe_filename(raw: &str, fallback: &str) -> String {
+    let base = Path::new(raw.trim())
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(fallback);
+    let clean: String = base
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        .take(96)
+        .collect();
+    if clean.len() >= 5 && clean.to_ascii_lowercase().ends_with(".exe") {
+        clean
+    } else {
+        fallback.to_string()
+    }
+}
+
+/// 延迟约 1 秒拉起 NSIS 安装包，确保主程序与 WebView2 先平稳释放文件锁，避免弹出系统占用提示
+fn spawn_setup_deferred(final_path: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let path_str = final_path.to_string_lossy();
+    if !path_str.contains('%') && !path_str.contains('"') {
+        let launched = std::process::Command::new("cmd.exe")
+            .env("CLEARA_SETUP_EXE", final_path.as_os_str())
+            .args(["/d", "/c", "ping 127.0.0.1 -n 2 >nul & \"%CLEARA_SETUP_EXE%\""])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+        if launched.is_ok() {
+            return Ok(());
+        }
+    }
+    std::process::Command::new(final_path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("启动安装向导失败：{e}"))
+}
+
+/// 下载安装包/便携版，强制 SHA-256 完整性校验并拉起安装向导或在资源管理器中定位
+pub async fn download_and_apply_update<F>(
+    download_url: &str,
+    expected_sha256: &str,
+    file_name: &str,
+    install_kind: &str,
+    mirror_override: &str,
+    mut on_progress: F,
+) -> Result<UpdateApplyResult, String>
+where
+    F: FnMut(UpdateProgress),
+{
+    let want_sha = expected_sha256.trim().to_ascii_lowercase();
+    if want_sha.len() != 64 || !want_sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("缺少有效的 64 位官方 SHA-256 校验码，为保障安全已拒绝下载安装".into());
+    }
+
+    let effective_mirror = if !mirror_override.trim().is_empty() {
+        normalize_https_mirror(mirror_override)?
+    } else {
+        DEFAULT_CLOUDFLARE_MIRROR.to_string()
+    };
+    if !is_allowed_download_url(download_url, &effective_mirror) {
+        return Err("下载地址不在官方 GitHub 或已配置的 HTTPS 镜像白名单内，已拦截".into());
+    }
+
+    let safe_name = sanitize_exe_filename(
+        file_name,
+        if install_kind == "setup" {
+            "Cleara-update-setup.exe"
+        } else {
+            "Cleara-update-portable.exe"
+        },
+    );
+
+    let in_place_target = if install_kind == "setup" {
+        None
+    } else {
+        eligible_in_place_exe()
+    };
+
+    let dest_dir = if install_kind == "setup" {
+        let dir = crate::util::private_run_dir()
+            .unwrap_or_else(|_| std::env::temp_dir())
+            .join("updates");
+        std::fs::create_dir_all(&dir).map_err(|e| format!("创建更新缓存目录失败：{e}"))?;
+        dir
+    } else if let Some(ref exe) = in_place_target {
+        exe.parent()
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+    } else {
+        dirs::download_dir()
+            .or_else(|| std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)))
+            .unwrap_or_else(std::env::temp_dir)
+    };
+
+    let tmp_path = if in_place_target.is_some() {
+        dest_dir.join(format!(".cleara-upd-{}.downloading", crate::util::random_token_hex()))
+    } else {
+        dest_dir.join(format!("{safe_name}.downloading"))
+    };
+    let final_path = dest_dir.join(&safe_name);
+
+    on_progress(UpdateProgress {
+        phase: "downloading".into(),
+        downloaded_bytes: 0,
+        total_bytes: 0,
+        percent: 0,
+    });
+
+    let client = download_client()?;
+    let mut resp = send_get_checked_redirects(client, download_url.trim(), &effective_mirror).await?;
+    // 兼容 Cloudflare Pages 直接放置带版本号文件名（如 Cleara-v0.7.0-windows-x64-setup.exe）的静态托管场景
+    if resp.status() == reqwest::StatusCode::NOT_FOUND
+        && !effective_mirror.is_empty()
+        && download_url.contains("/releases/latest/Cleara-windows-x64-")
+        && !safe_name.starts_with("Cleara-update-")
+    {
+        let alt_url = format!("{effective_mirror}/releases/latest/{safe_name}");
+        if is_allowed_download_url(&alt_url, &effective_mirror) {
+            if let Ok(alt_resp) = send_get_checked_redirects(client, &alt_url, &effective_mirror).await {
+                resp = alt_resp;
+            }
+        }
+    }
+    if !resp.status().is_success() {
+        return Err(format!("下载服务器返回 HTTP {}", resp.status().as_u16()));
+    }
+    let total = resp.content_length().unwrap_or(0);
+    if total > MAX_UPDATE_BYTES {
+        return Err("更新包体积异常（超过 64 MB 安全上限），已中止下载".into());
+    }
+
+    let mut file = std::fs::File::create(&tmp_path).map_err(|e| format!("创建更新临时文件失败：{e}"))?;
+    let mut hasher = Sha256::new();
+    let mut downloaded: u64 = 0;
+    let mut last_pct: u32 = 0;
+    let mut stream = resp.bytes_stream();
+
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = match chunk_res {
+            Ok(c) => c,
+            Err(e) => {
+                drop(file);
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(format!("下载中断：{e}"));
+            }
+        };
+        downloaded = downloaded.saturating_add(chunk.len() as u64);
+        if downloaded > MAX_UPDATE_BYTES {
+            drop(file);
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err("更新包体积超出 64 MB 安全上限，已中止下载".into());
+        }
+        if let Err(e) = file.write_all(&chunk) {
+            drop(file);
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(format!("写入更新文件失败：{e}"));
+        }
+        hasher.update(&chunk);
+        let pct = if total > 0 {
+            ((downloaded.saturating_mul(100)) / total).min(100) as u32
+        } else {
+            0
+        };
+        if pct >= last_pct + 2 || downloaded == total {
+            last_pct = pct;
+            on_progress(UpdateProgress {
+                phase: "downloading".into(),
+                downloaded_bytes: downloaded,
+                total_bytes: total,
+                percent: pct,
+            });
+        }
+    }
+    let _ = file.flush();
+    drop(file);
+
+    on_progress(UpdateProgress {
+        phase: "verifying".into(),
+        downloaded_bytes: downloaded,
+        total_bytes: total.max(downloaded),
+        percent: 100,
+    });
+
+    let actual_sha = hasher.finalize_hex();
+    if actual_sha != want_sha {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err("更新包 SHA-256 完整性校验未通过，文件可能损坏，已自动删除，请重试".into());
+    }
+
+    if let Some(ref cur_exe) = in_place_target {
+        if swap_executable_in_place(cur_exe, &tmp_path).is_ok() {
+            on_progress(UpdateProgress {
+                phase: "ready".into(),
+                downloaded_bytes: downloaded,
+                total_bytes: total.max(downloaded),
+                percent: 100,
+            });
+            let saved_str = cur_exe.to_string_lossy().to_string();
+            let relaunched = std::process::Command::new(cur_exe)
+                .arg("--updated")
+                .spawn()
+                .is_ok();
+            return Ok(UpdateApplyResult {
+                launched: relaunched,
+                should_exit: relaunched,
+                saved_path: saved_str,
+                message: if relaunched {
+                    "新版已通过 SHA-256 校验并完成原地升级，Cleara 正在自动重启…".into()
+                } else {
+                    "新版已通过 SHA-256 校验并原地替换成功，关闭后重新打开即为最新版。".into()
+                },
+            });
+        }
+        // 若原地重命名受阻（如杀软占用），平滑回退到用户下载目录保存
+        let fallback_dir = dirs::download_dir().unwrap_or_else(std::env::temp_dir);
+        let fallback_final = fallback_dir.join(&safe_name);
+        let _ = std::fs::remove_file(&fallback_final);
+        if std::fs::rename(&tmp_path, &fallback_final).is_err() {
+            std::fs::copy(&tmp_path, &fallback_final).map_err(|e| {
+                let _ = std::fs::remove_file(&tmp_path);
+                format!("保存更新文件失败：{e}")
+            })?;
+            let _ = std::fs::remove_file(&tmp_path);
+        }
+        on_progress(UpdateProgress {
+            phase: "ready".into(),
+            downloaded_bytes: downloaded,
+            total_bytes: total.max(downloaded),
+            percent: 100,
+        });
+        let saved_str = fallback_final.to_string_lossy().to_string();
+        let _ = crate::win::open_in_explorer(&saved_str);
+        return Ok(UpdateApplyResult {
+            launched: false,
+            should_exit: false,
+            saved_path: saved_str,
+            message: "新版便携版已通过校验并保存到下载目录，关闭当前程序后双击新版即可运行。".into(),
+        });
+    }
+
+    if final_path.exists() {
+        let _ = std::fs::remove_file(&final_path);
+    }
+    std::fs::rename(&tmp_path, &final_path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        format!("保存更新文件失败：{e}")
+    })?;
+
+    on_progress(UpdateProgress {
+        phase: "ready".into(),
+        downloaded_bytes: downloaded,
+        total_bytes: total.max(downloaded),
+        percent: 100,
+    });
+
+    let saved_str = final_path.to_string_lossy().to_string();
+    if install_kind == "setup" {
+        spawn_setup_deferred(&final_path)?;
+        Ok(UpdateApplyResult {
+            launched: true,
+            should_exit: true,
+            saved_path: saved_str,
+            message: "安装程序已通过校验并即将启动，Cleara 将自动退出以完成升级。".into(),
+        })
+    } else {
+        let _ = crate::win::open_in_explorer(&saved_str);
+        Ok(UpdateApplyResult {
+            launched: false,
+            should_exit: false,
+            saved_path: saved_str,
+            message: "新版便携版已通过校验并保存到下载目录，直接双击新版即可运行。".into(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn semver_comparison_works() {
+        assert_eq!(parse_semver("v0.6.3"), Some((0, 6, 3)));
+        assert_eq!(parse_semver("0.10.0-beta.1"), Some((0, 10, 0)));
+        assert!(is_newer_version("0.6.3", "0.7.0"));
+        assert!(is_newer_version("0.6.3", "v0.10.0"));
+        assert!(!is_newer_version("0.6.3", "v0.6.3"));
+        assert!(!is_newer_version("0.7.0", "v0.6.3"));
+    }
+
+    #[test]
+    fn sha256_matches_nist_vectors() {
+        let h_empty = Sha256::new().finalize_hex();
+        assert_eq!(
+            h_empty,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        let mut h = Sha256::new();
+        h.update(b"abc");
+        assert_eq!(
+            h.finalize_hex(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn parses_github_and_cloudflare_manifests() {
+        assert_eq!(
+            normalize_https_mirror(DEFAULT_CLOUDFLARE_MIRROR).unwrap(),
+            "https://cleara-app.pages.dev"
+        );
+        let gh = serde_json::json!({
+            "tag_name": "v0.8.0",
+            "body": "全新深度清理与自动更新",
+            "published_at": "2026-12-22T00:00:00Z",
+            "html_url": "https://github.com/privatevoidyou/Cleara/releases/tag/v0.8.0",
+            "assets": [
+                {
+                    "name": "Cleara-v0.8.0-windows-x64-portable.exe",
+                    "size": 12180000,
+                    "browser_download_url": "https://github.com/privatevoidyou/Cleara/releases/download/v0.8.0/Cleara-v0.8.0-windows-x64-portable.exe"
+                },
+                {
+                    "name": "SHA256SUMS.txt",
+                    "size": 110,
+                    "browser_download_url": "https://github.com/privatevoidyou/Cleara/releases/download/v0.8.0/SHA256SUMS.txt"
+                }
+            ]
+        });
+        let (res, sha_url) = parse_github_release_json(&gh, "portable").unwrap();
+        assert!(res.has_update);
+        assert_eq!(res.latest_version, "0.8.0");
+        assert_eq!(res.install_kind, "portable");
+        assert!(sha_url.unwrap().ends_with("SHA256SUMS.txt"));
+
+        let cf = serde_json::json!({
+            "tag": "v0.8.0",
+            "version": "0.8.0",
+            "publishedAt": "2026-12-22T00:00:00Z",
+            "portable": {
+                "file": "Cleara-v0.8.0-windows-x64-portable.exe",
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "bytes": 12180000
+            }
+        });
+        let cf_res = parse_cloudflare_latest_json(&cf, DEFAULT_CLOUDFLARE_MIRROR, "portable", true).unwrap();
+        assert!(cf_res.has_update);
+        assert!(cf_res.fallback_used);
+        assert_eq!(
+            cf_res.download_url,
+            "https://cleara-app.pages.dev/releases/latest/Cleara-windows-x64-portable.exe"
+        );
+        assert_eq!(cf_res.sha256.len(), 64);
+
+        assert!(is_allowed_download_url(&cf_res.download_url, DEFAULT_CLOUDFLARE_MIRROR));
+        assert!(!is_allowed_download_url("https://evil.example/a.exe", DEFAULT_CLOUDFLARE_MIRROR));
+        assert!(!is_allowed_download_url("http://cleara-app.pages.dev/a.exe", DEFAULT_CLOUDFLARE_MIRROR));
+    }
+
+    #[test]
+    fn parses_sha256sums_lines() {
+        let hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let txt = format!("{hash}  Cleara-v0.8.0-windows-x64-portable.exe\n");
+        assert_eq!(parse_sha256sums(&txt, "Cleara-v0.8.0-windows-x64-portable.exe"), hash);
+    }
+
+    #[test]
+    fn redirect_install_kind_and_in_place_swap_guards_work() {
+        let gh_cur = reqwest::Url::parse(
+            "https://github.com/privatevoidyou/Cleara/releases/download/v0.8.0/Cleara-v0.8.0-windows-x64-portable.exe",
+        )
+        .unwrap();
+        assert!(resolve_checked_redirect_target(
+            &gh_cur,
+            "https://objects.githubusercontent.com/github-production-release-asset/123",
+            ""
+        )
+        .is_ok());
+        assert!(resolve_checked_redirect_target(
+            &gh_cur,
+            "http://objects.githubusercontent.com/downgrade.exe",
+            ""
+        )
+        .is_err());
+        assert!(resolve_checked_redirect_target(
+            &gh_cur,
+            "https://untrusted-cdn.example/evil.exe",
+            DEFAULT_CLOUDFLARE_MIRROR
+        )
+        .is_err());
+
+        let tmp = std::env::temp_dir().join(format!(
+            "cleara-kind-test-{}",
+            crate::util::random_token_hex()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let fake_exe = tmp.join("Cleara.exe");
+        std::fs::write(&fake_exe, b"OLD").unwrap();
+        assert_eq!(detect_install_kind_for_path(&fake_exe), "portable");
+        assert_eq!(
+            detect_install_kind_for_path(Path::new(r"C:\Users\Demo\AppData\Local\Cleara\Cleara.exe")),
+            "portable"
+        );
+
+        let staged_new = tmp.join(".cleara-upd.downloading");
+        std::fs::write(&staged_new, b"NEW").unwrap();
+        swap_executable_in_place(&fake_exe, &staged_new).unwrap();
+        assert_eq!(std::fs::read(&fake_exe).unwrap(), b"NEW");
+        assert!(old_backup_path(&fake_exe).is_file());
+        cleanup_old_executable_for_path(&fake_exe);
+        assert!(!old_backup_path(&fake_exe).exists());
+
+        std::fs::write(tmp.join("uninstall.exe"), b"MZ").unwrap();
+        assert_eq!(detect_install_kind_for_path(&fake_exe), "setup");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

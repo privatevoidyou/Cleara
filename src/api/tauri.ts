@@ -1,0 +1,165 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import type {
+  AgentInfo,
+  AppInfo,
+  BoosterConfig,
+  BoosterSnapshot,
+  BoostReport,
+  ChatMsg,
+  ChatReply,
+  ChatStreamEvent,
+  CleanProgress,
+  DeepScanResult,
+  DirMeasure,
+  DiskDiagnoseResult,
+  DiskInfo,
+  ExtractProposalsResult,
+  JobItem,
+  JobResult,
+  JournalEntry,
+  MemStatus,
+  Plan,
+  ProbeResult,
+  ScanProgress,
+  ScanResult,
+  Settings,
+  StartupItem,
+  UpdateApplyResult,
+  UpdateCheckResult,
+  UpdateProgress,
+} from '../types';
+
+export const isTauriRuntime = () =>
+  typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+
+export const tauriApi = {
+  log: (msg: string) => invoke<void>('frontend_log', { msg }).catch(() => {}),
+  logDir: () => invoke<string>('log_dir'),
+  openLogDir: () => invoke<void>('open_log_dir'),
+
+  isElevated: () => invoke<boolean>('is_elevated').catch(() => false),
+  relaunchAsAdmin: () => invoke<void>('relaunch_as_admin'),
+
+  getAutostart: () => invoke<boolean>('get_autostart').catch(() => false),
+  setAutostart: (enabled: boolean) => invoke<boolean>('set_autostart', { enabled }),
+
+  checkUpdate: (mirrorOverride?: string) =>
+    invoke<UpdateCheckResult>('check_update', { mirrorOverride: mirrorOverride ?? null }),
+  downloadAndApplyUpdate: (params: {
+    downloadUrl: string;
+    expectedSha256: string;
+    fileName: string;
+    installKind: string;
+    mirrorOverride?: string;
+  }) =>
+    invoke<UpdateApplyResult>('download_and_apply_update', {
+      downloadUrl: params.downloadUrl,
+      expectedSha256: params.expectedSha256,
+      fileName: params.fileName,
+      installKind: params.installKind,
+      mirrorOverride: params.mirrorOverride ?? null,
+    }),
+
+  scanAll: () => invoke<ScanResult>('scan_all'),
+  lastScan: () => invoke<ScanResult | null>('get_last_scan'),
+  scanDeep: () => invoke<DeepScanResult>('scan_deep'),
+  lastDeepScan: () => invoke<DeepScanResult | null>('get_last_deep_scan'),
+  disks: () => invoke<DiskInfo[]>('list_disks'),
+  listInstalledApps: () => invoke<AppInfo[]>('list_installed_apps'),
+  uninstallApp: (appId: string) => invoke<string>('uninstall_app', { appId }),
+  measureDir: (path: string) => invoke<DirMeasure>('measure_dir', { path }),
+  openInExplorer: (path: string) => invoke<void>('open_in_explorer', { path }),
+
+  detectAgents: () => invoke<AgentInfo[]>('detect_agents'),
+  probe: (baseUrl: string, apiKey: string) =>
+    invoke<ProbeResult>('probe_endpoint', { baseUrl, apiKey }),
+
+  getSettings: () => invoke<Settings>('get_settings'),
+  getTheme: () => invoke<string>('get_theme'),
+  settingsPath: () => invoke<string>('settings_path'),
+  saveSettings: (settings: Settings) => invoke<Settings>('save_settings', { s: settings }),
+  patchUiPrefs: (patch: { theme?: Settings['theme']; model?: string; reasoningEffort?: string }) =>
+    invoke<Settings>('patch_ui_prefs', {
+      theme: patch.theme ?? null,
+      model: patch.model ?? null,
+      reasoningEffort: patch.reasoningEffort ?? null,
+    }),
+
+  clearAgentProposals: () => invoke<void>('clear_agent_proposals').catch(() => {}),
+  chatStream: (requestId: string, messages: ChatMsg[]) =>
+    invoke<ChatReply>('chat_send_stream', { requestId, messages }),
+  chatCancel: (requestId: string) => invoke<void>('chat_cancel', { requestId }).catch(() => {}),
+  extractChatProposals: (replyText: string) =>
+    invoke<ExtractProposalsResult>('extract_chat_proposals', { replyText }),
+
+  planCleanup: (items: JobItem[], deleteModeOverride?: 'permanent' | 'recycle' | null) =>
+    invoke<Plan>('plan_cleanup', {
+      items,
+      deleteModeOverride: deleteModeOverride ?? null,
+    }),
+  runCleanup: (planId: string, acknowledged: boolean) =>
+    invoke<JobResult>('run_cleanup', { planId, acknowledged }),
+
+  listJournal: () => invoke<JournalEntry[]>('list_journal'),
+  clearJournal: () => invoke<void>('clear_journal'),
+  journalPath: () => invoke<string>('journal_path'),
+  openRecycleBin: () => invoke<void>('open_recycle_bin'),
+  locksForItem: (id: string, cat: string, path: string) =>
+    invoke<string[]>('locks_for_item', { id, cat, path }),
+
+  listStartupItems: () => invoke<StartupItem[]>('list_startup_items'),
+  setStartupEnabled: (id: string, enabled: boolean) =>
+    invoke<StartupItem>('set_startup_enabled', { id, enabled }),
+
+  diagnoseCDrive: () => invoke<DiskDiagnoseResult>('diagnose_c_drive'),
+  openSystemTool: (toolId: string) => invoke<string>('open_system_tool', { toolId }),
+  openExternalUrl: (url: string) => invoke<void>('open_external_url', { url }),
+
+  boosterMem: () => invoke<MemStatus>('booster_mem'),
+  boosterScan: () => invoke<BoosterSnapshot>('booster_scan'),
+  boosterTrimGroup: (key: string) => invoke<string>('booster_trim_group', { key }),
+  boosterKillPort: (pid: number, created100ns: string, port: number, killChildren: boolean) =>
+    invoke<string>('booster_kill_port', { pid, created100ns, port, killChildren }),
+  boosterSetChecked: (key: string, checked: boolean) =>
+    invoke<BoosterConfig>('booster_set_checked', { key, checked }),
+  boosterUpdateWhitelist: (key: string, add: boolean) =>
+    invoke<BoosterConfig>('booster_update_whitelist', { key, add }),
+  boosterSaveConfig: (cfg: BoosterConfig) => invoke<BoosterConfig>('booster_save_config', { cfg }),
+  boosterPatchOptions: (trimMemory: boolean, killTree: boolean, deepTrim: boolean) =>
+    invoke<BoosterConfig>('booster_patch_options', { trimMemory, killTree, deepTrim }),
+  boosterRun: (
+    selectedKeys: string[] | null,
+    trimBg: boolean,
+    killTree: boolean,
+    deepTrim: boolean,
+  ) => invoke<BoostReport>('booster_run', { selectedKeys, trimBg, killTree, deepTrim }),
+
+  toggleBoosterPopup: () => invoke<void>('toggle_booster_popup'),
+  showMainWindow: () => invoke<void>('show_main_window'),
+  quitApp: () => invoke<void>('quit_app'),
+
+  // 事件订阅
+  onProgress: (cb: (p: ScanProgress) => void) =>
+    listen<ScanProgress>('scan-progress', (e) => cb(e.payload)),
+  onDeepProgress: (cb: (p: ScanProgress) => void) =>
+    listen<ScanProgress>('deep-scan-progress', (e) => cb(e.payload)),
+  onChatStream: (cb: (e: ChatStreamEvent) => void) =>
+    listen<ChatStreamEvent>('chat-stream', (e) => cb(e.payload)),
+  onCleanProgress: (cb: (p: CleanProgress) => void) =>
+    listen<CleanProgress>('clean-progress', (e) => cb(e.payload)),
+  onDiagnoseProgress: (cb: (p: ScanProgress) => void) =>
+    listen<ScanProgress>('diagnose-progress', (e) => cb(e.payload)),
+  onBoosterOpened: (cb: () => void) => listen<void>('booster-opened', () => cb()),
+  onBoosterChanged: (cb: () => void) => listen<void>('booster-changed', () => cb()),
+  onBoosterConfigChanged: (cb: (cfg: BoosterConfig) => void) =>
+    listen<BoosterConfig>('booster-config-changed', (e) => cb(e.payload)),
+  onThemeChanged: (cb: (theme: string) => void) =>
+    listen<string>('theme-changed', (e) => cb(e.payload)),
+  onAppBusy: (cb: (msg: string) => void) =>
+    listen<string>('app-busy', (e) => cb(e.payload)),
+  onUpdateProgress: (cb: (p: UpdateProgress) => void) =>
+    listen<UpdateProgress>('update-progress', (e) => cb(e.payload)),
+};
+
+export type CleanerApi = typeof tauriApi;

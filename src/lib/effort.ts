@@ -23,3 +23,18 @@ export function levelPosition(i: number, n: number): number {
   if (n <= 1) return 50;
   return (i / (n - 1)) * 100;
 }
+
+/**
+ * 轻量磁吸阻尼曲线：拖到档位刻度附近时产生细腻吸附感，
+ * 同时保持单调连续、不死锁、不跳帧。
+ */
+export function magneticRatio(ratio: number, n: number, strength = 0.28): number {
+  const clamped = Math.min(1, Math.max(0, ratio));
+  if (n <= 1) return 0.5;
+  const scaled = clamped * (n - 1);
+  const nearest = Math.round(scaled);
+  const delta = scaled - nearest; // [-0.5, 0.5]
+  // 使用平滑三次缓动在刻度附近轻微收敛
+  const pull = delta * (1 - strength * Math.cos(delta * Math.PI));
+  return Math.min(1, Math.max(0, (nearest + pull) / (n - 1)));
+}

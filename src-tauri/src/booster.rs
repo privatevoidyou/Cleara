@@ -10,7 +10,7 @@ use crate::model::{
 };
 use crate::util::{atomic_write_bytes, fmt_size};
 use crate::win;
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ffi::c_void;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
@@ -40,7 +40,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GW_OWNER, SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_CLOSE, WS_EX_TOOLWINDOW,
 };
 
-const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
 const GRACEFUL_WAIT: Duration = Duration::from_secs(5);
 const GRACEFUL_POLL: Duration = Duration::from_millis(120);
 const MAX_CACHE_ENTRIES: usize = 300;
@@ -259,11 +258,28 @@ const MEDIA_TRIM_EXEMPT_STEMS: &[&str] = &[
 #[link(name = "kernel32")]
 extern "system" {
     fn ProcessIdToSessionId(dw_process_id: u32, p_session_id: *mut u32) -> i32;
+    fn GetModuleHandleW(lp_module_name: *const u16) -> *mut c_void;
+    fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const u8) -> *const c_void;
+    fn GetLastError() -> u32;
 }
 
-#[link(name = "ntdll")]
-extern "system" {
-    fn NtSetSystemInformation(class: i32, info: *const c_void, length: u32) -> i32;
+type NtSetSystemInformationFn = unsafe extern "system" fn(i32, *const c_void, u32) -> i32;
+
+fn resolve_nt_set_system_information() -> Option<NtSetSystemInformationFn> {
+    static CACHE: OnceLock<Option<NtSetSystemInformationFn>> = OnceLock::new();
+    *CACHE.get_or_init(|| unsafe {
+        let mod_name = wide_z("ntdll.dll");
+        let hmod = GetModuleHandleW(mod_name.as_ptr());
+        if hmod.is_null() {
+            return None;
+        }
+        let proc = GetProcAddress(hmod, b"NtSetSystemInformation\0".as_ptr());
+        if proc.is_null() {
+            None
+        } else {
+            Some(std::mem::transmute::<*const c_void, NtSetSystemInformationFn>(proc))
+        }
+    })
 }
 
 #[link(name = "iphlpapi")]
@@ -393,6 +409,7 @@ extern "system" {
     ) -> *mut c_void;
     fn SelectObject(hdc: *mut c_void, h: *mut c_void) -> *mut c_void;
     fn DeleteObject(ho: *mut c_void) -> i32;
+    fn GdiFlush() -> i32;
 }
 
 #[repr(C)]
@@ -477,7 +494,7 @@ fn icon_cache() -> &'static Mutex<HashMap<String, String>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn query_ver_string(data: &[u8], sub: &str) -> Option<String> {
+fn query_ver_string(data: &[u32], sub: &str) -> Option<String> {
     let sub_w = wide_z(sub);
     let mut ptr: *const c_void = std::ptr::null();
     let mut len: u32 = 0;
@@ -485,9 +502,24 @@ fn query_ver_string(data: &[u8], sub: &str) -> Option<String> {
     if ok == 0 || ptr.is_null() || len <= 1 {
         return None;
     }
-    let slice = unsafe { std::slice::from_raw_parts(ptr as *const u16, len as usize) };
-    let nul = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
-    let text = String::from_utf16_lossy(&slice[..nul]).trim().to_string();
+    let base = data.as_ptr() as usize;
+    let end = base.saturating_add(data.len().saturating_mul(4));
+    let p = ptr as usize;
+    let byte_len = (len as usize).saturating_mul(2);
+    if p < base || p.saturating_add(byte_len) > end {
+        return None;
+    }
+    // 严格按字节视图安全解码 UTF-16LE（避免畸形 PE 版本块未对齐造成 UB）
+    let raw = unsafe { std::slice::from_raw_parts(ptr as *const u8, byte_len) };
+    let mut words = Vec::with_capacity(len as usize);
+    for ch in raw.chunks_exact(2) {
+        let w = u16::from_le_bytes([ch[0], ch[1]]);
+        if w == 0 {
+            break;
+        }
+        words.push(w);
+    }
+    let text = String::from_utf16_lossy(&words).trim().to_string();
     if text.is_empty() { None } else { Some(text) }
 }
 
@@ -498,7 +530,9 @@ fn read_pe_display_name(path: &str) -> Option<String> {
     if sz == 0 || sz > 2 * 1024 * 1024 {
         return None;
     }
-    let mut data = vec![0u8; sz as usize];
+    // 使用 4 字节对齐 Vec<u32> 承载版本资源块
+    let word_count = ((sz as usize) + 3) / 4;
+    let mut data = vec![0u32; word_count];
     if unsafe { GetFileVersionInfoW(w.as_ptr(), handle, sz, data.as_mut_ptr() as *mut c_void) } == 0 {
         return None;
     }
@@ -510,9 +544,17 @@ fn read_pe_display_name(path: &str) -> Option<String> {
         && !t_ptr.is_null()
         && t_len >= 4
     {
-        let words = unsafe { std::slice::from_raw_parts(t_ptr as *const u16, (t_len / 2) as usize) };
-        for pair in words.chunks_exact(2).take(4) {
-            langs.push((pair[0], pair[1]));
+        let base = data.as_ptr() as usize;
+        let end = base.saturating_add(data.len().saturating_mul(4));
+        let p = t_ptr as usize;
+        let byte_len = t_len as usize;
+        if p >= base && p.saturating_add(byte_len) <= end {
+            let raw = unsafe { std::slice::from_raw_parts(t_ptr as *const u8, byte_len) };
+            for pair in raw.chunks_exact(4).take(4) {
+                let lang = u16::from_le_bytes([pair[0], pair[1]]);
+                let cp = u16::from_le_bytes([pair[2], pair[3]]);
+                langs.push((lang, cp));
+            }
         }
     }
     langs.push((0x0804, 0x04B0));
@@ -647,10 +689,48 @@ fn render_icon_dib(hicon: *mut c_void, size: i32, fill_byte: u8) -> Option<Vec<u
     const DIB_RGB_COLORS: u32 = 0;
     const DI_NORMAL: u32 = 0x0003;
 
+    struct DcGuard(*mut c_void);
+    impl Drop for DcGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    DeleteDC(self.0);
+                }
+            }
+        }
+    }
+    struct ObjGuard(*mut c_void);
+    impl Drop for ObjGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    DeleteObject(self.0);
+                }
+            }
+        }
+    }
+    struct SelectGuard {
+        hdc: *mut c_void,
+        old: *mut c_void,
+    }
+    impl Drop for SelectGuard {
+        fn drop(&mut self) {
+            if !self.hdc.is_null() && !self.old.is_null() {
+                unsafe {
+                    SelectObject(self.hdc, self.old);
+                }
+            }
+        }
+    }
+
+    if size <= 0 {
+        return None;
+    }
     let hdc = unsafe { CreateCompatibleDC(std::ptr::null_mut()) };
     if hdc.is_null() {
         return None;
     }
+    let _dc_guard = DcGuard(hdc);
     let bmi = BitmapInfo {
         bmi_header: BitmapInfoHeader {
             bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
@@ -672,32 +752,51 @@ fn render_icon_dib(hicon: *mut c_void, size: i32, fill_byte: u8) -> Option<Vec<u
         CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0)
     };
     if hbm.is_null() || bits.is_null() {
-        unsafe {
-            if !hbm.is_null() {
+        if !hbm.is_null() {
+            unsafe {
                 DeleteObject(hbm);
             }
-            DeleteDC(hdc);
         }
         return None;
     }
+    let _bm_guard = ObjGuard(hbm);
     let old = unsafe { SelectObject(hdc, hbm) };
-    let byte_len = (size as usize) * (size as usize) * 4;
-    let buf = unsafe { std::slice::from_raw_parts_mut(bits as *mut u8, byte_len) };
-    buf.fill(fill_byte);
-    let ok = unsafe { DrawIconEx(hdc, 0, 0, hicon, size, size, 0, std::ptr::null_mut(), DI_NORMAL) };
-    let out = if ok != 0 { Some(buf.to_vec()) } else { None };
-    unsafe {
-        SelectObject(hdc, old);
-        DeleteObject(hbm);
-        DeleteDC(hdc);
+    let hgdi_error = (-1isize) as *mut c_void;
+    if old.is_null() || old == hgdi_error {
+        return None;
     }
-    out
+    let _sel_guard = SelectGuard { hdc, old };
+    let byte_len = (size as usize).checked_mul(size as usize)?.checked_mul(4)?;
+    // 严格隔离可变借用生命周期，避免 DrawIconEx 写 DIB 期间与活跃 &mut [u8] 发生别名 UB
+    unsafe {
+        std::slice::from_raw_parts_mut(bits as *mut u8, byte_len).fill(fill_byte);
+    }
+    let ok = unsafe { DrawIconEx(hdc, 0, 0, hicon, size, size, 0, std::ptr::null_mut(), DI_NORMAL) };
+    if ok == 0 {
+        return None;
+    }
+    unsafe {
+        GdiFlush();
+    }
+    let out = unsafe { std::slice::from_raw_parts(bits as *const u8, byte_len).to_vec() };
+    Some(out)
 }
 
 fn extract_exe_icon_data_url(path: &str) -> String {
     const SHGFI_ICON: u32 = 0x0000_0100;
     const SHGFI_LARGEICON: u32 = 0x0000_0000;
     const SIZE: i32 = 32;
+
+    struct IconGuard(*mut c_void);
+    impl Drop for IconGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    DestroyIcon(self.0);
+                }
+            }
+        }
+    }
 
     let key = path.replace('/', "\\").to_ascii_lowercase();
     if let Ok(map) = icon_cache().lock() {
@@ -719,12 +818,12 @@ fn extract_exe_icon_data_url(path: &str) -> String {
         )
     };
     if ok != 0 && !shfi.h_icon.is_null() {
+        let _icon_guard = IconGuard(shfi.h_icon);
         let hicon = shfi.h_icon;
         if let Some(black) = render_icon_dib(hicon, SIZE, 0x00) {
             let has_alpha = black.chunks_exact(4).any(|p| p[3] != 0);
             let mut rgba = vec![0u8; black.len()];
             if has_alpha {
-                // DrawIconEx 32bpp 图标位图直接为 BGRA 排列，转换为标准 RGBA
                 for (src, dst) in black.chunks_exact(4).zip(rgba.chunks_exact_mut(4)) {
                     dst[0] = src[2];
                     dst[1] = src[1];
@@ -732,7 +831,6 @@ fn extract_exe_icon_data_url(path: &str) -> String {
                     dst[3] = src[3];
                 }
             } else if let Some(white) = render_icon_dib(hicon, SIZE, 0xFF) {
-                // 兼容传统无 Alpha 通道的 Win32 掩码图标：对比黑/白底精确还原透明度
                 for ((b, wpx), dst) in black
                     .chunks_exact(4)
                     .zip(white.chunks_exact(4))
@@ -750,21 +848,26 @@ fn extract_exe_icon_data_url(path: &str) -> String {
                 result = format!("data:image/png;base64,{}", encode_base64(&png));
             }
         }
-        unsafe {
-            DestroyIcon(hicon);
-        }
     }
 
-    if let Ok(mut map) = icon_cache().lock() {
-        if map.len() >= MAX_CACHE_ENTRIES {
-            map.clear();
+    if !result.is_empty() {
+        if let Ok(mut map) = icon_cache().lock() {
+            if map.len() >= MAX_CACHE_ENTRIES {
+                map.clear();
+            }
+            map.insert(key, result.clone());
         }
-        map.insert(key, result.clone());
     }
     result
 }
 
 // ======================= 配置读写与内存/工作区查询 =======================
+
+static CONFIG_LOCK: Mutex<()> = Mutex::new(());
+
+fn norm_proc_key(s: &str) -> String {
+    s.trim().replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase()
+}
 
 fn config_path() -> PathBuf {
     dirs::config_dir()
@@ -777,34 +880,32 @@ fn normalize_cfg(mut cfg: BoosterConfig) -> BoosterConfig {
     cfg.checked = cfg
         .checked
         .into_iter()
-        .map(|s| s.trim().to_ascii_lowercase())
+        .map(|s| norm_proc_key(&s))
         .filter(|s| !s.is_empty())
         .collect();
     cfg.whitelist = cfg
         .whitelist
         .into_iter()
-        .map(|s| s.trim().to_ascii_lowercase())
+        .map(|s| norm_proc_key(&s))
         .filter(|s| !s.is_empty())
         .collect();
     cfg
 }
 
 pub fn load_config() -> BoosterConfig {
+    let _g = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     load_config_at(&config_path())
 }
 
-/// 严格读取（fail-closed）：终止进程与释放端口前使用，配置文件损坏或为重解析点时绝不静默丢失白名单
+/// 严格读取（fail-closed）：终止进程、释放端口及所有配置变更均须使用，防止损坏/重解析点丢失白名单
 pub fn load_config_strict() -> Result<BoosterConfig, String> {
+    let _g = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     load_config_strict_at(&config_path())
 }
 
 fn load_config_strict_at(path: &Path) -> Result<BoosterConfig, String> {
-    use std::os::windows::fs::MetadataExt;
-    if std::fs::symlink_metadata(path)
-        .map(|m| (m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
-        .unwrap_or(false)
-    {
-        return Err("内存加速配置文件为重解析点，为防止白名单保护失效已中止操作".into());
+    if std::fs::symlink_metadata(path).is_ok() && crate::util::has_reparse_ancestor_or_self(path) {
+        return Err("内存加速配置文件路径包含重解析点，为防止白名单保护失效已中止操作".into());
     }
     match std::fs::read_to_string(path) {
         Ok(txt) => serde_json::from_str::<BoosterConfig>(txt.trim_start_matches('\u{feff}'))
@@ -820,16 +921,19 @@ fn load_config_at(path: &Path) -> BoosterConfig {
 }
 
 pub fn save_config(cfg: BoosterConfig) -> Result<BoosterConfig, String> {
+    let _g = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     save_config_at(&config_path(), cfg)
 }
 
-/// 仅更新底部三个开关选项，避免双窗口并发时误覆盖另一窗口刚改的白名单或勾选状态
+/// 仅更新底部三个开关选项（持锁 + 严格读取，绝不在读取失败时拿空配置覆写抹除白名单）
 pub fn patch_options(trim_memory: bool, kill_tree: bool, deep_trim: bool) -> Result<BoosterConfig, String> {
-    let mut cfg = load_config();
+    let _g = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let p = config_path();
+    let mut cfg = load_config_strict_at(&p)?;
     cfg.trim_memory = trim_memory;
     cfg.kill_tree = kill_tree;
     cfg.deep_trim = deep_trim;
-    save_config(cfg)
+    save_config_at(&p, cfg)
 }
 
 fn save_config_at(path: &Path, cfg: BoosterConfig) -> Result<BoosterConfig, String> {
@@ -840,33 +944,49 @@ fn save_config_at(path: &Path, cfg: BoosterConfig) -> Result<BoosterConfig, Stri
 }
 
 fn is_whitelisted(cfg: &BoosterConfig, key: &str, exe_name: &str) -> bool {
-    let k_low = key.to_ascii_lowercase();
+    let k_low = norm_proc_key(key);
     let e_low = exe_name.to_ascii_lowercase();
     let stem = exe_stem(exe_name);
     cfg.whitelist.contains(&k_low) || cfg.whitelist.contains(&e_low) || cfg.whitelist.contains(&stem)
 }
 
 pub fn update_whitelist(key: &str, add: bool) -> Result<BoosterConfig, String> {
-    let norm = key.trim().to_ascii_lowercase();
+    let norm = norm_proc_key(key);
     if norm.is_empty() {
         return Err("无效的进程标识".into());
     }
-    let mut cfg = load_config();
+    let _g = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let p = config_path();
+    let mut cfg = load_config_strict_at(&p)?;
     if add {
         cfg.whitelist.insert(norm.clone());
         cfg.checked.remove(&norm);
     } else {
         cfg.whitelist.remove(&norm);
     }
-    save_config(cfg)
+    save_config_at(&p, cfg)
+}
+
+/// 启动时自动清空跨天遗留的进程勾选记录（保留白名单与开关偏好），防止次日点加速误关昨天勾过的软件
+pub fn clear_checked_on_startup() {
+    let _g = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let p = config_path();
+    if let Ok(mut cfg) = load_config_strict_at(&p) {
+        if !cfg.checked.is_empty() {
+            cfg.checked.clear();
+            let _ = save_config_at(&p, cfg);
+        }
+    }
 }
 
 pub fn set_group_checked(key: &str, checked: bool) -> Result<BoosterConfig, String> {
-    let norm = key.trim().to_ascii_lowercase();
+    let norm = norm_proc_key(key);
     if norm.is_empty() {
         return Err("无效的进程标识".into());
     }
-    let mut cfg = load_config();
+    let _g = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let p = config_path();
+    let mut cfg = load_config_strict_at(&p)?;
     if checked {
         if !cfg.whitelist.contains(&norm) {
             cfg.checked.insert(norm);
@@ -874,7 +994,7 @@ pub fn set_group_checked(key: &str, checked: bool) -> Result<BoosterConfig, Stri
     } else {
         cfg.checked.remove(&norm);
     }
-    save_config(cfg)
+    save_config_at(&p, cfg)
 }
 
 pub fn mem_status() -> MemStatus {
@@ -1179,51 +1299,59 @@ fn is_dwm_cloaked(hwnd: HWND) -> bool {
 }
 
 unsafe extern "system" fn enum_win_inventory_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
-    let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-    let is_tool = (ex & WS_EX_TOOLWINDOW.0) != 0;
-    let mut pid = 0u32;
-    GetWindowThreadProcessId(hwnd, Some(&mut pid));
-    if pid == 0 {
-        return BOOL(1);
+    if lparam.0 == 0 {
+        return BOOL(0);
     }
-    let len = GetWindowTextLengthW(hwnd);
-    let title = if len > 0 && len < 512 {
-        let mut buf = vec![0u16; (len as usize) + 1];
-        let got = GetWindowTextW(hwnd, &mut buf);
-        if got > 0 {
-            String::from_utf16_lossy(&buf[..got as usize]).trim().to_string()
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let is_tool = (ex & WS_EX_TOOLWINDOW.0) != 0;
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return;
+        }
+        let len = GetWindowTextLengthW(hwnd);
+        // 截断超长标题到 511 字符而不是丢弃，防止长标题前台窗口被误归为后台导致绕过未保存文档保护
+        let title = if len > 0 {
+            let cap = (len as usize).min(511) + 1;
+            let mut buf = vec![0u16; cap];
+            let got = GetWindowTextW(hwnd, &mut buf);
+            if got > 0 {
+                let n = (got as usize).min(buf.len());
+                String::from_utf16_lossy(&buf[..n]).trim().to_string()
+            } else {
+                String::new()
+            }
         } else {
             String::new()
-        }
-    } else {
-        String::new()
-    };
+        };
 
-    let ctx = &mut *(lparam.0 as *mut WinInventory);
-    if IsWindowVisible(hwnd).as_bool() && !is_tool && !title.is_empty() && !is_dwm_cloaked(hwnd) {
-        let mut rect = RECT::default();
-        if GetWindowRect(hwnd, &mut rect).is_ok() && rect.right > rect.left && rect.bottom > rect.top
-        {
-            let area = (rect.right - rect.left) as i64 * (rect.bottom - rect.top) as i64;
-            ctx.visible.entry(pid).or_default().push((hwnd.0 as isize, title, area));
-            return BOOL(1);
+        let ctx = &mut *(lparam.0 as *mut WinInventory);
+        if IsWindowVisible(hwnd).as_bool() && !is_tool && !title.is_empty() && !is_dwm_cloaked(hwnd) {
+            let mut rect = RECT::default();
+            if GetWindowRect(hwnd, &mut rect).is_ok() && rect.right > rect.left && rect.bottom > rect.top {
+                let w = (rect.right as i64).saturating_sub(rect.left as i64);
+                let h = (rect.bottom as i64).saturating_sub(rect.top as i64);
+                let area = w.saturating_mul(h);
+                ctx.visible.entry(pid).or_default().push((hwnd.0 as isize, title, area));
+                return;
+            }
         }
-    }
 
-    // 最小化到托盘或隐藏主窗口的 GUI 程序（无 owner 的顶层有标题窗口，避免把系统内部 IME/消息窗口误认作托盘应用）
-    if !is_tool && !title.is_empty() {
-        let owner = GetWindow(hwnd, GW_OWNER).ok();
-        let has_owner = owner.map(|o| !o.0.is_null()).unwrap_or(false);
-        let low = title.to_ascii_lowercase();
-        let noisy_title = low == "default ime"
-            || low == "msctfime ui"
-            || low.starts_with("gdi+")
-            || low.contains("broadcasteventwindow")
-            || low == "d3dproxywindow";
-        if !has_owner && !noisy_title {
-            ctx.tray_hidden.entry(pid).or_default().push((hwnd.0 as isize, title));
+        if !is_tool && !title.is_empty() {
+            let owner = GetWindow(hwnd, GW_OWNER).ok();
+            let has_owner = owner.map(|o| !o.0.is_null()).unwrap_or(false);
+            let low = title.to_ascii_lowercase();
+            let noisy_title = low == "default ime"
+                || low == "msctfime ui"
+                || low.starts_with("gdi+")
+                || low.contains("broadcasteventwindow")
+                || low == "d3dproxywindow";
+            if !has_owner && !noisy_title {
+                ctx.tray_hidden.entry(pid).or_default().push((hwnd.0 as isize, title));
+            }
         }
-    }
+    }));
     BOOL(1)
 }
 
@@ -1386,6 +1514,148 @@ fn classify_group_kind(has_visible: bool, has_tray_hidden: bool) -> &'static str
     }
 }
 
+/// 已知内嵌渲染器/小程序宿主/崩溃守护子进程：由主软件拉起时应归入主软件统一统计与管理，绝不单独拆成第二行重复计费
+fn is_known_helper_exe(exe_low: &str) -> bool {
+    matches!(
+        exe_low,
+        "wechatappex.exe"
+            | "wechatplayer.exe"
+            | "wechatbrowser.exe"
+            | "wechatocr.exe"
+            | "wechatutility.exe"
+            | "wxworkweb.exe"
+            | "msedgewebview2.exe"
+            | "steamwebhelper.exe"
+            | "epicwebhelper.exe"
+            | "cefsharp.browsersubprocess.exe"
+            | "qwebengineprocess.exe"
+            | "miniblink.exe"
+            | "crashpad_handler.exe"
+            | "unitycrashhandler64.exe"
+            | "unitycrashhandler32.exe"
+            | "elevation_service.exe"
+            | "leagueclientuxrender.exe"
+            | "riotclientuxrender.exe"
+            | "adobe cef helper.exe"
+            | "wpscloudsvr.exe"
+    ) || exe_low.contains("webview")
+        || exe_low.contains("webhelper")
+        || exe_low.contains("crashpad")
+        || exe_low.contains("browsersubprocess")
+}
+
+fn app_install_vendor_root(norm_path: &str) -> Option<String> {
+    let parts: Vec<&str> = norm_path.split('\\').filter(|s| !s.is_empty()).collect();
+    if parts.len() < 3 {
+        return None;
+    }
+    let p1 = parts[1];
+    if p1 == "program files" || p1 == "program files (x86)" {
+        return Some(format!("{}\\{}\\{}", parts[0], p1, parts[2]));
+    }
+    if p1 == "users" && parts.len() >= 6 && parts[3] == "appdata" {
+        return Some(format!("appdata_vendor:{}", parts[5]));
+    }
+    Some(format!("{}\\{}", parts[0], p1))
+}
+
+fn shares_app_install_tree(parent_key: &str, child_key: &str) -> bool {
+    if parent_key == child_key {
+        return true;
+    }
+    // 特判腾讯系跨 Program Files 与 AppData\Roaming\Tencent 的插件宿主（如 Weixin -> XPlugin\WeChatAppEx）
+    if (parent_key.contains("\\tencent\\") || parent_key.contains("\\weixin\\") || parent_key.contains("\\wechat\\"))
+        && (child_key.contains("\\tencent\\") || child_key.contains("\\weixin\\") || child_key.contains("\\wechat\\"))
+    {
+        return true;
+    }
+    match (app_install_vendor_root(parent_key), app_install_vendor_root(child_key)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// 判断子进程是否属于父应用的附属组件（而非用户在聊天窗点击链接独立打开的外部浏览器等独立软件）
+fn is_affiliated_child_proc(parent_key: &str, child: &ProcInfo, child_key: &str, inv: &WinInventory) -> bool {
+    if parent_key == child_key {
+        return true;
+    }
+    let exe_low = child.exe_name.to_ascii_lowercase();
+    if is_known_helper_exe(&exe_low) || shares_app_install_tree(parent_key, child_key) {
+        return true;
+    }
+    // 无独立可见窗口且无托盘窗口的纯后台工作子进程（如 IDE 拉起的语言服务/构建子进程）归入宿主应用
+    !inv.visible.contains_key(&child.pid) && !inv.tray_hidden.contains_key(&child.pid)
+}
+
+/// 将全部合格进程按严格的 1:1 互斥归属划分到主程序 key：
+/// - 解决 Weixin (4.72 GB) + WeChatAppEx (4.26 GB) 同时出现导致双倍统计与误杀小程序的问题
+/// - 同时保留通过微信链接打开的独立外部浏览器（如 Chrome）作为独立应用，不会在关微信时误关浏览器
+fn partition_processes_by_owner_key<'a>(
+    procs: &'a [ProcInfo],
+    eligible_pids: &HashSet<u32>,
+    inv: &WinInventory,
+    merge_tree: bool,
+) -> BTreeMap<String, Vec<&'a ProcInfo>> {
+    let by_pid: HashMap<u32, &'a ProcInfo> = procs.iter().map(|p| (p.pid, p)).collect();
+    let mut key_of_pid: HashMap<u32, String> = HashMap::new();
+    let mut gui_keys: HashSet<String> = HashSet::new();
+
+    for p in procs {
+        if !eligible_pids.contains(&p.pid) {
+            continue;
+        }
+        let Some(ref path) = p.path else { continue };
+        let k = path.replace('/', "\\").to_ascii_lowercase();
+        if inv.visible.contains_key(&p.pid) || inv.tray_hidden.contains_key(&p.pid) {
+            gui_keys.insert(k.clone());
+        }
+        key_of_pid.insert(p.pid, k);
+    }
+
+    let mut grouped: BTreeMap<String, Vec<&'a ProcInfo>> = BTreeMap::new();
+    for p in procs {
+        if !eligible_pids.contains(&p.pid) {
+            continue;
+        }
+        let Some(own_key) = key_of_pid.get(&p.pid) else { continue };
+        let mut owner_key = own_key.clone();
+
+        if merge_tree {
+            let mut cur = p;
+            for _ in 0..16 {
+                if cur.ppid == 0 || cur.ppid == cur.pid || !eligible_pids.contains(&cur.ppid) {
+                    break;
+                }
+                let Some(parent) = by_pid.get(&cur.ppid).copied() else {
+                    break;
+                };
+                // 严格校验父进程创建时间不晚于当前子进程，防御 PID 复用错认父进程
+                let valid_order = match (parent.created_100ns, cur.created_100ns) {
+                    (Some(p_ct), Some(c_ct)) => c_ct >= p_ct,
+                    _ => false,
+                };
+                if !valid_order {
+                    break;
+                }
+                let Some(parent_key) = key_of_pid.get(&parent.pid) else {
+                    break;
+                };
+                if !is_affiliated_child_proc(parent_key, cur, key_of_pid.get(&cur.pid).map(String::as_str).unwrap_or(""), inv) {
+                    break;
+                }
+                if gui_keys.contains(parent_key) && is_affiliated_child_proc(parent_key, p, own_key, inv) {
+                    owner_key = parent_key.clone();
+                }
+                cur = parent;
+            }
+        }
+
+        grouped.entry(owner_key).or_default().push(p);
+    }
+    grouped
+}
+
 pub fn scan_booster() -> BoosterSnapshot {
     let _com = crate::exec::ComStaGuard::enter();
     let cfg = load_config();
@@ -1405,8 +1675,6 @@ pub fn scan_booster() -> BoosterSnapshot {
     }
 
     let mut eligible_pids = HashSet::new();
-    let mut by_key: HashMap<String, Vec<&ProcInfo>> = HashMap::new();
-
     for p in &procs {
         if is_protected_core(p, &self_family, my_session, &win_prefix) {
             continue;
@@ -1417,23 +1685,36 @@ pub fn scan_booster() -> BoosterSnapshot {
             continue;
         }
         eligible_pids.insert(p.pid);
-        by_key.entry(key).or_default().push(p);
     }
 
+    let partitioned = partition_processes_by_owner_key(&procs, &eligible_pids, &inv, cfg.kill_tree);
     let mut groups = Vec::new();
 
-    for (key, list) in &by_key {
+    for (key, list) in &partitioned {
         let mut best_vis_title: Option<(i64, String)> = None;
         let mut best_tray_title: Option<String> = None;
+        let mut primary_proc: Option<&ProcInfo> = None;
+
         for p in list {
+            let p_key = p
+                .path
+                .as_deref()
+                .map(|s| s.replace('/', "\\").to_ascii_lowercase())
+                .unwrap_or_default();
+            if p_key == *key && primary_proc.is_none() {
+                primary_proc = Some(*p);
+            }
+            // 优先取主程序自身的窗口标题，其次再取内嵌小程序/子窗口标题
+            let is_owner_exe = p_key == *key;
             if let Some(ws) = inv.visible.get(&p.pid) {
                 for (_, t, area) in ws {
+                    let weighted = if is_owner_exe { area.saturating_add(1_000_000_000) } else { *area };
                     if best_vis_title
                         .as_ref()
-                        .map(|(cur_a, _)| *area > *cur_a)
+                        .map(|(cur_a, _)| weighted > *cur_a)
                         .unwrap_or(true)
                     {
-                        best_vis_title = Some((*area, t.clone()));
+                        best_vis_title = Some((weighted, t.clone()));
                     }
                 }
             }
@@ -1449,48 +1730,33 @@ pub fn scan_booster() -> BoosterSnapshot {
                 }
             }
         }
+
+        let lead = primary_proc.unwrap_or(list[0]);
         let kind = classify_group_kind(best_vis_title.is_some(), best_tray_title.is_some());
-        let roots: Vec<u32> = list.iter().map(|p| p.pid).collect();
-        let descs = if cfg.kill_tree && kind != "background" {
-            collect_verified_descendants(&roots, &procs, &eligible_pids)
-        } else {
-            Vec::new()
-        };
-        let own_set: HashSet<u32> = roots.iter().copied().collect();
-        let own_exe = list[0].exe_name.clone();
-        let display_path = list[0].path.clone().unwrap_or_else(|| key.clone());
+        let own_exe = lead.exe_name.clone();
+        let display_path = lead.path.clone().unwrap_or_else(|| key.clone());
         let app_name = friendly_app_name(Some(&display_path), &own_exe);
         let window_title = best_vis_title.map(|(_, t)| t).or(best_tray_title).unwrap_or_default();
 
         let mut child_names: Vec<String> = Vec::new();
         let mut seen_child_low = HashSet::new();
-        let mut total_priv: u64 = list.iter().map(|p| p.private_bytes).sum();
-        let mut total_ws: u64 = list.iter().map(|p| p.working_set).sum();
+        let mut total_priv: u64 = 0;
+        let mut total_ws: u64 = 0;
         let mut port_set: BTreeSet<u16> = BTreeSet::new();
 
-        for &rpid in &roots {
-            if let Some(ps) = pid_ports.get(&rpid) {
+        for p in list {
+            total_priv = total_priv.saturating_add(p.private_bytes);
+            total_ws = total_ws.saturating_add(p.working_set);
+            if let Some(ps) = pid_ports.get(&p.pid) {
                 port_set.extend(ps.iter().copied());
             }
-        }
-        for dpid in &descs {
-            if own_set.contains(dpid) {
-                continue;
-            }
-            if let Some(ps) = pid_ports.get(dpid) {
-                port_set.extend(ps.iter().copied());
-            }
-            if let Some(dp) = by_pid.get(dpid) {
-                total_priv = total_priv.saturating_add(dp.private_bytes);
-                total_ws = total_ws.saturating_add(dp.working_set);
-                let low = dp.exe_name.to_ascii_lowercase();
-                if low != own_exe.to_ascii_lowercase() && seen_child_low.insert(low) {
-                    child_names.push(exe_stem(&dp.exe_name));
-                }
+            let low = p.exe_name.to_ascii_lowercase();
+            if low != own_exe.to_ascii_lowercase() && seen_child_low.insert(low) {
+                child_names.push(exe_stem(&p.exe_name));
             }
         }
         child_names.sort();
-        let total_count = roots.len() + descs.len();
+        let total_count = list.len();
         let icon_data = if kind != "background" || total_priv >= 16 * 1024 * 1024 || !port_set.is_empty() {
             extract_exe_icon_data_url(&display_path)
         } else {
@@ -1612,13 +1878,13 @@ pub fn scan_booster() -> BoosterSnapshot {
 
 // ======================= 内存瘦身、进程温和关闭与端口释放 =======================
 
-/// 实时探测正在向默认音频输出设备放音的进程 PID（WASAPI IAudioSessionManager2），
-/// 防止「整理后台」清空正在播放音乐/视频/语音通话的进程工作集导致断音或声卡驱动异常
+/// 实时探测全部活跃音频端点（含放音、语音通话、麦克风录音与 USB DAC/蓝牙非默认设备）的活跃会话 PID
 fn query_active_audio_pids() -> HashSet<u32> {
     use windows::core::Interface;
+    use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
     use windows::Win32::Media::Audio::{
-        eConsole, eMultimedia, eRender, AudioSessionStateActive, IAudioSessionControl2,
-        IAudioSessionManager2, IMMDeviceEnumerator, MMDeviceEnumerator,
+        eAll, AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2,
+        IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
@@ -1635,9 +1901,10 @@ fn query_active_audio_pids() -> HashSet<u32> {
 
     let mut out = HashSet::new();
     let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-    // S_OK (0) / S_FALSE (1) 表示本线程新初始化 COM，退出时释放；RPC_E_CHANGED_MODE 表示已有 STA，直接使用且不反初始化
-    let should_uninit = hr.is_ok();
-    let _com = ComGuard(should_uninit);
+    if hr.is_err() && hr != RPC_E_CHANGED_MODE {
+        return out;
+    }
+    let _com = ComGuard(hr.is_ok());
 
     let Ok(enumerator): Result<IMMDeviceEnumerator, _> =
         (unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) })
@@ -1645,8 +1912,14 @@ fn query_active_audio_pids() -> HashSet<u32> {
         return out;
     };
 
-    for role in [eConsole, eMultimedia] {
-        let Ok(dev) = (unsafe { enumerator.GetDefaultAudioEndpoint(eRender, role) }) else {
+    let Ok(coll) = (unsafe { enumerator.EnumAudioEndpoints(eAll, DEVICE_STATE_ACTIVE) }) else {
+        return out;
+    };
+    let Ok(dev_count) = (unsafe { coll.GetCount() }) else {
+        return out;
+    };
+    for d_idx in 0..dev_count {
+        let Ok(dev) = (unsafe { coll.Item(d_idx) }) else {
             continue;
         };
         let Ok(mgr) = (unsafe { dev.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) }) else {
@@ -1755,7 +2028,29 @@ fn collect_trim_exempt_pids(
     exempt
 }
 
-fn enable_profile_privilege() -> bool {
+struct ProfilePrivilegeGuard {
+    tok: HANDLE,
+    luid: LUID,
+}
+
+impl Drop for ProfilePrivilegeGuard {
+    fn drop(&mut self) {
+        let tp = TOKEN_PRIVILEGES {
+            PrivilegeCount: 1,
+            Privileges: [LUID_AND_ATTRIBUTES {
+                Luid: self.luid,
+                Attributes: Default::default(),
+            }],
+        };
+        unsafe {
+            let _ = AdjustTokenPrivileges(self.tok, false, Some(&tp), 0, None, None);
+            let _ = CloseHandle(self.tok);
+        }
+    }
+}
+
+fn acquire_profile_privilege() -> Option<ProfilePrivilegeGuard> {
+    const ERROR_SUCCESS: u32 = 0;
     let mut tok = HANDLE::default();
     let opened = unsafe {
         OpenProcessToken(
@@ -1766,13 +2061,15 @@ fn enable_profile_privilege() -> bool {
         .is_ok()
     };
     if !opened || tok.is_invalid() {
-        return false;
+        return None;
     }
-    let _guard = OwnedHandle(tok);
     let name_w = wide_z("SeProfileSingleProcessPrivilege");
     let mut luid = LUID::default();
     if unsafe { LookupPrivilegeValueW(PCWSTR::null(), PCWSTR(name_w.as_ptr()), &mut luid).is_err() } {
-        return false;
+        unsafe {
+            let _ = CloseHandle(tok);
+        }
+        return None;
     }
     let tp = TOKEN_PRIVILEGES {
         PrivilegeCount: 1,
@@ -1781,25 +2078,41 @@ fn enable_profile_privilege() -> bool {
             Attributes: SE_PRIVILEGE_ENABLED,
         }],
     };
-    unsafe { AdjustTokenPrivileges(tok, false, Some(&tp), 0, None, None).is_ok() }
+    let ok = unsafe { AdjustTokenPrivileges(tok, false, Some(&tp), 0, None, None).is_ok() };
+    let last_err = unsafe { GetLastError() };
+    if !ok || last_err != ERROR_SUCCESS {
+        unsafe {
+            let _ = CloseHandle(tok);
+        }
+        return None;
+    }
+    Some(ProfilePrivilegeGuard { tok, luid })
 }
 
-/// 安全温和的深度内存回收：仅释放「低优先级备用缓存页」（MemoryPurgeLowPriorityStandbyList = 5），
-/// 绝不调用会瞬间清空全机系统服务/音频驱动工作集的 MemoryEmptyWorkingSets (2) 或引发磁盘阻塞的 FlushModifiedList (3)
+/// 安全温和的深度内存回收：动态解析 NtSetSystemInformation，临时启用并在返回时立即撤销特权，
+/// 仅释放低优先级备用缓存页（MemoryPurgeLowPriorityStandbyList = 5）
 fn run_deep_system_trim() -> bool {
     if !win::is_elevated() {
         return false;
     }
-    let _ = enable_profile_privilege();
+    let Some(nt_set_sys_info) = resolve_nt_set_system_information() else {
+        return false;
+    };
+    let Some(_priv_guard) = acquire_profile_privilege() else {
+        return false;
+    };
     const SYSTEM_MEMORY_LIST_INFORMATION: i32 = 80;
     const MEMORY_PURGE_LOW_PRIORITY_STANDBY_LIST: i32 = 5;
     let status = unsafe {
-        NtSetSystemInformation(
+        nt_set_sys_info(
             SYSTEM_MEMORY_LIST_INFORMATION,
             &MEMORY_PURGE_LOW_PRIORITY_STANDBY_LIST as *const i32 as *const c_void,
             4,
         )
     };
+    if status < 0 {
+        crate::logger::warn(&format!("NtSetSystemInformation(StandbyList) 返回 0x{:08X}", status as u32));
+    }
     status >= 0
 }
 
@@ -1857,9 +2170,9 @@ fn trim_single_process(pid: u32, expected_created: u64, before_ws: u64) -> Optio
     Some(before_ws.saturating_sub(after_ws))
 }
 
-/// 仅对单个进程组整理工作集内存（不关闭程序，不丢失状态）
+/// 仅对单个应用组整理工作集内存（连同附属小程序/WebView2 子进程树一并温和瘦身，不关闭程序，自动跳过活跃放音进程）
 pub fn trim_group_memory(key: &str) -> Result<String, String> {
-    let target_key = key.trim().to_ascii_lowercase();
+    let target_key = norm_proc_key(key);
     if target_key.is_empty() {
         return Err("无效的程序标识".into());
     }
@@ -1869,21 +2182,40 @@ pub fn trim_group_memory(key: &str) -> Result<String, String> {
     let win_prefix = windows_dir_prefix();
     let procs = snapshot_processes();
     let self_family = collect_self_family(&procs, self_pid);
+    let inv = collect_window_inventory();
+    let active_audio = query_active_audio_pids();
 
-    let mut trimmed = 0usize;
-    let mut saved = 0u64;
-    let mut label = String::new();
+    let mut eligible_pids = HashSet::new();
     for p in &procs {
         if is_protected_core(p, &self_family, my_session, &win_prefix) {
             continue;
         }
         let Some(ref path) = p.path else { continue };
         let k = path.replace('/', "\\").to_ascii_lowercase();
-        if k != target_key || is_whitelisted(&cfg, &k, &p.exe_name) {
+        if is_whitelisted(&cfg, &k, &p.exe_name) {
             continue;
         }
+        eligible_pids.insert(p.pid);
+    }
+
+    let partitioned = partition_processes_by_owner_key(&procs, &eligible_pids, &inv, cfg.kill_tree);
+    let Some(group_procs) = partitioned.get(&target_key) else {
+        return Err("未找到可整理的目标应用（可能已退出或在白名单中）".into());
+    };
+
+    let mut trimmed = 0usize;
+    let mut saved = 0u64;
+    let mut label = String::new();
+    for p in group_procs {
         if label.is_empty() {
-            label = friendly_app_name(Some(path), &p.exe_name);
+            if let Some(ref path) = p.path {
+                if path.replace('/', "\\").to_ascii_lowercase() == target_key {
+                    label = friendly_app_name(Some(path), &p.exe_name);
+                }
+            }
+        }
+        if active_audio.contains(&p.pid) {
+            continue;
         }
         if let Some(ct) = p.created_100ns {
             if let Some(delta) = trim_single_process(p.pid, ct, p.working_set) {
@@ -1892,11 +2224,15 @@ pub fn trim_group_memory(key: &str) -> Result<String, String> {
             }
         }
     }
+    if label.is_empty() {
+        let first = group_procs[0];
+        label = friendly_app_name(first.path.as_deref(), &first.exe_name);
+    }
     if trimmed == 0 {
-        return Err("未找到可整理的目标进程（可能已退出或受保护）".into());
+        return Err(format!("「{}」当前正在播放音频或状态已变化，已安全跳过整理", label));
     }
     Ok(format!(
-        "已整理「{}」（{} 个进程），回收工作集约 {}",
+        "已为「{}」瘦身内存（整理 {} 个关联进程，回收闲置工作集约 {}，软件保持正常运行）",
         label,
         trimmed,
         fmt_size(saved)
@@ -1932,11 +2268,12 @@ pub fn kill_port_process(
     if target.created_100ns != Some(expected_created) {
         return Err("该进程已更换，为防止误杀已中止操作，请刷新列表".into());
     }
-    if expected_port > 0 {
-        let listeners = enum_tcp_listeners();
-        if !listeners.iter().any(|l| l.pid == pid && l.port == expected_port) {
-            return Err(format!("进程 PID {} 已不再监听端口 :{}，无需结束", pid, expected_port));
-        }
+    if expected_port == 0 {
+        return Err("无效的端口号（0），拒绝结束非监听进程".into());
+    }
+    let listeners = enum_tcp_listeners();
+    if !listeners.iter().any(|l| l.pid == pid && l.port == expected_port) {
+        return Err(format!("进程 PID {} 已不再监听端口 :{}，无需结束", pid, expected_port));
     }
     if let Some(reason) = protected_reason(target, &self_family, my_session, &win_prefix) {
         return Err(format!("拒绝结束：{}", reason));
@@ -2081,7 +2418,7 @@ pub fn run_boost(
     let target_keys: BTreeSet<String> = match selected_keys {
         Some(list) => list
             .into_iter()
-            .map(|s| s.trim().to_ascii_lowercase())
+            .map(|s| norm_proc_key(&s))
             .filter(|s| !s.is_empty())
             .collect(),
         None => cfg.checked.clone(),
@@ -2096,8 +2433,6 @@ pub fn run_boost(
 
     let by_pid: HashMap<u32, &ProcInfo> = procs.iter().map(|p| (p.pid, p)).collect();
     let mut eligible_pids = HashSet::new();
-    let mut key_to_pids: HashMap<String, Vec<u32>> = HashMap::new();
-
     for p in &procs {
         if is_protected_core(p, &self_family, my_session, &win_prefix) {
             continue;
@@ -2108,10 +2443,12 @@ pub fn run_boost(
             continue;
         }
         eligible_pids.insert(p.pid);
-        key_to_pids.entry(key).or_default().push(p.pid);
     }
 
+    let partitioned = partition_processes_by_owner_key(&procs, &eligible_pids, &inv, kill_tree);
+
     struct PendingGroup {
+        key: String,
         all_pids: Vec<(u32, u64, u64)>,
         sent_close_vis: bool,
         sent_close_hidden: bool,
@@ -2123,18 +2460,8 @@ pub fn run_boost(
         if is_whitelisted(&cfg, key, "") {
             continue;
         }
-        let Some(roots) = key_to_pids.get(key) else { continue };
-        let has_gui_window = roots
-            .iter()
-            .any(|pid| inv.visible.contains_key(pid) || inv.tray_hidden.contains_key(pid));
-        // 与 scan_booster 严格一致：仅对前台/托盘应用组展开子进程树，避免静默结束未展示的后台子进程
-        let descs = if kill_tree && has_gui_window {
-            collect_verified_descendants(roots, &procs, &eligible_pids)
-        } else {
-            Vec::new()
-        };
-        let mut group_pids: Vec<u32> = roots.clone();
-        group_pids.extend(descs);
+        let Some(group_procs) = partitioned.get(key) else { continue };
+        let mut group_pids: Vec<u32> = group_procs.iter().map(|p| p.pid).collect();
         group_pids.sort_unstable();
         group_pids.dedup();
 
@@ -2166,6 +2493,7 @@ pub fn run_boost(
         }
         if !tuples.is_empty() {
             pending.push(PendingGroup {
+                key: key.clone(),
                 all_pids: tuples,
                 sent_close_vis,
                 sent_close_hidden,
@@ -2205,6 +2533,7 @@ pub fn run_boost(
     let mut closed_procs = 0usize;
     let mut closed_bytes = 0u64;
     let mut denied_count = 0usize;
+    let mut closed_keys: Vec<String> = Vec::new();
 
     for g in pending {
         // 统一复查任何残留或新弹出的可见窗口（如保存提示框），绝不强杀仍有可见窗口的程序
@@ -2239,6 +2568,24 @@ pub fn run_boost(
         }
         if group_freed_any {
             closed_groups += 1;
+            closed_keys.push(g.key);
+        }
+    }
+
+    // 已成功关闭的应用自动清除勾选记录，防止用户稍后重开该软件时被残留勾选再次误关
+    if !closed_keys.is_empty() {
+        let _g = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let p = config_path();
+        if let Ok(mut latest_cfg) = load_config_strict_at(&p) {
+            let mut changed = false;
+            for k in &closed_keys {
+                if latest_cfg.checked.remove(k) {
+                    changed = true;
+                }
+            }
+            if changed {
+                let _ = save_config_at(&p, latest_cfg);
+            }
         }
     }
 
@@ -2458,5 +2805,67 @@ mod tests {
         assert!(png.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
         assert_eq!(u32::from_be_bytes([png[16], png[17], png[18], png[19]]), 4);
         assert_eq!(u32::from_be_bytes([png[20], png[21], png[22], png[23]]), 4);
+    }
+
+    #[test]
+    fn partition_merges_wechatappex_without_double_count_and_keeps_launched_browser_separate() {
+        // 模拟真机场景：
+        // - Weixin.exe (PID 100, 460 MB) 拉起 2 个 WeChatAppEx.exe (PID 101/102, 各 2.13 GB，其中 102 打开了小程序窗口)
+        // - 用户在微信内点击网页链接拉起了外部 Chrome (PID 200, 800 MB) 及 Chrome 渲染子进程 (PID 201, 500 MB)
+        let mut wx = fake_proc(100, 1, "Weixin.exe", Some(r"C:\Program Files\Tencent\Weixin\Weixin.exe"), 1000);
+        wx.private_bytes = 460 * 1024 * 1024;
+        let mut appex1 = fake_proc(
+            101,
+            100,
+            "WeChatAppEx.exe",
+            Some(r"C:\Users\demo\AppData\Roaming\Tencent\xwechat\XPlugin\WeChatAppEx.exe"),
+            1100,
+        );
+        appex1.private_bytes = 2130 * 1024 * 1024;
+        let mut appex2 = fake_proc(
+            102,
+            100,
+            "WeChatAppEx.exe",
+            Some(r"C:\Users\demo\AppData\Roaming\Tencent\xwechat\XPlugin\WeChatAppEx.exe"),
+            1200,
+        );
+        appex2.private_bytes = 2130 * 1024 * 1024;
+
+        let mut chrome = fake_proc(
+            200,
+            100,
+            "chrome.exe",
+            Some(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+            1500,
+        );
+        chrome.private_bytes = 800 * 1024 * 1024;
+        let mut chrome_tab = fake_proc(
+            201,
+            200,
+            "chrome.exe",
+            Some(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+            1600,
+        );
+        chrome_tab.private_bytes = 500 * 1024 * 1024;
+
+        let procs = vec![wx, appex1, appex2, chrome, chrome_tab];
+        let eligible: HashSet<u32> = [100, 101, 102, 200, 201].into_iter().collect();
+        let mut inv = WinInventory::default();
+        inv.visible.insert(100, vec![(1, "微信".into(), 500_000)]);
+        inv.visible.insert(102, vec![(2, "小程序".into(), 300_000)]);
+        inv.visible.insert(200, vec![(3, "Google Chrome".into(), 900_000)]);
+
+        let part = partition_processes_by_owner_key(&procs, &eligible, &inv, true);
+        // 必须只生成 Weixin 与 Chrome 两组，绝不能多出一组独立的 WeChatAppEx 重复计费
+        assert_eq!(part.len(), 2, "keys={:?}", part.keys().collect::<Vec<_>>());
+        let wx_grp = part.get(r"c:\program files\tencent\weixin\weixin.exe").unwrap();
+        assert_eq!(wx_grp.len(), 3, "微信应合并自身与两个 WeChatAppEx 子进程");
+        let wx_mb: u64 = wx_grp.iter().map(|p| p.private_bytes / (1024 * 1024)).sum();
+        assert_eq!(wx_mb, 460 + 2130 + 2130);
+
+        let ch_grp = part
+            .get(r"c:\program files\google\chrome\application\chrome.exe")
+            .unwrap();
+        assert_eq!(ch_grp.len(), 2, "微信拉起的外部独立浏览器应保持独立分组");
     }
 }

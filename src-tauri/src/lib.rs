@@ -1,25 +1,27 @@
 mod agents;
 mod booster;
 mod chat;
+mod deep;
 mod diagnose;
 mod exec;
 mod job;
 mod journal;
 mod locks;
+mod logger;
 mod model;
-mod mover;
-mod organize;
 mod scan;
 mod settings;
+mod startup;
+mod updater;
 mod util;
 mod win;
 
 use model::{
     AgentInfo, AppInfo, BoostReport, BoosterConfig, BoosterSnapshot, ChatMsg, ChatReply,
-    ChatStreamEvent, DirMeasure, DiskDiagnoseResult, DiskInfo, DiskTreeResult, DupGroup,
-    DupScanResult, ExtractProposalsResult, FrozenJob, JobItem, JobResult, JournalEntry, MemStatus,
-    MovePreflight, MoveRecord, OrganizeBatch, OrganizePlan, Plan, ProbeResult, Proposal,
-    ScanProgress, ScanResult, Settings, StartupItem, UndoResult,
+    ChatStreamEvent, DeepScanResult, DirMeasure, DiskDiagnoseResult, DiskInfo,
+    ExtractProposalsResult, FrozenJob, JobItem, JobResult, JournalEntry, MemStatus, Plan,
+    ProbeResult, Proposal, ScanProgress, ScanResult, Settings, StartupItem, UpdateApplyResult,
+    UpdateCheckResult,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -30,7 +32,6 @@ use tauri::Emitter;
 static TRAY_READY: AtomicBool = AtomicBool::new(false);
 static LAST_BOOSTER_SHOW_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_BOOSTER_HIDE_MS: AtomicU64 = AtomicU64::new(0);
-static BOOSTER_TRIM_BUSY: AtomicBool = AtomicBool::new(false);
 
 fn lock_or_recover<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -55,7 +56,12 @@ extern "system" {
         lp_name: *const u16,
     ) -> *mut std::ffi::c_void;
     fn SetEvent(h_event: *mut std::ffi::c_void) -> i32;
-    fn WaitForSingleObject(h_handle: *mut std::ffi::c_void, dw_milliseconds: u32) -> u32;
+    fn WaitForMultipleObjects(
+        n_count: u32,
+        lp_handles: *const *mut std::ffi::c_void,
+        b_wait_all: i32,
+        dw_milliseconds: u32,
+    ) -> u32;
     fn GetLastError() -> u32;
     fn CloseHandle(h_object: *mut std::ffi::c_void) -> i32;
 }
@@ -63,13 +69,26 @@ extern "system" {
 struct SingleInstanceGuard {
     mutex_handle: *mut std::ffi::c_void,
     wake_event: *mut std::ffi::c_void,
+    stop_event: *mut std::ffi::c_void,
+    wake_thread: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
 }
 unsafe impl Send for SingleInstanceGuard {}
 impl Drop for SingleInstanceGuard {
     fn drop(&mut self) {
         unsafe {
+            if !self.stop_event.is_null() {
+                SetEvent(self.stop_event);
+            }
+        }
+        if let Some(handle) = lock_or_recover(&self.wake_thread).take() {
+            let _ = handle.join();
+        }
+        unsafe {
             if !self.wake_event.is_null() {
                 CloseHandle(self.wake_event);
+            }
+            if !self.stop_event.is_null() {
+                CloseHandle(self.stop_event);
             }
             if !self.mutex_handle.is_null() {
                 CloseHandle(self.mutex_handle);
@@ -82,38 +101,52 @@ fn wide_z(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
-/// 单实例守卫：若 Cleaner 已常驻托盘，唤醒已有主窗口并退出重复启动的进程，防双托盘图标与并发写入冲突
-fn acquire_single_instance() -> Option<SingleInstanceGuard> {
+/// 单实例守卫：若 Cleara 已常驻托盘，唤醒已有主窗口并退出重复启动的进程；
+/// 若处于原地热更新重启（`--updated`），则短暂等待旧进程平稳退出并接管互斥锁。
+fn acquire_single_instance(wait_previous_exit: bool) -> Option<SingleInstanceGuard> {
     const ERROR_ALREADY_EXISTS: u32 = 183;
     const EVENT_MODIFY_STATE: u32 = 0x0002;
     let mutex_name = wide_z("Local\\Cleaner_SingleInstance_v1");
     let wake_name = wide_z("Local\\Cleaner_WakeMain_v1");
-    let h_mutex = unsafe { CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr()) };
-    if h_mutex.is_null() {
+    let max_tries = if wait_previous_exit { 30 } else { 1 };
+    for attempt in 0..max_tries {
+        let h_mutex = unsafe { CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr()) };
+        if h_mutex.is_null() {
+            return Some(SingleInstanceGuard {
+                mutex_handle: std::ptr::null_mut(),
+                wake_event: std::ptr::null_mut(),
+                stop_event: std::ptr::null_mut(),
+                wake_thread: Arc::new(Mutex::new(None)),
+            });
+        }
+        let last_err = unsafe { GetLastError() };
+        if last_err == ERROR_ALREADY_EXISTS {
+            unsafe {
+                CloseHandle(h_mutex);
+            }
+            if wait_previous_exit && attempt + 1 < max_tries {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                continue;
+            }
+            let ev = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, wake_name.as_ptr()) };
+            if !ev.is_null() {
+                unsafe {
+                    SetEvent(ev);
+                    CloseHandle(ev);
+                }
+            }
+            return None;
+        }
+        let h_wake = unsafe { CreateEventW(std::ptr::null(), 0, 0, wake_name.as_ptr()) };
+        let h_stop = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
         return Some(SingleInstanceGuard {
-            mutex_handle: std::ptr::null_mut(),
-            wake_event: std::ptr::null_mut(),
+            mutex_handle: h_mutex,
+            wake_event: h_wake,
+            stop_event: h_stop,
+            wake_thread: Arc::new(Mutex::new(None)),
         });
     }
-    let last_err = unsafe { GetLastError() };
-    if last_err == ERROR_ALREADY_EXISTS {
-        let ev = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, wake_name.as_ptr()) };
-        if !ev.is_null() {
-            unsafe {
-                SetEvent(ev);
-                CloseHandle(ev);
-            }
-        }
-        unsafe {
-            CloseHandle(h_mutex);
-        }
-        return None;
-    }
-    let h_event = unsafe { CreateEventW(std::ptr::null(), 0, 0, wake_name.as_ptr()) };
-    Some(SingleInstanceGuard {
-        mutex_handle: h_mutex,
-        wake_event: h_event,
-    })
+    None
 }
 
 fn now_millis() -> u64 {
@@ -179,37 +212,43 @@ fn toggle_booster_at(app: &tauri::AppHandle, anchor: Option<(i32, i32)>) {
 
 pub struct AppState {
     pub scan: Mutex<Option<ScanResult>>,
+    pub deep_scan: Mutex<Option<DeepScanResult>>,
     pub proposals: Mutex<Vec<Proposal>>,
     pub frozen_plans: Mutex<HashMap<String, FrozenJob>>,
-    pub dup_groups: Mutex<Vec<DupGroup>>,
-    pub organize_plans: Mutex<HashMap<String, OrganizePlan>>,
     pub mutation_lock: Arc<tokio::sync::Mutex<()>>,
+    pub booster_lock: Arc<tokio::sync::Mutex<()>>,
+    pub chat_cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
 }
 
 const MAX_CACHED_PLANS: usize = 8;
 
 const BUSY_ERR: &str = "当前已有另一项磁盘变更操作正在执行，请等待完成后再试";
+const BOOSTER_BUSY_ERR: &str = "正在整理后台内存或结束进程，请稍候再试";
 
-/// 仅在 debug 调试模式写本地诊断日志，避免正式版向 %TEMP% 持续追加无界日志
-#[cfg(debug_assertions)]
 pub fn log_line(msg: &str) {
-    use std::io::Write;
-    let p = std::env::temp_dir().join("cleaner-frontend.log");
-    if std::fs::symlink_metadata(&p).is_ok() && util::is_reparse_point(&p) {
-        return;
-    }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
-        let secs = util::now_secs();
-        let _ = writeln!(f, "[{}] {}", secs, msg);
-    }
+    logger::info(msg);
 }
-
-#[cfg(not(debug_assertions))]
-pub fn log_line(_msg: &str) {}
 
 #[tauri::command]
 fn frontend_log(msg: String) {
-    log_line(&format!("JS {}", msg));
+    logger::info(&format!("JS {}", msg));
+}
+
+#[tauri::command]
+fn log_dir() -> String {
+    logger::log_dir_string()
+}
+
+#[tauri::command]
+fn open_log_dir() -> Result<(), String> {
+    let dir = logger::log_dir();
+    if std::fs::create_dir_all(&dir).is_err() {
+        return Err("无法创建或访问日志目录".into());
+    }
+    if util::has_reparse_ancestor_or_self(&dir) {
+        return Err("日志目录路径包含重解析点，已拒绝打开".into());
+    }
+    win::open_in_explorer(&dir.to_string_lossy())
 }
 
 #[tauri::command]
@@ -223,11 +262,27 @@ fn relaunch_as_admin(app: tauri::AppHandle) -> Result<(), String> {
         return Ok(());
     }
     if tauri::is_dev() {
-        return Err("开发模式下请以管理员身份启动开发终端；正式打包版启动时会自动申请管理员权限。".into());
+        return Err("开发模式下请以管理员身份启动开发终端；正式打包版点此可按需提权（仅用于修改系统级启动项或深度回收内存，绝不用于删除系统盘文件）。".into());
     }
     win::relaunch_as_admin()?;
     app.exit(0);
     Ok(())
+}
+
+#[tauri::command]
+async fn get_autostart() -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(win::get_autostart_enabled)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn set_autostart(enabled: bool) -> Result<bool, String> {
+    let res = tauri::async_runtime::spawn_blocking(move || win::set_autostart_enabled(enabled))
+        .await
+        .map_err(|e| e.to_string())??;
+    logger::info(&format!("autostart set to {}", res));
+    Ok(res)
 }
 
 #[tauri::command]
@@ -265,6 +320,39 @@ async fn scan_all(
 #[tauri::command]
 fn get_last_scan(state: tauri::State<'_, AppState>) -> Option<ScanResult> {
     lock_or_recover(&state.scan).clone()
+}
+
+#[tauri::command]
+async fn scan_deep(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<DeepScanResult, String> {
+    let st = settings::load_strict()?;
+    let whitelist = st.whitelist;
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        deep::run_deep_scan(
+            &|name, done, total| {
+                let _ = app.emit(
+                    "deep-scan-progress",
+                    ScanProgress {
+                        done,
+                        total,
+                        name: name.to_string(),
+                    },
+                );
+            },
+            &whitelist,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    *lock_or_recover(&state.deep_scan) = Some(res.clone());
+    Ok(res)
+}
+
+#[tauri::command]
+fn get_last_deep_scan(state: tauri::State<'_, AppState>) -> Option<DeepScanResult> {
+    lock_or_recover(&state.deep_scan).clone()
 }
 
 #[tauri::command]
@@ -323,12 +411,22 @@ async fn detect_agents() -> Vec<AgentInfo> {
 
 #[tauri::command]
 async fn probe_endpoint(base_url: String, api_key: String) -> ProbeResult {
-    agents::probe(&base_url, &api_key).await
+    let effective_key = if api_key.trim().is_empty() {
+        match settings::load_strict() {
+            Ok(st) if !st.api_key.trim().is_empty() && !settings::endpoint_origin_changed(&st.base_url, &base_url) => {
+                st.api_key
+            }
+            _ => String::new(),
+        }
+    } else {
+        api_key
+    };
+    agents::probe(&base_url, &effective_key).await
 }
 
 #[tauri::command]
 fn get_settings() -> Settings {
-    settings::load()
+    settings::load_for_ui()
 }
 
 #[tauri::command]
@@ -341,11 +439,23 @@ fn save_settings(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     mut s: Settings,
-) -> Result<String, String> {
+) -> Result<Settings, String> {
     job::validate_delete_mode(&s.delete_mode)?;
+    s.update_mirror_url = updater::normalize_https_mirror(&s.update_mirror_url)?;
     if !matches!(
         s.mode.as_str(),
-        "auto" | "codex" | "claude" | "ollama" | "custom" | "offline"
+        "auto"
+            | "antigravity"
+            | "codex"
+            | "claude"
+            | "opencode"
+            | "workbuddy"
+            | "magpie"
+            | "ccswitch"
+            | "ollama"
+            | "lmstudio"
+            | "custom"
+            | "offline"
     ) {
         s.mode = if s.base_url.trim().is_empty() {
             "auto".into()
@@ -355,7 +465,9 @@ fn save_settings(
     }
     if s.mode == "custom" {
         util::validate_endpoint_url(&s.base_url)?;
-    } else if s.mode == "ollama" && !s.base_url.trim().is_empty() {
+    } else if matches!(s.mode.as_str(), "ollama" | "lmstudio" | "magpie" | "ccswitch")
+        && !s.base_url.trim().is_empty()
+    {
         util::validate_endpoint_url(&s.base_url)?;
     }
     let mut seen_ids: HashSet<String> = HashSet::new();
@@ -376,18 +488,17 @@ fn save_settings(
             }
             r.patterns = valid_patterns;
         }
-        if r.risk != "suggest" {
+        if !matches!(r.risk.as_str(), "safe" | "suggest" | "caution") {
             r.risk = "caution".into();
         }
         cleaned_rules.push(r);
     }
     s.custom_rules = cleaned_rules;
-    settings::save(&s)?;
-    let _ = app.emit("theme-changed", &s.theme);
+    let saved = settings::merge_and_save_from_ui(s)?;
+    let _ = app.emit("theme-changed", &saved.theme);
     // 保护配置变更后立即作废尚未执行的预览快照
     lock_or_recover(&state.frozen_plans).clear();
-    lock_or_recover(&state.organize_plans).clear();
-    Ok(settings::config_path())
+    Ok(saved)
 }
 
 /// 仅局部更新界面/模型偏好，绝不提交完整 Settings 快照，防止覆盖用户的白名单或自定义规则
@@ -413,7 +524,7 @@ fn patch_ui_prefs(
     if theme_updated {
         let _ = app.emit("theme-changed", &st.theme);
     }
-    Ok(st)
+    Ok(settings::sanitize_for_ui(st))
 }
 
 #[tauri::command]
@@ -426,13 +537,19 @@ fn clear_agent_proposals(state: tauri::State<'_, AppState>) {
 async fn plan_cleanup(
     state: tauri::State<'_, AppState>,
     items: Vec<JobItem>,
+    delete_mode_override: Option<String>,
 ) -> Result<Plan, String> {
     let st = settings::load_strict()?;
     let last_scan = lock_or_recover(&state.scan).clone();
+    let last_deep = lock_or_recover(&state.deep_scan).clone();
     let proposals = lock_or_recover(&state.proposals).clone();
-    let dup_groups = lock_or_recover(&state.dup_groups).clone();
 
-    // 严格核对每条前端入参必须源自后端已颁发的扫描条目、只读顾问建议或查重快照，绝不接受任意未审阅路径
+    let effective_mode = match delete_mode_override.as_deref().map(str::trim) {
+        Some(m) if !m.is_empty() => job::validate_delete_mode(m)?,
+        _ => st.delete_mode.clone(),
+    };
+
+    // 严格核对每条前端入参必须源自后端已颁发的扫描条目、深度扫描快照或只读顾问建议，绝不接受任意未审阅路径
     let mut verified_items: Vec<JobItem> = Vec::new();
     let mut rejected: Vec<(String, String)> = Vec::new();
     for it in items {
@@ -450,6 +567,21 @@ async fn plan_cleanup(
                     name: x.name.clone(),
                     cat: x.cat.clone(),
                     path: x.path.clone(),
+                    min_age_days: 0,
+                }),
+            "deep" | "deep_media" => last_deep
+                .as_ref()
+                .and_then(|ds| ds.items.iter().find(|x| x.id == it.id && !x.read_only))
+                .map(|x| JobItem {
+                    id: x.id.clone(),
+                    name: x.name.clone(),
+                    cat: if x.kind == "chat_media" {
+                        "deep_media".into()
+                    } else {
+                        "deep".into()
+                    },
+                    path: x.path.clone(),
+                    min_age_days: it.min_age_days,
                 }),
             "agent" => proposals
                 .iter()
@@ -459,32 +591,23 @@ async fn plan_cleanup(
                     name: p.name.clone(),
                     cat: "agent".into(),
                     path: p.path.clone(),
-                }),
-            "dup" => dup_groups
-                .iter()
-                .flat_map(|g| g.files.iter())
-                .find(|f| f.path.eq_ignore_ascii_case(&it.path))
-                .map(|f| JobItem {
-                    id: it.id.clone(),
-                    name: f.name.clone(),
-                    cat: "dup".into(),
-                    path: f.path.clone(),
+                    min_age_days: 0,
                 }),
             _ => Some(it.clone()),
         };
         match matched {
             Some(v) => verified_items.push(v),
-            None => rejected.push((it.path, "该条目不在当前后端已审阅的扫描/建议快照中，已拒绝".into())),
+            None => rejected.push((it.path, "该条目不在当前后端已审阅的扫描/建议快照中，或受保护只读，已拒绝".into())),
         }
     }
 
     let (mut plan, frozen) = tauri::async_runtime::spawn_blocking(move || {
-        job::build_frozen_plan(
+        job::build_frozen_plan_with_deep(
             &verified_items,
-            &st.delete_mode,
+            &effective_mode,
             &st.whitelist,
             &st.custom_rules,
-            &dup_groups,
+            last_deep.as_ref(),
         )
     })
     .await
@@ -539,9 +662,18 @@ async fn run_cleanup(
     })
     .await
     .map_err(|e| e.to_string())??;
-    if !cleaned_agent_ids.is_empty() && res.error.is_empty() {
-        lock_or_recover(&state.proposals).retain(|p| !cleaned_agent_ids.contains(&p.id));
+    if res.error.is_empty() {
+        if !cleaned_agent_ids.is_empty() {
+            lock_or_recover(&state.proposals).retain(|p| !cleaned_agent_ids.contains(&p.id));
+        }
+        sync_cached_scans_after_cleanup(&state, &res);
     }
+    logger::info(&format!(
+        "cleanup done: freed={} files={} failed={}",
+        util::fmt_size(res.deleted_bytes),
+        res.deleted_files,
+        res.failed.len()
+    ));
     Ok(res)
 }
 
@@ -566,13 +698,28 @@ fn journal_path() -> String {
 }
 
 #[tauri::command]
-async fn locks_for_item(id: String, cat: String, path: String) -> Result<Vec<String>, String> {
+async fn locks_for_item(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    cat: String,
+    path: String,
+) -> Result<Vec<String>, String> {
     let st = settings::load_strict()?;
+    let deep_item = if cat == "deep" || cat == "deep_media" {
+        lock_or_recover(&state.deep_scan)
+            .as_ref()
+            .and_then(|ds| ds.items.iter().find(|x| x.id == id).cloned())
+    } else {
+        None
+    };
     tauri::async_runtime::spawn_blocking(move || {
-        let files = scan::files_for_item_with_rules(&id, &cat, &path, &st.whitelist, &st.custom_rules);
+        let files = if let Some(ref di) = deep_item {
+            deep::files_for_deep_item(di, 0, &st.whitelist, Some(200))
+        } else {
+            scan::files_for_item_limited(&id, &cat, &path, &st.whitelist, &st.custom_rules, Some(200))
+        };
         let paths: Vec<String> = files
             .iter()
-            .take(200)
             .filter_map(|(p, _)| util::strict_path_string(p))
             .collect();
         locks::processes_using(&paths)
@@ -581,28 +728,21 @@ async fn locks_for_item(id: String, cat: String, path: String) -> Result<Vec<Str
     .map_err(|e| e.to_string())
 }
 
+struct CancelCleanup<'a> {
+    map: &'a Mutex<HashMap<String, Arc<AtomicBool>>>,
+    req_id: String,
+}
+impl Drop for CancelCleanup<'_> {
+    fn drop(&mut self) {
+        lock_or_recover(self.map).remove(&self.req_id);
+    }
+}
+
 #[tauri::command]
-async fn chat_send(
-    state: tauri::State<'_, AppState>,
-    messages: Vec<ChatMsg>,
-) -> Result<ChatReply, String> {
-    let st = settings::load_strict()?;
-    let scan = lock_or_recover(&state.scan).clone();
-    let reply = chat::chat(messages, &st, scan).await?;
-    if let Some(ref sc) = reply.updated_scan {
-        *lock_or_recover(&state.scan) = Some(sc.clone());
+fn chat_cancel(state: tauri::State<'_, AppState>, request_id: String) {
+    if let Some(flag) = lock_or_recover(&state.chat_cancels).get(&request_id) {
+        flag.store(true, Ordering::Relaxed);
     }
-    if !reply.proposals.is_empty() {
-        let mut store = lock_or_recover(&state.proposals);
-        for p in &reply.proposals {
-            if let Some(existing) = store.iter_mut().find(|x| x.path.eq_ignore_ascii_case(&p.path)) {
-                *existing = p.clone();
-            } else {
-                store.push(p.clone());
-            }
-        }
-    }
-    Ok(reply)
 }
 
 #[tauri::command]
@@ -614,14 +754,21 @@ async fn chat_send_stream(
 ) -> Result<ChatReply, String> {
     let st = settings::load_strict()?;
     let scan = lock_or_recover(&state.scan).clone();
+    let deep_scan = lock_or_recover(&state.deep_scan).clone();
+    let cancel = Arc::new(AtomicBool::new(false));
+    lock_or_recover(&state.chat_cancels).insert(request_id.clone(), Arc::clone(&cancel));
+    let _cleanup = CancelCleanup {
+        map: &state.chat_cancels,
+        req_id: request_id.clone(),
+    };
     let rid = request_id.clone();
-    let reply = chat::chat_stream(messages, &st, scan, move |kind, payload, model| {
+    let reply = chat::chat_stream_cancellable(messages, &st, scan, deep_scan, cancel, move |kind, payload, model| {
         let _ = app.emit(
             "chat-stream",
             ChatStreamEvent {
                 request_id: rid.clone(),
                 kind: kind.to_string(),
-                text: if kind == "delta" { payload.to_string() } else { String::new() },
+                text: if kind == "delta" || kind == "status" { payload.to_string() } else { String::new() },
                 tool: if kind == "tool" { payload.to_string() } else { String::new() },
                 model: model.to_string(),
             },
@@ -630,6 +777,9 @@ async fn chat_send_stream(
     .await?;
     if let Some(ref sc) = reply.updated_scan {
         *lock_or_recover(&state.scan) = Some(sc.clone());
+    }
+    if let Some(ref ds) = reply.updated_deep_scan {
+        *lock_or_recover(&state.deep_scan) = Some(ds.clone());
     }
     if !reply.proposals.is_empty() {
         let mut store = lock_or_recover(&state.proposals);
@@ -665,96 +815,8 @@ async fn extract_chat_proposals(
 }
 
 #[tauri::command]
-async fn preflight_move(
-    app_name: String,
-    source_path: String,
-    target_drive: String,
-) -> Result<MovePreflight, String> {
-    let wl = settings::load_strict()?.whitelist;
-    tauri::async_runtime::spawn_blocking(move || {
-        mover::preflight(&app_name, &source_path, &target_drive, &wl)
-    })
-    .await
-    .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn execute_move(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-    app_name: String,
-    source_path: String,
-    target_drive: String,
-) -> Result<MoveRecord, String> {
-    let _guard = state.mutation_lock.try_lock().map_err(|_| BUSY_ERR.to_string())?;
-    let wl = settings::load_strict()?.whitelist;
-    tauri::async_runtime::spawn_blocking(move || {
-        mover::execute(&app_name, &source_path, &target_drive, &wl, &|p| {
-            let _ = app.emit("move-progress", p);
-        })
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-fn list_move_records() -> Vec<MoveRecord> {
-    mover::list_records()
-}
-
-#[tauri::command]
-async fn purge_move_backup(
-    state: tauri::State<'_, AppState>,
-    id: String,
-) -> Result<u64, String> {
-    let _guard = state.mutation_lock.try_lock().map_err(|_| BUSY_ERR.to_string())?;
-    let wl = settings::load_strict()?.whitelist;
-    tauri::async_runtime::spawn_blocking(move || mover::purge_backup(&id, &wl))
-        .await
-        .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-async fn revert_move(
-    state: tauri::State<'_, AppState>,
-    id: String,
-) -> Result<MoveRecord, String> {
-    let _guard = state.mutation_lock.try_lock().map_err(|_| BUSY_ERR.to_string())?;
-    let wl = settings::load_strict()?.whitelist;
-    tauri::async_runtime::spawn_blocking(move || mover::revert(&id, &wl))
-        .await
-        .map_err(|e| e.to_string())?
-}
-
-// ======================= 智能整理命令 =======================
-
-#[tauri::command]
-async fn scan_duplicates(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-    roots: Vec<String>,
-    min_mb: u64,
-) -> Result<DupScanResult, String> {
-    let wl = settings::load_strict()?.whitelist;
-    let res = tauri::async_runtime::spawn_blocking(move || {
-        organize::scan_duplicates(roots, min_mb, &wl, &|p| {
-            let _ = app.emit("organize-progress", p);
-        })
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-    *lock_or_recover(&state.dup_groups) = res.groups.clone();
-    Ok(res)
-}
-
-#[tauri::command]
-fn default_dup_roots() -> Vec<String> {
-    organize::default_dup_roots()
-}
-
-#[tauri::command]
 async fn list_startup_items() -> Result<Vec<StartupItem>, String> {
-    tauri::async_runtime::spawn_blocking(organize::list_startup_items)
+    tauri::async_runtime::spawn_blocking(startup::list_startup_items)
         .await
         .map_err(|e| e.to_string())
 }
@@ -766,78 +828,9 @@ async fn set_startup_enabled(
     enabled: bool,
 ) -> Result<StartupItem, String> {
     let _guard = state.mutation_lock.try_lock().map_err(|_| BUSY_ERR.to_string())?;
-    tauri::async_runtime::spawn_blocking(move || organize::set_startup_enabled(&id, enabled))
+    tauri::async_runtime::spawn_blocking(move || startup::set_startup_enabled(&id, enabled))
         .await
         .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-async fn preview_organize(
-    state: tauri::State<'_, AppState>,
-    target: String,
-    strategy: String,
-) -> Result<OrganizePlan, String> {
-    let wl = settings::load_strict()?.whitelist;
-    let plan = tauri::async_runtime::spawn_blocking(move || {
-        organize::preview_organize(&target, &strategy, &wl)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-    {
-        let mut cache = lock_or_recover(&state.organize_plans);
-        if cache.len() >= MAX_CACHED_PLANS {
-            if let Some(first_key) = cache.keys().next().cloned() {
-                cache.remove(&first_key);
-            }
-        }
-        cache.insert(plan.plan_id.clone(), plan.clone());
-    }
-    Ok(plan)
-}
-
-#[tauri::command]
-async fn apply_organize(
-    state: tauri::State<'_, AppState>,
-    plan_id: String,
-    selected_groups: Vec<String>,
-) -> Result<OrganizeBatch, String> {
-    let _guard = state.mutation_lock.try_lock().map_err(|_| BUSY_ERR.to_string())?;
-    let wl = settings::load_strict()?.whitelist;
-    let plan = lock_or_recover(&state.organize_plans)
-        .remove(&plan_id)
-        .ok_or_else(|| "归档预览不存在、已执行或因配置更新而失效，请先刷新预览".to_string())?;
-    tauri::async_runtime::spawn_blocking(move || {
-        organize::apply_frozen_organize(&plan, &selected_groups, &wl)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-fn list_organize_batches() -> Vec<OrganizeBatch> {
-    organize::list_organize_batches()
-}
-
-#[tauri::command]
-async fn undo_organize(
-    state: tauri::State<'_, AppState>,
-    batch_id: String,
-) -> Result<UndoResult, String> {
-    let _guard = state.mutation_lock.try_lock().map_err(|_| BUSY_ERR.to_string())?;
-    tauri::async_runtime::spawn_blocking(move || organize::undo_organize(&batch_id))
-        .await
-        .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-async fn scan_disk_tree(app: tauri::AppHandle, root: String) -> Result<DiskTreeResult, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        organize::scan_disk_tree(&root, &|p| {
-            let _ = app.emit("organize-progress", p);
-        })
-    })
-    .await
-    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -876,21 +869,21 @@ fn booster_mem() -> MemStatus {
 #[tauri::command]
 fn booster_set_checked(app: tauri::AppHandle, key: String, checked: bool) -> Result<BoosterConfig, String> {
     let cfg = booster::set_group_checked(&key, checked)?;
-    let _ = app.emit("booster-changed", ());
+    let _ = app.emit("booster-config-changed", &cfg);
     Ok(cfg)
 }
 
 #[tauri::command]
 fn booster_update_whitelist(app: tauri::AppHandle, key: String, add: bool) -> Result<BoosterConfig, String> {
     let cfg = booster::update_whitelist(&key, add)?;
-    let _ = app.emit("booster-changed", ());
+    let _ = app.emit("booster-config-changed", &cfg);
     Ok(cfg)
 }
 
 #[tauri::command]
 fn booster_save_config(app: tauri::AppHandle, cfg: BoosterConfig) -> Result<BoosterConfig, String> {
     let saved = booster::save_config(cfg)?;
-    let _ = app.emit("booster-changed", ());
+    let _ = app.emit("booster-config-changed", &saved);
     Ok(saved)
 }
 
@@ -902,18 +895,23 @@ fn booster_patch_options(
     deep_trim: bool,
 ) -> Result<BoosterConfig, String> {
     let saved = booster::patch_options(trim_memory, kill_tree, deep_trim)?;
-    let _ = app.emit("booster-changed", ());
+    let _ = app.emit("booster-config-changed", &saved);
     Ok(saved)
 }
 
 #[tauri::command]
 async fn booster_run(
     app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
     selected_keys: Option<Vec<String>>,
     trim_bg: bool,
     kill_tree: bool,
     deep_trim: bool,
 ) -> Result<BoostReport, String> {
+    let _guard = state
+        .booster_lock
+        .try_lock()
+        .map_err(|_| BOOSTER_BUSY_ERR.to_string())?;
     let rep = tauri::async_runtime::spawn_blocking(move || {
         booster::run_boost(selected_keys, trim_bg, kill_tree, deep_trim)
     })
@@ -930,7 +928,15 @@ async fn booster_run(
 }
 
 #[tauri::command]
-async fn booster_trim_group(app: tauri::AppHandle, key: String) -> Result<String, String> {
+async fn booster_trim_group(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    key: String,
+) -> Result<String, String> {
+    let _guard = state
+        .booster_lock
+        .try_lock()
+        .map_err(|_| BOOSTER_BUSY_ERR.to_string())?;
     let msg = tauri::async_runtime::spawn_blocking(move || booster::trim_group_memory(&key))
         .await
         .map_err(|e| e.to_string())??;
@@ -944,13 +950,206 @@ fn get_theme() -> String {
 }
 
 #[tauri::command]
+async fn check_update(mirror_override: Option<String>) -> Result<UpdateCheckResult, String> {
+    let saved = settings::load();
+    let mirror = mirror_override
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let eff = if !mirror.is_empty() {
+        mirror
+    } else {
+        saved.update_mirror_url
+    };
+    updater::check_for_updates(&eff).await
+}
+
+fn norm_sync_path(raw: &str) -> String {
+    let mut s = raw.trim().replace('/', "\\").to_ascii_lowercase();
+    if let Some((prefix, _)) = s.split_once('*') {
+        s = prefix.to_string();
+    }
+    while s.len() > 3 && s.ends_with('\\') {
+        s.pop();
+    }
+    s
+}
+
+fn path_covered_by_any(p: &str, cleaned_roots: &[String]) -> bool {
+    if p.len() < 4 || p.contains(';') || p.contains(',') {
+        return false;
+    }
+    cleaned_roots.iter().any(|root| {
+        p == root
+            || (p.len() > root.len()
+                && p.starts_with(root)
+                && p.as_bytes().get(root.len()) == Some(&b'\\'))
+    })
+}
+
+fn sync_cached_scans_after_cleanup(state: &AppState, res: &JobResult) {
+    let entry_map: HashMap<&str, &JournalEntry> =
+        res.entries.iter().map(|e| (e.item_id.as_str(), e)).collect();
+    if entry_map.is_empty() {
+        return;
+    }
+    let mut fully_cleaned_roots: Vec<String> = Vec::new();
+
+    if let Some(ref mut sc) = *lock_or_recover(&state.scan) {
+        for cat in &mut sc.categories {
+            let mut next_items = Vec::with_capacity(cat.items.len());
+            for mut it in cat.items.drain(..) {
+                if let Some(e) = entry_map.get(it.id.as_str()) {
+                    let freed_mb = (e.bytes as f64) / 1_048_576.0;
+                    let rem_mb = (it.mb - freed_mb).max(0.0);
+                    let rem_files = it.files.saturating_sub(e.files);
+                    if e.failed == 0 && (e.skipped == 0 || rem_mb < 1.0 || rem_files == 0) {
+                        let np = norm_sync_path(&it.path);
+                        if np.len() >= 4 && !np.contains(';') && !np.contains(',') {
+                            fully_cleaned_roots.push(np);
+                        }
+                        continue;
+                    }
+                    it.mb = rem_mb;
+                    it.files = rem_files.max(1);
+                    it.tot = util::fmt_size((rem_mb * 1_048_576.0) as u64);
+                }
+                next_items.push(it);
+            }
+            cat.items = next_items;
+        }
+        let junk: Vec<&model::ScanItem> = sc
+            .categories
+            .iter()
+            .filter(|c| c.group == 1)
+            .flat_map(|c| c.items.iter())
+            .filter(|it| !it.pending)
+            .collect();
+        sc.total_mb = junk.iter().map(|i| i.mb).sum();
+        sc.default_mb = junk.iter().filter(|i| i.default_on).map(|i| i.mb).sum();
+    }
+
+    if let Some(ref mut ds) = *lock_or_recover(&state.deep_scan) {
+        let mut next_deep = Vec::with_capacity(ds.items.len());
+        for mut it in ds.items.drain(..) {
+            if let Some(e) = entry_map.get(it.id.as_str()) {
+                let freed_mb = (e.bytes as f64) / 1_048_576.0;
+                let rem_mb = (it.mb - freed_mb).max(0.0);
+                let rem_files = it.files.saturating_sub(e.files);
+                if e.failed == 0 && (e.skipped == 0 || rem_mb < 1.0 || rem_files == 0) {
+                    if it.kind != "chat_media" {
+                        for r in &it.roots {
+                            let np = norm_sync_path(r);
+                            if np.len() >= 4 {
+                                fully_cleaned_roots.push(np);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                it.mb = rem_mb;
+                it.files = rem_files.max(1);
+                it.tot = util::fmt_size((rem_mb * 1_048_576.0) as u64);
+                if let Some(ref mut b) = it.age_buckets {
+                    b.all_bytes = b.all_bytes.saturating_sub(e.bytes);
+                    b.all_files = b.all_files.saturating_sub(e.files);
+                }
+            } else if !it.read_only && !fully_cleaned_roots.is_empty() {
+                let check_roots: Vec<String> = if !it.roots.is_empty() {
+                    it.roots.iter().map(|r| norm_sync_path(r)).collect()
+                } else {
+                    vec![norm_sync_path(&it.path)]
+                };
+                if !check_roots.is_empty()
+                    && check_roots
+                        .iter()
+                        .all(|r| path_covered_by_any(r, &fully_cleaned_roots))
+                {
+                    continue;
+                }
+            }
+            next_deep.push(it);
+        }
+        ds.items = next_deep;
+        ds.total_cleanable_mb = ds.items.iter().filter(|i| !i.read_only).map(|i| i.mb).sum();
+    }
+
+    if !fully_cleaned_roots.is_empty() {
+        if let Some(ref mut sc) = *lock_or_recover(&state.scan) {
+            for cat in &mut sc.categories {
+                cat.items.retain(|it| {
+                    let np = norm_sync_path(&it.path);
+                    !path_covered_by_any(&np, &fully_cleaned_roots)
+                });
+            }
+            let junk: Vec<&model::ScanItem> = sc
+                .categories
+                .iter()
+                .filter(|c| c.group == 1)
+                .flat_map(|c| c.items.iter())
+                .filter(|it| !it.pending)
+                .collect();
+            sc.total_mb = junk.iter().map(|i| i.mb).sum();
+            sc.default_mb = junk.iter().filter(|i| i.default_on).map(|i| i.mb).sum();
+        }
+    }
+}
+
+#[tauri::command]
+async fn download_and_apply_update(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    download_url: String,
+    expected_sha256: String,
+    file_name: String,
+    install_kind: String,
+    mirror_override: Option<String>,
+) -> Result<UpdateApplyResult, String> {
+    if state.mutation_lock.try_lock().is_err() {
+        return Err("当前正在执行清理或卸载任务，请等待完成后再更新升级".into());
+    }
+    let saved = settings::load();
+    let mirror = mirror_override.unwrap_or_default().trim().to_string();
+    let eff = if !mirror.is_empty() {
+        mirror
+    } else {
+        saved.update_mirror_url
+    };
+    let emit_app = app.clone();
+    let res = updater::download_and_apply_update(
+        &download_url,
+        &expected_sha256,
+        &file_name,
+        &install_kind,
+        &eff,
+        move |prog| {
+            let _ = emit_app.emit("update-progress", prog);
+        },
+    )
+    .await?;
+    if res.should_exit {
+        let exit_app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            let _ = try_exit_safely(&exit_app);
+        });
+    }
+    Ok(res)
+}
+
+#[tauri::command]
 async fn booster_kill_port(
     app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
     pid: u32,
     created_100ns: String,
     port: u16,
     kill_children: bool,
 ) -> Result<String, String> {
+    let _guard = state
+        .booster_lock
+        .try_lock()
+        .map_err(|_| BOOSTER_BUSY_ERR.to_string())?;
     let msg = tauri::async_runtime::spawn_blocking(move || {
         booster::kill_port_process(pid, &created_100ns, port, kill_children)
     })
@@ -979,6 +1178,7 @@ fn try_exit_safely(app: &tauri::AppHandle) -> bool {
     if let Some(st) = app.try_state::<AppState>() {
         if st.mutation_lock.try_lock().is_err() {
             show_main(app);
+            let _ = app.emit("app-busy", BUSY_ERR);
             return false;
         }
     }
@@ -995,43 +1195,58 @@ fn quit_app(app: tauri::AppHandle) -> Result<(), String> {
     }
 }
 
-/// 提权 worker 的对外入口（main.rs 在 --worker / --ops-worker 模式下调用）
-pub fn job_worker(job_path: &str, result_path: &str, expected_sha: &str, progress_path: Option<&str>) {
-    job::worker_entry(job_path, result_path, expected_sha, progress_path);
-}
-
-pub fn ops_worker(req_path: &str, res_path: &str, expected_sha: &str) {
-    mover::ops_worker_entry(req_path, res_path, expected_sha);
-}
-
 pub fn run() {
-    let Some(instance_guard) = acquire_single_instance() else {
+    logger::install_panic_hook();
+    chat::cleanup_stale_ai_temp_dirs();
+    booster::clear_checked_on_startup();
+    let start_in_tray = std::env::args().any(|a| a.eq_ignore_ascii_case("--tray"));
+    let wait_prev_exit = std::env::args().any(|a| {
+        a.eq_ignore_ascii_case("--updated") || a.eq_ignore_ascii_case("--relaunch")
+    });
+    let Some(instance_guard) = acquire_single_instance(wait_prev_exit) else {
         return;
     };
+    updater::cleanup_old_executable();
     let wake_event_raw = instance_guard.wake_event as usize;
-    log_line("app start");
+    let stop_event_raw = instance_guard.stop_event as usize;
+    let wake_thread_slot = Arc::clone(&instance_guard.wake_thread);
+    log_line(&format!("app start (start_in_tray={})", start_in_tray));
     let builder = tauri::Builder::default()
         .manage(AppState {
             scan: Mutex::new(None),
+            deep_scan: Mutex::new(None),
             proposals: Mutex::new(Vec::new()),
             frozen_plans: Mutex::new(HashMap::new()),
-            dup_groups: Mutex::new(Vec::new()),
-            organize_plans: Mutex::new(HashMap::new()),
             mutation_lock: Arc::new(tokio::sync::Mutex::new(())),
+            booster_lock: Arc::new(tokio::sync::Mutex::new(())),
+            chat_cancels: Mutex::new(HashMap::new()),
         })
         .setup(move |app| {
             use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
             use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
             use tauri::{Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
-            if wake_event_raw != 0 {
+            if wake_event_raw != 0 && stop_event_raw != 0 {
                 let wake_handle = app.handle().clone();
-                std::thread::spawn(move || {
+                let jh = std::thread::spawn(move || {
                     const INFINITE: u32 = 0xFFFF_FFFF;
-                    let ev = wake_event_raw as *mut std::ffi::c_void;
-                    while unsafe { WaitForSingleObject(ev, INFINITE) } == 0 {
-                        show_main(&wake_handle);
+                    const WAIT_OBJECT_0: u32 = 0;
+                    let handles = [
+                        wake_event_raw as *mut std::ffi::c_void,
+                        stop_event_raw as *mut std::ffi::c_void,
+                    ];
+                    loop {
+                        let w = unsafe {
+                            WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE)
+                        };
+                        if w == WAIT_OBJECT_0 {
+                            show_main(&wake_handle);
+                        } else {
+                            // stop_event 触发或句柄异常，立即退出线程，避免悬空句柄
+                            break;
+                        }
                     }
                 });
+                *lock_or_recover(&wake_thread_slot) = Some(jh);
             }
             log_line(&format!("setup: is_dev={}", tauri::is_dev()));
             if let Some(w) = app.get_webview_window("main") {
@@ -1043,13 +1258,13 @@ pub fn run() {
                 let handle = app.handle().clone();
                 w.on_window_event(move |ev| {
                     if let WindowEvent::CloseRequested { api, .. } = ev {
+                        api.prevent_close();
                         if TRAY_READY.load(Ordering::Relaxed) && settings::load().minimize_to_tray {
-                            api.prevent_close();
                             if let Some(mw) = handle.get_webview_window("main") {
                                 let _ = mw.hide();
                             }
                         } else {
-                            handle.exit(0);
+                            let _ = try_exit_safely(&handle);
                         }
                     }
                 });
@@ -1114,22 +1329,29 @@ pub fn run() {
                         .on_menu_event(|app, ev| match ev.id().as_ref() {
                             "tray_booster" => toggle_booster_at(app, None),
                             "tray_quick_trim" => {
-                                if BOOSTER_TRIM_BUSY
-                                    .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                                    .is_ok()
-                                {
-                                    let h = app.clone();
-                                    std::thread::spawn(move || {
-                                        let rep = booster::run_boost(Some(vec![]), true, false, false);
-                                        if let Some(tray) = h.tray_by_id("cleaner-tray") {
-                                            let _ = tray.set_tooltip(Some(format!(
-                                                "Cleara · 内存 {}%（{}）",
-                                                rep.after_percent, rep.summary
-                                            )));
-                                        }
-                                        let _ = h.emit("booster-changed", ());
-                                        BOOSTER_TRIM_BUSY.store(false, Ordering::SeqCst);
-                                    });
+                                let lock = app
+                                    .try_state::<AppState>()
+                                    .map(|s| Arc::clone(&s.booster_lock));
+                                if let Some(lock) = lock {
+                                    if let Ok(guard) = lock.try_lock_owned() {
+                                        let h = app.clone();
+                                        tauri::async_runtime::spawn(async move {
+                                            let _g = guard;
+                                            if let Ok(rep) = tauri::async_runtime::spawn_blocking(|| {
+                                                booster::run_boost(Some(vec![]), true, false, false)
+                                            })
+                                            .await
+                                            {
+                                                if let Some(tray) = h.tray_by_id("cleaner-tray") {
+                                                    let _ = tray.set_tooltip(Some(format!(
+                                                        "Cleara · 内存 {}%（{}）",
+                                                        rep.after_percent, rep.summary
+                                                    )));
+                                                }
+                                                let _ = h.emit("booster-changed", ());
+                                            }
+                                        });
+                                    }
                                 }
                             }
                             "tray_main" => show_main(app),
@@ -1161,6 +1383,11 @@ pub fn run() {
                     }
                 }
             }
+
+            // 非 --tray 模式（或托盘初始化失败兜底）时正常显示主窗口；--tray 模式保持零闪窗后台驻留
+            if !start_in_tray || !TRAY_READY.load(Ordering::Relaxed) {
+                show_main(app.handle());
+            }
             Ok(())
         })
         .on_page_load(|_webview, payload| {
@@ -1169,6 +1396,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             scan_all,
             get_last_scan,
+            scan_deep,
+            get_last_deep_scan,
             list_disks,
             list_installed_apps,
             uninstall_app,
@@ -1182,8 +1411,8 @@ pub fn run() {
             save_settings,
             patch_ui_prefs,
             clear_agent_proposals,
-            chat_send,
             chat_send_stream,
+            chat_cancel,
             extract_chat_proposals,
             plan_cleanup,
             run_cleanup,
@@ -1192,20 +1421,8 @@ pub fn run() {
             journal_path,
             open_recycle_bin,
             locks_for_item,
-            preflight_move,
-            execute_move,
-            list_move_records,
-            purge_move_backup,
-            revert_move,
-            scan_duplicates,
-            default_dup_roots,
             list_startup_items,
             set_startup_enabled,
-            preview_organize,
-            apply_organize,
-            list_organize_batches,
-            undo_organize,
-            scan_disk_tree,
             diagnose_c_drive,
             open_system_tool,
             open_external_url,
@@ -1223,13 +1440,19 @@ pub fn run() {
             quit_app,
             is_elevated,
             relaunch_as_admin,
+            get_autostart,
+            set_autostart,
+            check_update,
+            download_and_apply_update,
+            log_dir,
+            open_log_dir,
             frontend_log
         ]);
 
     let app = match builder.build(tauri::generate_context!()) {
         Ok(a) => a,
         Err(e) => {
-            log_line(&format!("build() failed: {e}"));
+            logger::error(&format!("build() failed: {e}"));
             return;
         }
     };

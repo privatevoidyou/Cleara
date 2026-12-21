@@ -1,3 +1,4 @@
+import { useShallow } from 'zustand/react/shallow';
 import { useCountUp } from '../hooks';
 import { itemCleanedMb, LOCKED_CATS, useStore } from '../state/store';
 import { fmtBytes, fmtSize } from '../types';
@@ -15,14 +16,28 @@ export function TopBar() {
     cleanDoneIds,
     cleanItemStats,
     lastClean,
-    moveProgress,
-    organizeProgress,
     settings,
     startScan,
     resetDefault,
     openConfirm,
-    showSettings,
-  } = useStore();
+  } = useStore(
+    useShallow((s) => ({
+      scan: s.scan,
+      checked: s.checked,
+      progress: s.progress,
+      scanning: s.scanning,
+      planning: s.planning,
+      cleaning: s.cleaning,
+      cleanProgress: s.cleanProgress,
+      cleanDoneIds: s.cleanDoneIds,
+      cleanItemStats: s.cleanItemStats,
+      lastClean: s.lastClean,
+      settings: s.settings,
+      startScan: s.startScan,
+      resetDefault: s.resetDefault,
+      openConfirm: s.openConfirm,
+    })),
+  );
 
   const allEditable = scan
     ? scan.categories
@@ -49,7 +64,6 @@ export function TopBar() {
   const isIdle = !scan && !scanning;
   const isCleanDone = !isIdle && !scanning && !cleaning && !!lastClean && count === 0;
 
-  // 对原始 MB 连续插值，避免从 GB 递减跨过 1024 MB 到 MB 时出现数值回跳
   const shownMb = useCountUp(isIdle || scanning ? 0 : rawSelMb, cleaning ? 180 : 300);
   const clampedMb = shownMb < 0.05 ? 0 : shownMb;
   const useGb = clampedMb >= 1024;
@@ -60,7 +74,7 @@ export function TopBar() {
       : Math.round(clampedMb).toString();
   const permanent = (settings?.deleteMode ?? 'permanent') === 'permanent';
 
-  const busy = scanning || planning || cleaning || !!moveProgress || !!organizeProgress;
+  const busy = scanning || planning || cleaning;
   const indeterminate =
     planning ||
     (cleaning &&
@@ -70,15 +84,8 @@ export function TopBar() {
   let pct = 0;
   if (cleaning && cleanProgress && cleanProgress.totalFiles > 0) {
     pct = (cleanProgress.doneFiles / cleanProgress.totalFiles) * 100;
-  } else if (moveProgress) {
-    pct =
-      moveProgress.totalBytes > 0
-        ? (moveProgress.doneBytes / moveProgress.totalBytes) * 100
-        : (moveProgress.step / Math.max(1, moveProgress.totalSteps)) * 100;
   } else if (scanning) {
     pct = progress.total > 0 ? (progress.done / progress.total) * 100 : 12;
-  } else if (organizeProgress) {
-    pct = organizeProgress.total > 0 ? (organizeProgress.done / organizeProgress.total) * 100 : 50;
   }
 
   let kicker = '可安全释放空间';
@@ -115,7 +122,7 @@ export function TopBar() {
           )}
           <div className="hero-sub">
             {isIdle ? (
-              '先扫描回收站、临时文件与常用软件缓存，绝不触碰聊天记录与个人文件'
+              '3 秒快扫临时文件、回收站与常见网页缓存；跨盘清理微信/QQ 大图视频与大文件请点左侧「深度清理」'
             ) : scanning ? (
               <>
                 正在检查：{progress.name || '准备中'}（{progress.done} / {progress.total}）
@@ -163,14 +170,6 @@ export function TopBar() {
               重新扫描
             </LiquidButton>
           ) : null}
-          <LiquidButton
-            variant="glass"
-            size="md"
-            onClick={() => showSettings(true)}
-            disabled={planning || cleaning}
-          >
-            设置
-          </LiquidButton>
           {scanning ? (
             <LiquidButton variant="primary" size="md" disabled>
               扫描中…

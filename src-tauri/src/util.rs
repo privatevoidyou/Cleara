@@ -48,6 +48,7 @@ extern "system" {
         info: *mut ByHandleFileInformation,
     ) -> i32;
     fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+    fn RemoveDirectoryW(path: *const u16) -> i32;
     fn GetDriveTypeW(root: *const u16) -> u32;
     fn GetFullPathNameW(
         filename: *const u16,
@@ -55,7 +56,43 @@ extern "system" {
         buffer: *mut u16,
         file_part: *mut *mut u16,
     ) -> u32;
+    fn GetLongPathNameW(
+        short_path: *const u16,
+        long_path: *mut u16,
+        buffer_len: u32,
+    ) -> u32;
+    fn LocalFree(hmem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
 }
+
+#[repr(C)]
+struct DataBlob {
+    cb_data: u32,
+    pb_data: *mut u8,
+}
+
+#[link(name = "crypt32")]
+extern "system" {
+    fn CryptProtectData(
+        p_data_in: *const DataBlob,
+        sz_data_descr: *const u16,
+        p_optional_entropy: *const DataBlob,
+        pv_reserved: *mut std::ffi::c_void,
+        p_prompt_struct: *const std::ffi::c_void,
+        dw_flags: u32,
+        p_data_out: *mut DataBlob,
+    ) -> i32;
+    fn CryptUnprotectData(
+        p_data_in: *const DataBlob,
+        ppsz_data_descr: *mut *mut u16,
+        p_optional_entropy: *const DataBlob,
+        pv_reserved: *mut std::ffi::c_void,
+        p_prompt_struct: *const std::ffi::c_void,
+        dw_flags: u32,
+        p_data_out: *mut DataBlob,
+    ) -> i32;
+}
+
+const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
 
 #[link(name = "bcrypt")]
 extern "system" {
@@ -227,6 +264,160 @@ pub fn canonical_key(p: &Path) -> String {
     stripped.trim_end_matches('\\').to_lowercase()
 }
 
+/// 将 Windows 8.3 短路径解析为完整长路径（小写、去尾斜杠），用于防止 `PROGRA~1`/`DOCUME~1` 绕过守卫
+pub fn long_path_lower(p: &Path) -> Option<String> {
+    let w = wide_path_z(p);
+    let needed = unsafe { GetLongPathNameW(w.as_ptr(), std::ptr::null_mut(), 0) };
+    if needed == 0 || needed > 32768 {
+        return None;
+    }
+    let mut buf = vec![0u16; needed as usize + 1];
+    let len = unsafe { GetLongPathNameW(w.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+    if len == 0 || (len as usize) > buf.len() {
+        return None;
+    }
+    let s = String::from_utf16(&buf[..len as usize]).ok()?;
+    let stripped = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    Some(stripped.replace('/', "\\").trim_end_matches('\\').to_lowercase())
+}
+
+fn b64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((triple >> 6) & 0x3F) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(triple & 0x3F) as usize] as char } else { '=' });
+    }
+    out
+}
+
+fn b64_decode(input: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity((input.len() / 4) * 3);
+    let mut quad = [0u8; 4];
+    let mut qlen = 0usize;
+    let mut pad = 0usize;
+    for b in input.bytes() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if pad > 0 && b != b'=' {
+            return Err("密文 Base64 编码损坏".into());
+        }
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => {
+                pad += 1;
+                if pad > 2 || qlen < 2 {
+                    return Err("密文 Base64 填充无效".into());
+                }
+                0
+            }
+            _ => return Err("密文包含非法字符".into()),
+        };
+        quad[qlen] = val;
+        qlen += 1;
+        if qlen == 4 {
+            let n = ((quad[0] as u32) << 18)
+                | ((quad[1] as u32) << 12)
+                | ((quad[2] as u32) << 6)
+                | (quad[3] as u32);
+            out.push(((n >> 16) & 0xFF) as u8);
+            if pad < 2 {
+                out.push(((n >> 8) & 0xFF) as u8);
+            }
+            if pad == 0 {
+                out.push((n & 0xFF) as u8);
+            }
+            qlen = 0;
+        }
+    }
+    if qlen != 0 {
+        return Err("密文 Base64 长度不完整".into());
+    }
+    Ok(out)
+}
+
+/// 使用 Windows 当前用户级 DPAPI (`CryptProtectData`) 加密字符串，返回 Base64
+pub fn dpapi_encrypt_string(plain: &str) -> Result<String, String> {
+    if plain.is_empty() {
+        return Ok(String::new());
+    }
+    let mut bytes = plain.as_bytes().to_vec();
+    let in_blob = DataBlob {
+        cb_data: bytes.len() as u32,
+        pb_data: bytes.as_mut_ptr(),
+    };
+    let mut out_blob = DataBlob {
+        cb_data: 0,
+        pb_data: std::ptr::null_mut(),
+    };
+    let ok = unsafe {
+        CryptProtectData(
+            &in_blob,
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out_blob,
+        )
+    };
+    if ok == 0 || out_blob.pb_data.is_null() {
+        return Err(format!("DPAPI 加密失败：{}", std::io::Error::last_os_error()));
+    }
+    let enc = unsafe { std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize).to_vec() };
+    unsafe {
+        LocalFree(out_blob.pb_data as *mut std::ffi::c_void);
+    }
+    Ok(b64_encode(&enc))
+}
+
+/// 使用 Windows 当前用户级 DPAPI (`CryptUnprotectData`) 解密 Base64 密文
+pub fn dpapi_decrypt_string(enc_b64: &str) -> Result<String, String> {
+    if enc_b64.is_empty() {
+        return Ok(String::new());
+    }
+    let mut bytes = b64_decode(enc_b64)?;
+    let in_blob = DataBlob {
+        cb_data: bytes.len() as u32,
+        pb_data: bytes.as_mut_ptr(),
+    };
+    let mut out_blob = DataBlob {
+        cb_data: 0,
+        pb_data: std::ptr::null_mut(),
+    };
+    let ok = unsafe {
+        CryptUnprotectData(
+            &in_blob,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out_blob,
+        )
+    };
+    if ok == 0 || out_blob.pb_data.is_null() {
+        return Err(format!("DPAPI 解密失败：{}", std::io::Error::last_os_error()));
+    }
+    let plain_bytes =
+        unsafe { std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize).to_vec() };
+    unsafe {
+        LocalFree(out_blob.pb_data as *mut std::ffi::c_void);
+    }
+    String::from_utf8(plain_bytes).map_err(|_| "解密后的密钥不是合法 UTF-8".into())
+}
+
 pub fn is_cloud_attr(attrs: u32) -> bool {
     (attrs
         & (FILE_ATTRIBUTE_OFFLINE
@@ -240,12 +431,6 @@ pub fn is_reparse_point(p: &Path) -> bool {
     std::fs::symlink_metadata(p)
         .map(|md| (md.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
         .unwrap_or(true) // fail-closed：元数据不可读视为不可信
-}
-
-pub fn is_cloud_placeholder(p: &Path) -> bool {
-    std::fs::symlink_metadata(p)
-        .map(|md| is_cloud_attr(md.file_attributes()))
-        .unwrap_or(true)
 }
 
 /// 判断路径自身或其任意已存在祖先目录是否为重解析点（fail-closed）
@@ -276,6 +461,7 @@ pub fn has_reparse_ancestor_or_self(path: &Path) -> bool {
 }
 
 /// 对尚未创建终点的路径，检查其所有已存在祖先是否包含重解析点（fail-closed）
+#[allow(dead_code)]
 pub fn has_reparse_existing_ancestor(path: &Path) -> bool {
     let Some(s) = strict_path_string(path) else {
         return true;
@@ -439,13 +625,18 @@ pub fn safe_remove_dir_no_follow(dir: &Path) -> Result<(), String> {
     std::fs::remove_dir_all(dir).map_err(|e| format!("安全移除目录失败（如含只读或受占文件请在资源管理器中手动核对移除）：{e}"))
 }
 
-/// 仅解除 NTFS 目录联接并移除其空目录壳（绝不触碰目标目录内容）
+/// 单步原子移除 NTFS 目录联接壳本身（使用 Win32 RemoveDirectoryW，绝不触碰目标目录内容，无剥标签中间态）
 pub fn remove_reparse_dir_only(link: &Path) -> Result<(), String> {
-    let _ = junction::delete(link);
-    match std::fs::symlink_metadata(link) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Ok(_) => std::fs::remove_dir(link).map_err(|e| format!("移除目录联接空壳失败：{e}")),
-        Err(e) => Err(format!("校验目录联接移除失败：{e}")),
+    let w = wide_path_z(link);
+    let ok = unsafe { RemoveDirectoryW(w.as_ptr()) };
+    if ok != 0 {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    if err.kind() == std::io::ErrorKind::NotFound {
+        Ok(())
+    } else {
+        Err(format!("移除目录联接失败：{err}"))
     }
 }
 
@@ -607,37 +798,87 @@ impl DirStat {
     }
 }
 
+/// 预编译白名单匹配器：一次规范化所有白名单前缀，避免扫盘时对每个文件重复触发 `canonicalize` 内核风暴
+#[derive(Clone, Debug, Default)]
+pub struct WhitelistMatcher {
+    prefixes: Vec<String>,
+}
+
+impl WhitelistMatcher {
+    pub fn compile(whitelist: &[String]) -> Self {
+        let mut prefixes: Vec<String> = Vec::new();
+        for w in whitelist {
+            let wt = w.trim();
+            if wt.is_empty() {
+                continue;
+            }
+            let wp = Path::new(wt);
+            let w_norm = full_path_norm(wp)
+                .unwrap_or_else(|| wt.to_lowercase().replace('/', "\\").trim_end_matches('\\').to_string());
+            if !w_norm.is_empty() && !prefixes.contains(&w_norm) {
+                prefixes.push(w_norm);
+            }
+            if let Some(lp) = long_path_lower(wp) {
+                if !lp.is_empty() && !prefixes.contains(&lp) {
+                    prefixes.push(lp);
+                }
+            }
+            if wp.exists() {
+                let w_canon = canonical_key(wp);
+                if !w_canon.is_empty() && !prefixes.contains(&w_canon) {
+                    prefixes.push(w_canon);
+                }
+            }
+        }
+        Self { prefixes }
+    }
+
+    /// 快速路径前缀匹配（适用于已校验无重解析祖先的遍历子树，零额外内核句柄开销）
+    pub fn matches_fast(&self, path: &Path) -> bool {
+        if self.prefixes.is_empty() {
+            return false;
+        }
+        let norm = path
+            .to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_lowercase();
+        self.prefixes.iter().any(|w| path_has_component_prefix(&norm, w))
+    }
+
+    /// 完整匹配（含 `full_path_norm` 与 `canonical_key`，用于单路径校验与删除前确认）
+    pub fn matches_strict(&self, path: &Path) -> bool {
+        if self.prefixes.is_empty() {
+            return false;
+        }
+        if self.matches_fast(path) {
+            return true;
+        }
+        let p_norm = full_path_norm(path).unwrap_or_default();
+        if !p_norm.is_empty() && self.prefixes.iter().any(|w| path_has_component_prefix(&p_norm, w)) {
+            return true;
+        }
+        let p_canon = canonical_key(path);
+        self.prefixes.iter().any(|w| path_has_component_prefix(&p_canon, w))
+    }
+}
+
 /// 白名单：命中则永不扫描或修改（同时核对规范路径与 canonicalize 真实路径，按路径边界匹配）
 pub fn is_whitelisted(path: &Path, whitelist: &[String]) -> bool {
     if whitelist.is_empty() {
         return false;
     }
-    let p_norm = full_path_norm(path)
-        .unwrap_or_else(|| path.to_string_lossy().to_lowercase().replace('/', "\\").trim_end_matches('\\').to_string());
-    let p_canon = canonical_key(path);
-    whitelist.iter().any(|w| {
-        let wt = w.trim();
-        if wt.is_empty() {
-            return false;
-        }
-        let wp = Path::new(wt);
-        let w_norm = full_path_norm(wp)
-            .unwrap_or_else(|| wt.to_lowercase().replace('/', "\\").trim_end_matches('\\').to_string());
-        let w_canon = canonical_key(wp);
-        path_has_component_prefix(&p_norm, &w_norm)
-            || path_has_component_prefix(&p_canon, &w_canon)
-            || path_has_component_prefix(&p_canon, &w_norm)
-    })
+    WhitelistMatcher::compile(whitelist).matches_strict(path)
 }
 
-pub fn dir_stats(
+pub fn dir_stats_with_matcher(
     path: &Path,
     filter: &Filter,
     max_depth: usize,
-    whitelist: &[String],
+    matcher: &WhitelistMatcher,
 ) -> DirStat {
     let mut st = DirStat::default();
-    if has_reparse_ancestor_or_self(path) || is_in_sync_root(path) || is_whitelisted(path, whitelist) {
+    if has_reparse_ancestor_or_self(path) || is_in_sync_root(path) || matcher.matches_strict(path) {
         return st;
     }
     let now = SystemTime::now();
@@ -646,16 +887,19 @@ pub fn dir_stats(
         .follow_links(false)
         .follow_root_links(false)
         .into_iter()
-        .filter_entry(|e| !is_reparse_point(e.path()));
+        .filter_entry(|e| {
+            let ep = e.path();
+            !is_reparse_point(ep) && !matcher.matches_fast(ep) && !is_in_sync_root(ep)
+        });
     for entry in walker.filter_map(|e| e.ok()) {
         if !entry.file_type().is_file() || entry.path_is_symlink() {
             continue;
         }
         let ep = entry.path();
-        if strict_path_string(ep).is_none() || is_whitelisted(ep, whitelist) {
+        if strict_path_string(ep).is_none() {
             continue;
         }
-        let Ok(md) = std::fs::symlink_metadata(ep) else {
+        let Ok(md) = entry.metadata() else {
             continue;
         };
         if (md.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 || is_cloud_attr(md.file_attributes()) {
@@ -721,7 +965,41 @@ fn replace_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> 
     out
 }
 
-/// 大小写不敏感路径脱敏（替换 USERPROFILE 根目录与用户名）
+fn replace_path_segment_ci(haystack: &str, seg: &str, replacement: &str) -> String {
+    if seg.is_empty() {
+        return haystack.to_string();
+    }
+    let low_h = haystack.to_lowercase();
+    let low_s = seg.to_lowercase();
+    if low_h.len() != haystack.len() || low_s.len() != seg.len() {
+        return haystack.to_string();
+    }
+    let bytes = haystack.as_bytes();
+    let mut out = String::with_capacity(haystack.len());
+    let mut start = 0usize;
+    while let Some(rel) = low_h[start..].find(&low_s) {
+        let pos = start + rel;
+        let end = pos + low_s.len();
+        let left_sep = pos > 0 && matches!(bytes[pos - 1], b'\\' | b'/');
+        let right_ok = end == bytes.len()
+            || matches!(
+                bytes[end],
+                b'\\' | b'/' | b'"' | b'\'' | b' ' | b'\t' | b'\r' | b'\n' | b',' | b')' | b']'
+            );
+        if left_sep && right_ok {
+            out.push_str(&haystack[start..pos]);
+            out.push_str(replacement);
+            start = end;
+        } else {
+            out.push_str(&haystack[start..pos + 1]);
+            start = pos + 1;
+        }
+    }
+    out.push_str(&haystack[start..]);
+    out
+}
+
+/// 大小写不敏感路径脱敏（替换 USERPROFILE 根目录，并仅按路径组件边界替换用户名，绝不破坏短用户名对应的 JSON 语法或英文单词）
 pub fn redact(s: &str) -> String {
     let mut out = s.to_string();
     if let Ok(up) = std::env::var("USERPROFILE") {
@@ -732,23 +1010,51 @@ pub fn redact(s: &str) -> String {
     for key in ["USERNAME", "USER"] {
         if let Ok(v) = std::env::var(key) {
             if v.len() > 1 {
-                out = replace_case_insensitive(&out, &v, "<用户>");
+                out = replace_path_segment_ci(&out, &v, "<用户>");
             }
         }
     }
     out
 }
 
-/// 收集符合过滤条件的普通非重解析、非云端占位文件
-pub fn walk_files(
+/// 仅对 JSON 对象/数组中的字符串值做路径脱敏，绝不触碰 JSON 键名与布尔/数字字面量
+pub fn redact_json_value(v: &mut serde_json::Value) {
+    match v {
+        serde_json::Value::String(s) => {
+            *s = redact(s);
+        }
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                redact_json_value(item);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (_, val) in map.iter_mut() {
+                redact_json_value(val);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 收集符合过滤条件的普通非重解析、非云端占位文件（支持上限与额外跳过回调）
+pub fn walk_files_capped(
     path: &Path,
     filter: &Filter,
     max_depth: usize,
     whitelist: &[String],
+    limit: Option<usize>,
+    extra_skip: Option<&dyn Fn(&Path) -> bool>,
     out: &mut Vec<(PathBuf, u64)>,
 ) {
-    if has_reparse_ancestor_or_self(path) || is_in_sync_root(path) || is_whitelisted(path, whitelist) {
+    let matcher = WhitelistMatcher::compile(whitelist);
+    if has_reparse_ancestor_or_self(path) || is_in_sync_root(path) || matcher.matches_strict(path) {
         return;
+    }
+    if let Some(skip) = extra_skip {
+        if skip(path) {
+            return;
+        }
     }
     let now = SystemTime::now();
     let walker = WalkDir::new(path)
@@ -756,16 +1062,32 @@ pub fn walk_files(
         .follow_links(false)
         .follow_root_links(false)
         .into_iter()
-        .filter_entry(|e| !is_reparse_point(e.path()));
+        .filter_entry(|e| {
+            let ep = e.path();
+            if is_reparse_point(ep) || matcher.matches_fast(ep) || is_in_sync_root(ep) {
+                return false;
+            }
+            if let Some(skip) = extra_skip {
+                if skip(ep) {
+                    return false;
+                }
+            }
+            true
+        });
     for entry in walker.filter_map(|e| e.ok()) {
+        if let Some(max_n) = limit {
+            if out.len() >= max_n {
+                break;
+            }
+        }
         if !entry.file_type().is_file() || entry.path_is_symlink() {
             continue;
         }
         let ep = entry.path();
-        if strict_path_string(ep).is_none() || is_whitelisted(ep, whitelist) {
+        if strict_path_string(ep).is_none() {
             continue;
         }
-        let Ok(md) = std::fs::symlink_metadata(ep) else {
+        let Ok(md) = entry.metadata() else {
             continue;
         };
         if (md.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 || is_cloud_attr(md.file_attributes()) {
@@ -778,7 +1100,7 @@ pub fn walk_files(
     }
 }
 
-/// 仅允许本地回环地址使用明文 HTTP；远程端点强制 HTTPS（严格解析 authority，拒绝 userinfo `@` 伪装）
+/// 仅允许本地回环地址使用明文 HTTP；远程端点强制 HTTPS（严格解析 authority，校验端口与路径安全，阻断云元数据链路本地地址）
 pub fn validate_endpoint_url(url: &str) -> Result<(), String> {
     let raw = url.trim();
     if raw.is_empty()
@@ -798,9 +1120,20 @@ pub fn validate_endpoint_url(url: &str) -> Result<(), String> {
     };
     let authority_end = rest.find(&['/', '?', '#'][..]).unwrap_or(rest.len());
     let authority = &rest[..authority_end];
+    let path_part = &rest[authority_end..];
+    if path_part.split('/').any(|seg| seg == "..") {
+        return Err("端点路径包含不允许的 .. 跳转段".into());
+    }
     if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
         return Err("安全限制：端点地址缺少主机名或包含不允许的凭据/转义字符".into());
     }
+    let check_port = |p: &str| -> Result<(), String> {
+        let port: u16 = p.parse().map_err(|_| "端点端口不合法（需为 1–65535）".to_string())?;
+        if port == 0 {
+            return Err("端点端口不能为 0".into());
+        }
+        Ok(())
+    };
     let host = if let Some(after_lb) = authority.strip_prefix('[') {
         let Some(rb) = after_lb.find(']') else {
             return Err("IPv6 端点主机格式不合法".into());
@@ -810,19 +1143,22 @@ pub fn validate_endpoint_url(url: &str) -> Result<(), String> {
             let Some(p) = port_part.strip_prefix(':') else {
                 return Err("IPv6 端点端口格式不合法".into());
             };
-            if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
-                return Err("端点端口不合法".into());
-            }
+            check_port(p)?;
         }
         format!("[{}]", &after_lb[..rb])
     } else if let Some((h, p)) = authority.split_once(':') {
-        if h.is_empty() || p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
-            return Err("端点主机或端口格式不合法".into());
+        if h.is_empty() {
+            return Err("端点主机名不能为空".into());
         }
+        check_port(p)?;
         h.to_string()
     } else {
         authority.to_string()
     };
+    // 阻断链路本地 / 云元数据地址（169.254.0.0/16 与 fe80::/10）
+    if host.starts_with("169.254.") || host.starts_with("[fe80:") {
+        return Err("安全限制：禁止访问链路本地或云元数据地址".into());
+    }
     if !is_http {
         return Ok(());
     }
@@ -832,12 +1168,30 @@ pub fn validate_endpoint_url(url: &str) -> Result<(), String> {
     Err("安全限制：非本机地址必须使用 https:// 加密连接，避免凭据与路径摘要明文传输".into())
 }
 
-/// 校验路径是否在受保护的个人库或系统根目录下（exact_or_under=true 时拒绝整个子树）
-pub fn is_protected_root_or_library(raw_clean: &str, deny_descendants_of_user_libs: bool) -> bool {
-    let p = raw_clean.trim_end_matches('\\').to_lowercase();
+fn check_protected_norm(p: &str, deny_descendants_of_user_libs: bool) -> bool {
     let parts: Vec<&str> = p.split('\\').filter(|s| !s.is_empty()).collect();
-    if parts.len() < 4 {
+    if parts.len() < 2 {
         return true;
+    }
+    let sys_drv = std::env::var("SystemDrive")
+        .ok()
+        .filter(|s| s.len() == 2 && s.as_bytes()[1] == b':')
+        .unwrap_or_else(|| "C:".into())
+        .to_lowercase();
+    let is_sys_drive = parts[0] == "c:" || parts[0] == sys_drv;
+    // 系统盘拦截顶级根目录与用户家目录本身；非系统盘允许 2 级及以上具体文件或目录（如 D:\old.iso、D:\TempCache）
+    if is_sys_drive {
+        if parts.len() == 2
+            && matches!(
+                parts[1],
+                "windows" | "users" | "program files" | "program files (x86)" | "programdata"
+            )
+        {
+            return true;
+        }
+        if parts.len() == 3 && parts[1] == "users" {
+            return true;
+        }
     }
     const DENY_EXACT: &[&str] = &[
         "\\desktop",
@@ -859,43 +1213,87 @@ pub fn is_protected_root_or_library(raw_clean: &str, deny_descendants_of_user_li
         "\\contacts",
         "\\favorites",
         "\\saved games",
+        "\\.codex",
+        "\\.claude",
+        "\\.workbuddy-ai",
+        "\\.gemini",
+        "\\.opencode",
+        "\\.cc-switch",
+        "\\.config\\magpie",
+        "\\.config\\opencode",
     ];
     if DENY_EXACT.iter().any(|t| p.ends_with(t)) {
         return true;
     }
+    // 始终保护 Windows DPAPI 密钥库、系统证书、凭据保险箱、SSH/云密钥与 Cleara 自身配置目录
+    const PROTECTED_USER_SUBS: &[&str] = &[
+        "appdata\\roaming\\microsoft\\protect",
+        "appdata\\roaming\\microsoft\\crypto",
+        "appdata\\roaming\\microsoft\\credentials",
+        "appdata\\roaming\\microsoft\\systemcertificates",
+        "appdata\\local\\microsoft\\credentials",
+        "appdata\\local\\microsoft\\vault",
+        "appdata\\roaming\\cleaner",
+        "appdata\\local\\cleaner",
+        "appdata\\roaming\\cleara",
+        "appdata\\local\\cleara",
+        "appdata\\roaming\\io.github.privatevoidyou.cleara",
+        "appdata\\local\\io.github.privatevoidyou.cleara",
+        ".ssh",
+        ".gnupg",
+        ".aws",
+        ".kube",
+        ".azure",
+        ".gcloud",
+    ];
+    if parts.len() >= 4 && parts[1] == "users" {
+        let user_rel = parts[3..].join("\\");
+        if PROTECTED_USER_SUBS
+            .iter()
+            .any(|sub| path_has_component_prefix(&user_rel, sub))
+        {
+            return true;
+        }
+    }
     if deny_descendants_of_user_libs {
+        const PERSONAL_SUBS: &[&str] = &[
+            "desktop",
+            "documents",
+            "downloads",
+            "pictures",
+            "videos",
+            "music",
+            "onedrive",
+        ];
         let user_base = std::env::var("USERPROFILE")
             .unwrap_or_else(|_| r"C:\Users".into())
             .trim_end_matches('\\')
             .to_lowercase();
-        if path_has_component_prefix(&p, &user_base) {
-            const PERSONAL_SUBS: &[&str] = &[
-                "desktop",
-                "documents",
-                "downloads",
-                "pictures",
-                "videos",
-                "music",
-                "onedrive",
-                ".ssh",
-                ".gnupg",
-                ".aws",
-            ];
+        if path_has_component_prefix(p, &user_base) {
             for sub in PERSONAL_SUBS {
                 let full = format!("{}\\{}", user_base, sub);
-                if path_has_component_prefix(&p, &full) {
+                if path_has_component_prefix(p, &full) {
                     return true;
                 }
             }
         }
-        // 也按通用 \users\<name>\<lib> 拦截
-        if parts.len() >= 4 && parts[1] == "users" {
-            if matches!(
-                parts[3],
-                "desktop" | "documents" | "downloads" | "pictures" | "videos" | "music" | "onedrive" | ".ssh" | ".gnupg"
-            ) {
-                return true;
-            }
+        if parts.len() >= 4 && parts[1] == "users" && PERSONAL_SUBS.contains(&parts[3]) {
+            return true;
+        }
+    }
+    false
+}
+
+/// 校验路径是否在受保护的个人库、凭据库或系统根目录下（同时核对原始路径与 8.3 展开后的长路径）
+pub fn is_protected_root_or_library(raw_clean: &str, deny_descendants_of_user_libs: bool) -> bool {
+    let p = raw_clean.trim_end_matches('\\').replace('/', "\\").to_lowercase();
+    if check_protected_norm(&p, deny_descendants_of_user_libs) {
+        return true;
+    }
+    let path_obj = Path::new(raw_clean);
+    if let Some(lp) = long_path_lower(path_obj) {
+        if lp != p && check_protected_norm(&lp, deny_descendants_of_user_libs) {
+            return true;
         }
     }
     false
@@ -915,8 +1313,37 @@ mod tests {
         assert!(validate_endpoint_url("http://127.0.0.1:8080@evil.com/v1").is_err());
         assert!(validate_endpoint_url("http://localhost.evil.com/v1").is_err());
         assert!(validate_endpoint_url("http://192.168.1.2/v1").is_err());
+        assert!(validate_endpoint_url("https://169.254.169.254/latest").is_err());
+        assert!(validate_endpoint_url("https://api.example.com:99999/v1").is_err());
+        assert!(validate_endpoint_url("https://api.example.com/v1/../admin").is_err());
         assert!(validate_endpoint_url("https://user:pass@api.example.com/v1").is_err());
         assert!(validate_endpoint_url("https://api.example.com/v1?foo=bar").is_err());
         assert!(validate_endpoint_url("https://api.example.com/v1#frag").is_err());
+    }
+
+    #[test]
+    fn dpapi_encrypt_decrypt_roundtrip() {
+        let secret = "sk-test-cleara-dpapi-123456";
+        let enc = dpapi_encrypt_string(secret).unwrap();
+        assert!(!enc.is_empty());
+        assert_ne!(enc, secret);
+        let dec = dpapi_decrypt_string(&enc).unwrap();
+        assert_eq!(dec, secret);
+    }
+
+    #[test]
+    fn protects_dpapi_credentials_and_cleara_config() {
+        assert!(is_protected_root_or_library(r"C:\Users\Alice\AppData\Roaming\Microsoft\Protect\S-1-5-21", true));
+        assert!(is_protected_root_or_library(r"C:\Users\Alice\AppData\Roaming\Microsoft\Crypto\RSA", true));
+        assert!(is_protected_root_or_library(r"C:\Users\Alice\AppData\Roaming\cleaner\settings.json", true));
+        assert!(is_protected_root_or_library(r"C:\Users\Alice\.kube\config", true));
+    }
+
+    #[test]
+    fn redact_segment_does_not_corrupt_json_keywords() {
+        let out = replace_path_segment_ci(r#"{"id":"tr","ok":true,"path":"C:\Users\tr\AppData"}"#, "tr", "<用户>");
+        assert!(out.contains(r#""ok":true"#));
+        assert!(out.contains(r#""id":"tr""#));
+        assert!(out.contains(r"C:\Users\<用户>\AppData"));
     }
 }

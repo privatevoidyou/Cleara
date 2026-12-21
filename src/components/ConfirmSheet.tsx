@@ -1,22 +1,35 @@
 import { useEffect, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../state/store';
 import { fmtBytes } from '../types';
 import { Icon } from './Icons';
 import { LiquidButton } from './LiquidKit';
 
-/** 仅在勾选大文件 / 重复文件 / AI 推荐 / 谨慎项 / 回收站 / 自定义规则时弹出的一次性确认窗；点击开始清理后立即关闭并在主界面原地执行 */
+/** 勾选大文件 / AI 推荐 / 谨慎项 / 聊天媒体 / 回收站 / 自定义规则时弹出的高警示确认窗；把知情选择权清晰交给用户 */
 export function ConfirmSheet() {
   const {
     sheet,
     plan,
     pendingQueuedItems,
-    customJobItems,
     cleaning,
-    isElevated,
+    planning,
     error,
     setSheet,
     startClean,
-  } = useStore();
+    replanPendingAsRecycle,
+  } = useStore(
+    useShallow((s) => ({
+      sheet: s.sheet,
+      plan: s.plan,
+      pendingQueuedItems: s.pendingQueuedItems,
+      cleaning: s.cleaning,
+      planning: s.planning,
+      error: s.error,
+      setSheet: s.setSheet,
+      startClean: s.startClean,
+      replanPendingAsRecycle: s.replanPendingAsRecycle,
+    })),
+  );
   const [ack, setAck] = useState(false);
 
   useEffect(() => {
@@ -35,33 +48,34 @@ export function ConfirmSheet() {
   if (!sheet || !plan || cleaning) return null;
 
   const permanent = plan.deleteMode === 'permanent';
-  const needUac = plan.needsAdmin && !isElevated;
   const bigCount = plan.bigCount;
-  const dupCount = plan.dupCount;
+  const mediaCount = plan.mediaCount ?? 0;
 
-  const targetList: { id: string; name: string; path: string; highlight: boolean }[] =
-    customJobItems && customJobItems.length > 0
-      ? customJobItems.map((it) => ({
-          id: it.id,
-          name: it.name,
-          path: it.path,
-          highlight: true,
-        }))
-      : (pendingQueuedItems ?? []).map((it) => ({
-          id: it.id,
-          name: it.name,
-          path: it.path,
-          highlight:
-            it.id === 'sys_recycle' ||
-            it.cat === 'agent' ||
-            it.cat === 'big' ||
-            it.cat === 'dup' ||
-            it.risk === 'caution' ||
-            !it.defaultOn,
-        }));
-  const hasRecycleBin = targetList.some((it) => it.id === 'sys_recycle');
-  const shownTargets = targetList.filter((it) => it.highlight);
-  const needAck = plan.requiresAck || bigCount > 0 || dupCount > 0 || hasRecycleBin;
+  const targetList = (pendingQueuedItems ?? []).map((it) => ({
+    id: it.id,
+    name: it.name,
+    path: it.path,
+    why: it.why,
+    cat: it.cat,
+    risk: it.risk,
+    highlight:
+      it.id === 'sys_recycle' ||
+      it.cat === 'agent' ||
+      it.cat === 'big' ||
+      it.cat === 'deep_media' ||
+      it.risk === 'caution' ||
+      !it.defaultOn,
+  }));
+  const rawHasRecycle = targetList.some((it) => it.id === 'sys_recycle');
+  const recycleBlockedByMode =
+    rawHasRecycle && !permanent && targetList.some((it) => it.id !== 'sys_recycle');
+  const hasRecycleBin = rawHasRecycle && !recycleBlockedByMode;
+  const hasAgentOrCaution = targetList.some((it) => it.cat === 'agent' || it.risk === 'caution');
+  const shownTargets = targetList.filter(
+    (it) => it.highlight && !(recycleBlockedByMode && it.id === 'sys_recycle'),
+  );
+  const needAck =
+    plan.requiresAck || bigCount > 0 || mediaCount > 0 || hasRecycleBin || hasAgentOrCaution;
 
   return (
     <div className="sheet on" onClick={() => setSheet(false)}>
@@ -94,25 +108,26 @@ export function ConfirmSheet() {
               <b>{plan.files.toLocaleString()} 个</b>
             </div>
             <div>
-              <span>执行权限</span>
-              <b>{isElevated ? '管理员权限' : needUac ? '需授权一次' : '当前权限'}</b>
+              <span>安全边界</span>
+              <b>不碰 Windows 系统与个人文档</b>
             </div>
           </div>
 
           {shownTargets.length > 0 ? (
             <div className="sheet-targets">
               <div className="sheet-targets-head">
-                待核对目标（共 {shownTargets.length} 项）
+                请逐项核对用途与影响（共 {shownTargets.length} 项 · 删除选择权完全由你决定）
               </div>
               <ul>
-                {shownTargets.slice(0, 8).map((it) => (
+                {shownTargets.slice(0, 10).map((it) => (
                   <li key={`${it.id}-${it.path}`}>
                     <b>{it.name}</b>
+                    {it.why ? <span className="sheet-target-why">{it.why}</span> : null}
                     {it.path ? <code title={it.path}>{it.path}</code> : null}
                   </li>
                 ))}
-                {shownTargets.length > 8 ? (
-                  <li className="more">另有 {shownTargets.length - 8} 项未展开…</li>
+                {shownTargets.length > 10 ? (
+                  <li className="more">另有 {shownTargets.length - 10} 项未展开…</li>
                 ) : null}
               </ul>
             </div>
@@ -130,26 +145,44 @@ export function ConfirmSheet() {
               <li className="warn">
                 <Icon name="warn" />
                 <span>
-                  清理后将<b>立即释放磁盘空间</b>，删除的文件无法从回收站还原。
+                  当前为<b>彻底删除</b>模式，删除后立即释放空间且<b>无法从回收站还原</b>。
+                  {hasAgentOrCaution || bigCount > 0 || mediaCount > 0 ? (
+                    <>
+                      {' '}
+                      <button
+                        type="button"
+                        className="inline-link"
+                        disabled={planning}
+                        onClick={() => void replanPendingAsRecycle()}
+                      >
+                        改用移入回收站（可后悔找回）→
+                      </button>
+                    </>
+                  ) : null}
                 </span>
               </li>
             ) : (
               <li>
                 <Icon name="check" />
                 <span>
-                  文件将<b>移入系统回收站</b>，可在清空前自行还原。
+                  文件将<b>移入系统回收站</b>，确认无误后再清空，随时可以后悔还原。
+                  {recycleBlockedByMode
+                    ? '（为保护本次移入的可找回文件，系统回收站本次不会一并清空）'
+                    : ''}
                 </span>
               </li>
             )}
-            {needUac ? (
+            {mediaCount > 0 ? (
               <li className="warn">
                 <Icon name="shield" />
-                <span>本次包含系统缓存目录，点击后请在系统授权弹窗中点「是」；取消不会删除任何文件。</span>
+                <span>
+                  本次包含 <b>{mediaCount}</b> 项聊天图片/视频/接收文件或 AI 历史记忆；核心数据库与登录凭据已硬锁定绝不删除。
+                </span>
               </li>
             ) : null}
             <li>
               <Icon name="check" />
-              <span>正在被软件使用的文件会自动跳过，绝不强行关闭软件。</span>
+              <span>已硬封死 C:\Windows、Windows 内置组件与 SSH/DPAPI 凭据；占用文件自动跳过，绝不导致蓝屏。</span>
             </li>
             {plan.blocked.length > 0 ? (
               <li className="warn">
@@ -176,20 +209,18 @@ export function ConfirmSheet() {
               <span>
                 {hasRecycleBin ? (
                   <>我确认永久清空系统回收站中的全部文件，且不需要从中恢复任何数据。</>
-                ) : bigCount > 0 && dupCount > 0 ? (
+                ) : mediaCount > 0 ? (
                   <>
-                    我确认删除 <b>{bigCount}</b> 个大文件与 <b>{dupCount}</b> 个重复副本，已核对用途并保留原件。
+                    我已核对上方 <b>{mediaCount}</b> 项聊天媒体/历史记录
+                    {bigCount > 0 ? `及 ${bigCount} 项大文件/旧安装包` : ''}的用途与影响，确认执行
+                    {permanent ? '彻底删除' : '移入回收站'}。
                   </>
                 ) : bigCount > 0 ? (
                   <>
-                    我确认删除 <b>{bigCount}</b> 个超过 500 MB 的个人大文件，已核对用途。
-                  </>
-                ) : dupCount > 0 ? (
-                  <>
-                    我确认删除 <b>{dupCount}</b> 个选中的重复副本文件，每组均已保留原件。
+                    我确认删除 <b>{bigCount}</b> 个大文件或旧安装包，已核对用途与影响。
                   </>
                 ) : (
-                  <>我已核对上方目标与路径，确认继续执行。</>
+                  <>我已看清上方每一项的用途说明与路径，确认自愿执行{permanent ? '彻底删除' : '移入回收站'}。</>
                 )}
               </span>
             </button>

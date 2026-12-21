@@ -6,6 +6,11 @@ export function useCountUp(value: number, dur = 420) {
   const cur = useRef(value);
   useEffect(() => {
     const from = cur.current;
+    if (Math.abs(value - from) < 1e-6 || dur <= 0) {
+      cur.current = value;
+      setShown(value);
+      return;
+    }
     const t0 = performance.now();
     let raf = 0;
     const tick = (now: number) => {

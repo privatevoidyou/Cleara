@@ -1,5 +1,6 @@
-// 推理强度滑杆数学逻辑自测：node --experimental-strip-types scripts/test-effort.ts
-import { levelPosition, nearestIndex, ratioFromClientX } from '../src/lib/effort.ts';
+// 推理强度滑杆与物理动效数学逻辑自测：node --experimental-strip-types scripts/test-effort.ts
+import { levelPosition, magneticRatio, nearestIndex, ratioFromClientX } from '../src/lib/effort.ts';
+import { stepSpring, stretchFromVelocity, tiltFromPointer } from '../src/lib/motion.ts';
 
 let fail = 0;
 function eq(name: string, got: number, want: number) {
@@ -58,6 +59,62 @@ if (bad > 0) {
   console.log(`FAIL 吸附偏差超过半档，共 ${bad} 处`);
 } else {
   console.log('ok   吸附偏差始终在该档数的半档以内（2~8 档全扫）');
+}
+
+// 阻尼弹簧必须在有限步内收敛到目标且无 NaN/发散
+let sp = { pos: 0, vel: 0 };
+let settledAt = -1;
+for (let step = 0; step < 240; step++) {
+  const n = stepSpring(sp, 3, 1 / 60);
+  sp = { pos: n.pos, vel: n.vel };
+  if (n.settled) {
+    settledAt = step;
+    break;
+  }
+}
+if (settledAt < 0 || Math.abs(sp.pos - 3) > 1e-6) {
+  fail++;
+  console.log(`FAIL 弹簧未收敛: pos=${sp.pos}, settledAt=${settledAt}`);
+} else {
+  console.log(`ok   阻尼弹簧在第 ${settledAt} 帧丝滑收敛到目标位`);
+}
+
+// 速度拉伸保持体积感且有安全上限
+const rest = stretchFromVelocity(0);
+eq('静止横向缩放', rest.sx, 1);
+eq('静止纵向缩放', rest.sy, 1);
+const fast = stretchFromVelocity(120, 0.2);
+if (!(fast.sx > 1.15 && fast.sx <= 1.2001 && fast.sy < 0.94 && fast.sy >= 0.89)) {
+  fail++;
+  console.log(`FAIL 高速液态拉伸越界: sx=${fast.sx}, sy=${fast.sy}`);
+} else {
+  console.log('ok   速度拉伸曲线有界且保持体积感');
+}
+
+// 3D 全息倾斜角严格受 maxDeg 约束
+const tEdge = tiltFromPointer(2.5, -2.5, 3.2);
+eq('右边缘倾角限幅', tEdge.ry, 3.2);
+eq('上边缘倾角限幅', tEdge.rx, 3.2);
+
+// 磁吸曲线保持端点不动、单调递增、在刻度附近向刻度轻微收敛
+eq('磁吸左端', magneticRatio(0, 4), 0);
+eq('磁吸右端', magneticRatio(1, 4), 1);
+eq('磁吸刻度点精准不动', magneticRatio(1 / 3, 4), 1 / 3);
+let monoOk = true;
+let prevMag = -1;
+for (let r = 0; r <= 1.0001; r += 0.01) {
+  const m = magneticRatio(r, 4);
+  if (m < prevMag - 1e-9) {
+    monoOk = false;
+    break;
+  }
+  prevMag = m;
+}
+if (!monoOk) {
+  fail++;
+  console.log('FAIL 磁吸曲线未保持单调递增');
+} else {
+  console.log('ok   磁吸阻尼曲线严格单调且刻度对齐');
 }
 
 console.log(fail === 0 ? '\n全部通过' : `\n${fail} 项失败`);

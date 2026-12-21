@@ -1,5 +1,6 @@
 use crate::util::FileIdentity;
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 /// 风险等级：safe / suggest / caution / ban
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -38,7 +39,7 @@ pub struct ScanResult {
     pub categories: Vec<Category>,
     pub total_mb: f64,
     pub default_mb: f64,
-    pub elapsed_ms: u128,
+    pub elapsed_ms: u64,
     pub scanned_paths: usize,
     pub truncated: bool,
 }
@@ -74,7 +75,6 @@ pub struct AppInfo {
     pub size_mb: f64,
     pub size_text: String,
     pub drive: String,
-    pub can_move: bool,
     #[serde(default)]
     pub can_uninstall: bool,
     #[serde(default)]
@@ -82,8 +82,6 @@ pub struct AppInfo {
     pub reason: String,
     #[serde(default)]
     pub source: String,
-    #[serde(default)]
-    pub is_junction: bool,
     #[serde(default)]
     pub estimated: bool,
 }
@@ -108,6 +106,12 @@ pub struct AgentInfo {
     pub detail: String,
     pub endpoint: String,
     pub models: Vec<String>,
+    #[serde(default)]
+    pub catalog: Vec<ModelInfo>,
+    #[serde(default)]
+    pub default_model: String,
+    #[serde(default)]
+    pub default_effort: String,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -119,6 +123,8 @@ pub struct ModelInfo {
     pub context: u64,
     pub reasoning: bool,
     pub reasoning_levels: Vec<String>,
+    #[serde(default)]
+    pub default_reasoning_level: String,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -170,12 +176,19 @@ fn default_delete_mode() -> String {
     "permanent".into()
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub mode: String,
     pub base_url: String,
+    #[serde(default)]
     pub api_key: String,
+    #[serde(default)]
+    pub has_api_key: bool,
+    #[serde(default)]
+    pub api_key_hint: String,
+    #[serde(default)]
+    pub clear_api_key: bool,
     pub model: String,
     #[serde(default)]
     pub reasoning_effort: String,
@@ -193,6 +206,24 @@ pub struct Settings {
     /// 关闭主窗口时是否隐藏到系统托盘以保持内存加速常驻
     #[serde(default = "default_true")]
     pub minimize_to_tray: bool,
+    /// 可选：Cloudflare R2 / Pages 国内加速更新镜像域名（HTTPS）
+    #[serde(default)]
+    pub update_mirror_url: String,
+}
+
+impl fmt::Debug for Settings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Settings")
+            .field("mode", &self.mode)
+            .field("base_url", &self.base_url)
+            .field("api_key", &if self.api_key.is_empty() { "" } else { "[REDACTED]" })
+            .field("has_api_key", &self.has_api_key)
+            .field("model", &self.model)
+            .field("delete_mode", &self.delete_mode)
+            .field("theme", &self.theme)
+            .field("minimize_to_tray", &self.minimize_to_tray)
+            .finish()
+    }
 }
 
 impl Default for Settings {
@@ -201,6 +232,9 @@ impl Default for Settings {
             mode: "auto".into(),
             base_url: String::new(),
             api_key: String::new(),
+            has_api_key: false,
+            api_key_hint: String::new(),
+            clear_api_key: false,
             model: String::new(),
             reasoning_effort: String::new(),
             delete_mode: default_delete_mode(),
@@ -210,6 +244,7 @@ impl Default for Settings {
             custom_rules: Vec::new(),
             theme: default_theme(),
             minimize_to_tray: true,
+            update_mirror_url: String::new(),
         }
     }
 }
@@ -264,6 +299,8 @@ pub struct ChatReply {
     pub uninstall_proposals: Vec<UninstallProposal>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_scan: Option<ScanResult>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_deep_scan: Option<DeepScanResult>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -305,6 +342,8 @@ pub struct JournalEntry {
     #[serde(default)]
     pub delete_mode: String,
     pub sample: Vec<String>,
+    #[serde(default)]
+    pub failed_sample: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -314,6 +353,9 @@ pub struct JobItem {
     pub name: String,
     pub cat: String,
     pub path: String,
+    /// 深度清理按时间筛选（天数，0 表示不限），仅对支持的条目生效
+    #[serde(default)]
+    pub min_age_days: u64,
 }
 
 /// 预览阶段冻结的单个普通文件记录（执行时严格核对唯一身份，绝不重新枚举）
@@ -326,16 +368,6 @@ pub struct FrozenFile {
     pub item_id: String,
     pub item_name: String,
     pub cat: String,
-    #[serde(default)]
-    pub dup_group: Option<String>,
-}
-
-/// 重复文件组的幸存副本断言：执行前验证至少一个未选副本仍存在且未变动
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct DupSurvivor {
-    pub path: String,
-    pub identity: FileIdentity,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -357,8 +389,6 @@ pub struct FrozenJob {
     pub recycle_items: u64,
     #[serde(default)]
     pub files: Vec<FrozenFile>,
-    #[serde(default)]
-    pub dup_survivors: std::collections::HashMap<String, Vec<DupSurvivor>>,
 }
 
 /// 清理过程中因占用、受系统保护或临时变动而温和跳过的条目
@@ -371,7 +401,7 @@ pub struct SkipEntry {
     pub kind: String,
 }
 
-/// 清理实时进度事件（主进程直接推送，或从一次性提权子进程只读快照转发）
+/// 清理实时进度事件
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct CleanProgress {
@@ -426,158 +456,117 @@ pub struct Plan {
     pub needs_admin: bool,
     pub requires_ack: bool,
     pub big_count: usize,
-    pub dup_count: usize,
+    #[serde(default)]
+    pub media_count: usize,
     pub blocked: Vec<(String, String)>,
     pub unsupported: Vec<String>,
 }
 
-// ======================= 软件搬家（NTFS Junction） =======================
+// ======================= 全盘深度清理 =======================
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
-pub struct MovePreflight {
-    pub ok: bool,
-    pub app_name: String,
-    pub source_path: String,
-    pub target_path: String,
-    pub target_drive: String,
-    pub target_fs: String,
-    pub source_bytes: u64,
-    pub source_files: u64,
-    pub required_bytes: u64,
-    pub free_bytes: u64,
-    pub needs_admin: bool,
-    pub is_already_junction: bool,
-    pub locked_by: Vec<String>,
-    pub blockers: Vec<String>,
-    pub warnings: Vec<String>,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct MoveRecord {
-    pub id: String,
-    pub app_name: String,
-    pub source_path: String,
-    pub target_path: String,
-    pub backup_path: String,
-    pub bytes: u64,
-    pub files: u64,
-    pub moved_at: u64,
-    /// observing | completed | reverted
-    pub status: String,
-    pub backup_exists: bool,
-    pub junction_valid: bool,
-    pub elevated: bool,
-    #[serde(default)]
-    pub sample_hashes: usize,
-    #[serde(default)]
-    pub target_volume_serial: u32,
-    #[serde(default)]
-    pub target_file_index: u64,
-    #[serde(default)]
-    pub backup_volume_serial: u32,
-    #[serde(default)]
-    pub backup_file_index: u64,
-    #[serde(default)]
-    pub reverted_backup_path: String,
-    #[serde(default)]
-    pub revert_note: String,
-}
-
-#[derive(Serialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct MoveProgress {
-    pub step: usize,
-    pub total_steps: usize,
-    pub label: String,
-    pub done_bytes: u64,
-    pub total_bytes: u64,
-    pub done_files: u64,
-    pub total_files: u64,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct MoveWorkerRequest {
-    /// execute | revert | purge | startup
-    pub action: String,
-    #[serde(default)]
-    pub app_name: String,
-    #[serde(default)]
-    pub source_path: String,
-    #[serde(default)]
-    pub target_drive: String,
-    #[serde(default)]
-    pub record: Option<MoveRecord>,
-    #[serde(default)]
-    pub whitelist: Vec<String>,
-    #[serde(default)]
-    pub startup_id: String,
-    #[serde(default)]
-    pub enabled: bool,
+pub struct DeepAgeBuckets {
+    pub all_bytes: u64,
+    pub all_files: u64,
+    pub d90_bytes: u64,
+    pub d90_files: u64,
+    pub d180_bytes: u64,
+    pub d180_files: u64,
+    pub d365_bytes: u64,
+    pub d365_files: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
-pub struct MoveWorkerResponse {
-    pub ok: bool,
-    pub error: String,
-    pub record: Option<MoveRecord>,
-    pub reclaimed_bytes: u64,
-    pub startup: Option<StartupItem>,
-}
-
-// ======================= 智能整理 =======================
-
-#[derive(Serialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct OrganizeProgress {
-    pub kind: String,
-    pub phase: String,
-    pub done: u64,
-    pub total: u64,
-    pub detail: String,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct DupFile {
+pub struct DeepRootStat {
     pub path: String,
-    pub name: String,
-    pub dir: String,
-    pub modified: String,
-    pub modified_ts: u64,
-    pub keep_suggested: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub identity: Option<FileIdentity>,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct DupGroup {
-    pub hash: String,
-    pub size_bytes: u64,
+    pub label: String,
+    pub bytes: u64,
+    pub files: u64,
     pub size_text: String,
-    pub wasted_bytes: u64,
-    pub files: Vec<DupFile>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
-pub struct DupScanResult {
-    pub roots: Vec<String>,
-    pub min_mb: u64,
-    pub groups: Vec<DupGroup>,
-    pub total_groups: usize,
-    pub duplicate_files: usize,
-    pub wasted_bytes: u64,
-    pub scanned_files: u64,
+pub struct DeepCleanItem {
+    pub id: String,
+    /// social | browser | media | game | netdisk | dev | big | other_app
+    pub group: String,
+    pub app_name: String,
+    /// cache | chat_media | installer | big_file | protected_db | game_body
+    pub kind: String,
+    pub drive: String,
+    pub name: String,
+    pub tot: String,
+    pub mb: f64,
+    pub files: u64,
+    pub risk: String,
+    pub path: String,
     #[serde(default)]
-    pub skipped_hardlinks: u64,
-    pub elapsed_ms: u128,
+    pub roots: Vec<String>,
+    #[serde(default)]
+    pub root_stats: Vec<DeepRootStat>,
+    #[serde(default)]
+    pub parent_group: String,
+    #[serde(default)]
+    pub extensions: Vec<String>,
+    #[serde(default)]
+    pub base_min_age_days: u64,
+    pub acc: String,
+    pub why: String,
+    pub read_only: bool,
+    pub prefer_recycle: bool,
+    #[serde(default)]
+    pub guide: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub age_buckets: Option<DeepAgeBuckets>,
+    #[serde(default)]
+    pub samples: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct DeepDriveSummary {
+    pub drive: String,
+    pub fs: String,
+    pub total_gb: f64,
+    pub free_gb: f64,
+    pub used_gb: f64,
+    pub cleanable_mb: f64,
+    pub safe_mb: f64,
+    pub media_mb: f64,
+    pub big_mb: f64,
+    pub protected_db_mb: f64,
+    pub item_count: usize,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct DeepGroupSummary {
+    pub id: String,
+    pub name: String,
+    pub cleanable_mb: f64,
+    pub protected_db_mb: f64,
+    pub item_count: usize,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct DeepScanResult {
+    pub items: Vec<DeepCleanItem>,
+    pub drives: Vec<DeepDriveSummary>,
+    pub groups: Vec<DeepGroupSummary>,
+    pub total_cleanable_mb: f64,
+    pub safe_cache_mb: f64,
+    pub chat_media_mb: f64,
+    pub big_files_mb: f64,
+    pub protected_db_mb: f64,
+    pub elapsed_ms: u64,
     pub truncated: bool,
 }
+
+// ======================= 开机启动项 =======================
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -593,92 +582,7 @@ pub struct StartupItem {
     pub target_exists: bool,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct OrganizeMove {
-    pub name: String,
-    pub from: String,
-    pub to: String,
-    pub group: String,
-    pub bytes: u64,
-    pub size_text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub identity: Option<FileIdentity>,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct OrganizeGroupSummary {
-    pub name: String,
-    pub count: usize,
-    pub bytes: u64,
-    pub size_text: String,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct OrganizePlan {
-    pub plan_id: String,
-    pub target: String,
-    pub target_path: String,
-    pub strategy: String,
-    pub total_files: usize,
-    pub total_bytes: u64,
-    pub skipped_count: usize,
-    pub groups: Vec<OrganizeGroupSummary>,
-    pub entries: Vec<OrganizeMove>,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct OrganizeBatch {
-    pub batch_id: String,
-    pub time: u64,
-    pub target_path: String,
-    pub strategy: String,
-    pub moved_count: usize,
-    pub total_bytes: u64,
-    pub undone: bool,
-    #[serde(default)]
-    pub created_dirs: Vec<String>,
-    pub entries: Vec<OrganizeMove>,
-}
-
-#[derive(Serialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct UndoResult {
-    pub restored: u64,
-    pub skipped: u64,
-    pub remaining: usize,
-    pub message: String,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct DiskNode {
-    pub name: String,
-    pub path: String,
-    pub bytes: u64,
-    pub size_text: String,
-    pub files: u64,
-    pub is_dir: bool,
-    pub share: f64,
-    pub children: Vec<DiskNode>,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct DiskTreeResult {
-    pub root: String,
-    pub total_bytes: u64,
-    pub total_text: String,
-    pub total_files: u64,
-    pub elapsed_ms: u128,
-    pub truncated: bool,
-    pub children: Vec<DiskNode>,
-}
-
-// ======================= 5. C 盘空间体检与增长追踪 =======================
+// ======================= C 盘空间体检与增长追踪 =======================
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -758,7 +662,7 @@ pub struct SnapshotDiffSummary {
 pub struct DiskDiagnoseResult {
     pub drive: String,
     pub scanned_at: u64,
-    pub elapsed_ms: u128,
+    pub elapsed_ms: u64,
     pub elevated: bool,
     pub truncated: bool,
     pub total_bytes: u64,
@@ -784,7 +688,7 @@ pub struct DiskDiagnoseResult {
     pub actions: Vec<DiagnoseAction>,
 }
 
-// ======================= 6. 内存加速（常驻托盘与进程整理） =======================
+// ======================= 内存加速（常驻托盘与进程整理） =======================
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase", default)]
@@ -894,4 +798,42 @@ pub struct BoostReport {
     pub before_percent: u32,
     pub after_percent: u32,
     pub summary: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheckResult {
+    pub current_version: String,
+    pub latest_version: String,
+    pub tag: String,
+    pub has_update: bool,
+    pub source: String,
+    pub source_label: String,
+    pub install_kind: String,
+    pub file_name: String,
+    pub download_url: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub notes: String,
+    pub published_at: String,
+    pub release_page: String,
+    pub fallback_used: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProgress {
+    pub phase: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub percent: u32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateApplyResult {
+    pub launched: bool,
+    pub should_exit: bool,
+    pub saved_path: String,
+    pub message: String,
 }

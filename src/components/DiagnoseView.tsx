@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { api } from '../api';
 import { normalizeTheme, SKINS } from '../lib/skins';
 import { useStore } from '../state/store';
@@ -107,7 +108,23 @@ export function DiagnoseView() {
     startScan,
     sendChat,
     toast_,
-  } = useStore();
+  } = useStore(
+    useShallow((s) => ({
+      diagnose: s.diagnose,
+      diagnosing: s.diagnosing,
+      diagnoseProgress: s.diagnoseProgress,
+      diagnoseError: s.diagnoseError,
+      isElevated: s.isElevated,
+      theme: s.theme,
+      scan: s.scan,
+      runDiagnose: s.runDiagnose,
+      relaunchAdmin: s.relaunchAdmin,
+      setCat: s.setCat,
+      startScan: s.startScan,
+      sendChat: s.sendChat,
+      toast_: s.toast_,
+    })),
+  );
 
   const [tab, setTab] = useState<SubTab>('actions');
   const [growthMode, setGrowthMode] = useState<GrowthMode>('recent');
@@ -172,7 +189,7 @@ export function DiagnoseView() {
         ? `（当前 ${e.sizeText}，近 30 天修改文件占用 ${fmtBytes(e.recent30dBytes)}）`
         : `（当前 ${e.sizeText}）`;
     sendChat(
-      `请帮我看看 C 盘里的「${e.name}」（路径：${e.path}）${extra}：为什么这么占空间？里面有没有可以安全删除或迁移的子目录，删了会有什么影响？`,
+      `请用大白话精简告诉我 C 盘里的「${e.name}」（路径：${e.path}）${extra}里哪些放心删、哪些建议删、哪些别碰，能删的直接放到左侧「AI 推荐」。`,
     );
   };
 
@@ -188,10 +205,11 @@ export function DiagnoseView() {
         const msg = await api.openSystemTool(act.actionTarget || act.actionKind);
         toast_(msg);
       } else if (act.actionKind === 'nav') {
-        const target = act.actionTarget as NavSection;
+        const raw = act.actionTarget === 'move' ? 'apps' : act.actionTarget;
+        const target = raw as NavSection;
         setCat(target);
         if (target === 'sys' && !scan) {
-          startScan();
+          void startScan();
         }
       } else if (act.actionKind === 'open_path' && act.actionTarget) {
         await api.openInExplorer(act.actionTarget);
@@ -423,29 +441,52 @@ export function DiagnoseView() {
                     <span className="diag-act-est">{act.estimateText}</span>
                   </div>
                   <p className="diag-act-why">{act.why}</p>
-                  {act.steps.length > 0 ? (
-                    <ol className="diag-steps">
-                      {act.steps.map((s, idx) => (
-                        <li key={idx}>{s}</li>
-                      ))}
-                    </ol>
-                  ) : null}
                   {act.command ? (
-                    <div className="diag-cmd-box">
-                      <code>{act.command}</code>
-                      <button
-                        type="button"
-                        className="mini-glass"
-                        onClick={() => copyCommand(act.id, act.command)}
-                      >
-                        <Icon name={copiedId === act.id ? 'check' : 'copy'} />
-                        {copiedId === act.id ? '已复制' : '复制命令'}
-                      </button>
-                    </div>
-                  ) : null}
-                  {act.commandHint ? (
-                    <div className="diag-cmd-hint">{act.commandHint}</div>
-                  ) : null}
+                    <details className="diag-adv-details">
+                      <summary>进阶手动命令行操作（普通用户无需操作，点击展开）</summary>
+                      <div className="diag-adv-body">
+                        {act.command.toLowerCase().includes('powercfg') ? (
+                          <div className="diag-cmd-warn">
+                            温馨提示：笔记本电脑建议保留休眠功能；关闭后合盖长时间放置可能增加耗电，且快速启动将一并停用。
+                          </div>
+                        ) : null}
+                        {act.steps.length > 0 ? (
+                          <ol className="diag-steps">
+                            {act.steps.map((s, idx) => (
+                              <li key={idx}>{s}</li>
+                            ))}
+                          </ol>
+                        ) : null}
+                        <div className="diag-cmd-box">
+                          <code>{act.command}</code>
+                          <button
+                            type="button"
+                            className="mini-glass"
+                            onClick={() => copyCommand(act.id, act.command)}
+                          >
+                            <Icon name={copiedId === act.id ? 'check' : 'copy'} />
+                            {copiedId === act.id ? '已复制' : '复制命令'}
+                          </button>
+                        </div>
+                        {act.commandHint ? (
+                          <div className="diag-cmd-hint">{act.commandHint}</div>
+                        ) : null}
+                      </div>
+                    </details>
+                  ) : (
+                    <>
+                      {act.steps.length > 0 ? (
+                        <ol className="diag-steps">
+                          {act.steps.map((s, idx) => (
+                            <li key={idx}>{s}</li>
+                          ))}
+                        </ol>
+                      ) : null}
+                      {act.commandHint ? (
+                        <div className="diag-cmd-hint">{act.commandHint}</div>
+                      ) : null}
+                    </>
+                  )}
                   {act.actionKind !== 'none' && act.actionLabel ? (
                     <div className="diag-act-foot">
                       <LiquidButton
@@ -464,8 +505,8 @@ export function DiagnoseView() {
                               act.actionTarget.toLowerCase().includes('edge\\user data') ||
                               act.actionTarget.toLowerCase().includes('chrome\\user data');
                             const prompt = isBrowser
-                              ? `请帮我排查「${act.actionTarget}」里各配置文件（Default / Profile 等）以及 Default\\IndexedDB 中体积最大、很久没改动的站点数据文件夹，按大小和最后修改时间列给我看；明确安全的缓存可直接加入左侧「AI 推荐」，旧站点数据等我挑完或确认后再加入（不要碰书签、密码和登录态）。`
-                              : `请帮我逐层检查「${act.actionTarget}」里占用较大的子目录和最后修改时间，告诉我哪些缓存或更新包能安全删除，确认安全的直接加入左侧「AI 推荐」（绝不碰聊天记录与个人文件）。`;
+                              ? `请帮我检查「${act.actionTarget}」里哪些网页缓存可以放心删，用大白话精简告诉我结论，能删的直接放到左侧「AI 推荐」（绝不碰书签、密码和登录态）。`
+                              : `请帮我检查「${act.actionTarget}」里哪些缓存或旧更新包能删，用大白话精简告诉我哪些放心删、哪些别碰，能删的直接放到左侧「AI 推荐」。`;
                             sendChat(prompt);
                           }}
                         >
@@ -630,12 +671,9 @@ export function DiagnoseView() {
                   <div>
                     <b>其他系统文件与未展开目录：{fmtBytes(diagnose.otherBytes)}</b>
                     <p>
-                      包含 Windows 核心程序文件、休眠/还原点未开放读取部分、小于 25 MB 的零散目录以及系统卷元数据。如需逐层钻取，可切到左侧「空间分布」。
+                      包含 Windows 核心程序文件、休眠/还原点未开放读取部分、小于 25 MB 的零散目录以及系统卷元数据。如需逐项深挖，可让右侧 AI 助手协助检查。
                     </p>
                   </div>
-                  <LiquidButton variant="glass" size="sm" onClick={() => setCat('treemap')}>
-                    打开空间分布
-                  </LiquidButton>
                 </div>
               ) : null}
             </div>

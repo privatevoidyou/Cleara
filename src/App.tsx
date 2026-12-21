@@ -3,10 +3,12 @@ import { api } from './api';
 import { BoosterView } from './components/BoosterView';
 import { ChatPanel } from './components/ChatPanel';
 import { ConfirmSheet } from './components/ConfirmSheet';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { Main } from './components/Main';
 import { SettingsPage } from './components/SettingsPage';
 import { Sidebar } from './components/Sidebar';
 import { TitleBar } from './components/TitleBar';
+import { ToastHost } from './components/ToastHost';
 import { applySkinToRoot, normalizeTheme } from './lib/skins';
 import { useStore } from './state/store';
 import type { ThemeId } from './types';
@@ -71,12 +73,14 @@ function BoosterPopupApp() {
   }, []);
 
   return (
-    <div className="app-root popup-mode">
-      <div className="app-backdrop" aria-hidden="true" />
-      <div className="app-window popup-window">
-        <BoosterView variant="popup" themeOverride={theme} />
+    <ErrorBoundary scope="booster-popup">
+      <div className="app-root popup-mode">
+        <div className="app-backdrop" aria-hidden="true" />
+        <div className="app-window popup-window">
+          <BoosterView variant="popup" themeOverride={theme} />
+        </div>
       </div>
-    </div>
+    </ErrorBoundary>
   );
 }
 
@@ -94,6 +98,7 @@ export default function App() {
 function MainApp() {
   const init = useStore((s) => s.init);
   const theme = useStore((s) => s.theme);
+  const hasOverlay = useStore((s) => s.scene === 'settings' || s.sheet);
   const started = useRef(false);
   useSuppressNativeContextMenu();
 
@@ -104,7 +109,7 @@ function MainApp() {
   useEffect(() => {
     if (started.current) return;
     started.current = true;
-    init();
+    void init();
   }, [init]);
 
   useEffect(() => {
@@ -120,11 +125,21 @@ function MainApp() {
       }).catch(() => {});
     };
     sub(api.onProgress((p) => useStore.setState({ progress: p })));
+    sub(api.onDeepProgress((p) => useStore.setState({ deepProgress: p })));
     sub(api.onCleanProgress((p) => useStore.getState().handleCleanProgress(p)));
     sub(api.onChatStream((ev) => useStore.getState().handleStreamEvent(ev)));
-    sub(api.onMoveProgress((p) => useStore.setState({ moveProgress: p })));
-    sub(api.onOrganizeProgress((p) => useStore.setState({ organizeProgress: p })));
     sub(api.onDiagnoseProgress((p) => useStore.setState({ diagnoseProgress: p })));
+    sub(api.onBoosterChanged(() => void useStore.getState().refreshMem()));
+    sub(
+      api.onThemeChanged((raw) => {
+        const next = normalizeTheme(raw);
+        if (useStore.getState().theme !== next) {
+          applySkinToRoot(next);
+          useStore.setState({ theme: next });
+        }
+      }),
+    );
+    sub(api.onAppBusy((msg) => useStore.getState().toast_(msg)));
     return () => {
       disposed = true;
       unsubs.forEach((fn) => fn());
@@ -132,18 +147,25 @@ function MainApp() {
   }, []);
 
   return (
-    <div className="app-root">
-      <div className="app-backdrop" aria-hidden="true" />
-      <div className="app-window">
-        <TitleBar />
-        <div className="app-body">
-          <Sidebar />
-          <Main />
-          <ChatPanel />
+    <ErrorBoundary scope="main-app">
+      <div className="app-root">
+        <div className="app-backdrop" aria-hidden="true" />
+        <div className={`app-window ${hasOverlay ? 'has-overlay' : ''}`}>
+          <TitleBar />
+          <div className="app-body">
+            <Sidebar />
+            <ErrorBoundary scope="main-view">
+              <Main />
+            </ErrorBoundary>
+            <ErrorBoundary scope="chat-panel">
+              <ChatPanel />
+            </ErrorBoundary>
+          </div>
         </div>
+        <ConfirmSheet />
+        <SettingsPage />
+        <ToastHost />
       </div>
-      <ConfirmSheet />
-      <SettingsPage />
-    </div>
+    </ErrorBoundary>
   );
 }
