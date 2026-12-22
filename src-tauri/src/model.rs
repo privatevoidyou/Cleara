@@ -677,6 +677,8 @@ pub struct StartupItem {
     pub enabled: bool,
     pub needs_admin: bool,
     pub target_exists: bool,
+    #[serde(default)]
+    pub impact_hint: String,
 }
 
 // ======================= C 盘空间体检与增长追踪 =======================
@@ -1053,5 +1055,31 @@ pub struct StartupCleanupResult {
     pub deleted_count: usize,
     pub skipped_admin_count: usize,
     pub failed: Vec<(String, String)>,
+    pub message: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct AppResidualDir {
+    pub id: String,
+    pub path: String,
+    /// "install_dir" | "appdata_cache" | "program_data"
+    pub kind: String,
+    pub kind_label: String,
+    pub size_bytes: u64,
+    pub size_text: String,
+    pub files: u64,
+    pub reason: String,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanAppResidualsResult {
+    pub deleted_files: u64,
+    pub freed_bytes: u64,
+    pub removed_dirs: usize,
+    pub skipped_count: u64,
+    pub failed_count: u64,
+    pub delete_mode: String,
     pub message: String,
 }

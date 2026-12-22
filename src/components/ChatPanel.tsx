@@ -1118,14 +1118,19 @@ export function ChatPanel() {
                 帮你看懂陌生目录、定位 C 盘暴涨原因或筛查可卸载软件。绝不自动删改任何文件，所有建议由你核对后决定。
               </p>
               {!active.connected ? (
-                <button
-                  type="button"
-                  className="ai-connect-cta"
-                  onClick={() => showSettings(true, 'agent')}
-                >
-                  <Icon name="spark" />
-                  <span>接入本机 AI 或配置云模型 →</span>
-                </button>
+                <>
+                  <p className="ai-offline-reassure">
+                    不接 AI 也 100% 免费畅用：左侧的一键清理、深度清理、内存加速、软件卸载与开机启动全部离线独立可用。
+                  </p>
+                  <button
+                    type="button"
+                    className="ai-connect-cta"
+                    onClick={() => showSettings(true, 'agent')}
+                  >
+                    <Icon name="spark" />
+                    <span>接入本机 AI 或配置云模型 →</span>
+                  </button>
+                </>
               ) : null}
             </div>
             <div className="ai-starter-grid">

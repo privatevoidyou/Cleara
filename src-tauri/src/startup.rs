@@ -289,6 +289,93 @@ fn classify_startup_category(
     "app"
 }
 
+/// 用大白话向普通用户解释「把这个开机启动项关掉会怎样」，消除不敢关的心理顾虑
+fn startup_impact_hint(
+    name: &str,
+    display_name: &str,
+    exe_path: &str,
+    cmd: &str,
+    category: &str,
+    duplicate: bool,
+    protected: bool,
+    protected_reason: &str,
+) -> String {
+    if category == "orphan" {
+        return "软件已被卸载，只剩无效开机记录，可放心彻底清除".into();
+    }
+    if protected {
+        if !protected_reason.trim().is_empty() {
+            return protected_reason.to_string();
+        }
+        return "系统核心或安全/硬件驱动组件，建议保持开启".into();
+    }
+    if duplicate {
+        return "同一软件重复登记了开机自启，只保留一个开启即可".into();
+    }
+    if category == "security" {
+        return "安全防护或硬件驱动托盘，一般建议保持开启".into();
+    }
+    let text = format!(
+        "{} {} {} {}",
+        name.to_ascii_lowercase(),
+        display_name.to_ascii_lowercase(),
+        exe_path.to_ascii_lowercase(),
+        cmd.to_ascii_lowercase()
+    );
+    if text.contains("cleara") {
+        return "Cleara 托盘内存加速常驻，后台轻占用，关闭后可随时手动打开".into();
+    }
+    if category == "updater" {
+        return "软件后台自动检查更新程序，关掉不影响软件正常使用，开机更轻快".into();
+    }
+    if [
+        "onedrive", "baidunetdisk", "quark", "alidrive", "aliyundrive", "123pan", "icloud",
+        "jianguoyun", "dropbox", "google drive", "网盘", "云盘", "同步",
+    ]
+    .iter()
+    .any(|k| text.contains(k))
+    {
+        return "关闭后开机不再自动后台同步文件，手动打开网盘后仍可正常同步".into();
+    }
+    if [
+        "wechat", "weixin", "qq", "tim", "feishu", "lark", "dingtalk", "wxwork", "telegram",
+        "discord", "微信", "飞书", "钉钉",
+    ]
+    .iter()
+    .any(|k| text.contains(k))
+    {
+        return "关闭后开机不自动弹出登录，需要聊天时手动打开即可，开机更流畅".into();
+    }
+    if [
+        "steam", "epic", "wegame", "battle.net", "riot", "mihoyo", "uu", "leigod", "xunyou",
+        "qiyou", "biubiu", "加速器", "游戏",
+    ]
+    .iter()
+    .any(|k| text.contains(k))
+    {
+        return "游戏平台或加速器开机常驻较吃内存，建议关闭，玩游戏前再手动打开".into();
+    }
+    if [
+        "cloudmusic", "qqmusic", "kugou", "kuwo", "spotify", "bilibili", "iqiyi", "youku",
+        "qqlive", "edge", "chrome", "音乐", "视频", "浏览器",
+    ]
+    .iter()
+    .any(|k| text.contains(k))
+    {
+        return "关闭后不影响听歌、看视频或上网，需要时手动打开即可，建议关闭提速".into();
+    }
+    if [
+        "sogou", "wetype", "iflytek", "baiduime", "logi", "lghub", "razer", "corsair",
+        "输入法", "罗技", "雷蛇", "外设",
+    ]
+    .iter()
+    .any(|k| text.contains(k))
+    {
+        return "外设控制或输入法托盘，需要快捷键/灯光联动时保持开启，否则可按需关闭".into();
+    }
+    "关闭后不影响软件本身功能，仅取消开机自动启动，需要时手动打开即可".into()
+}
+
 pub fn list_startup_items() -> Vec<StartupItem> {
     let _com = crate::exec::ComStaGuard::enter().ok();
     let mut out = Vec::new();
@@ -327,6 +414,17 @@ pub fn list_startup_items() -> Vec<StartupItem> {
             } else {
                 String::new()
             };
+            let prot_reason = prot.unwrap_or("").to_string();
+            let impact_hint = startup_impact_hint(
+                &name,
+                &display_name,
+                &exe_path,
+                &cmd,
+                &category,
+                false,
+                prot.is_some(),
+                &prot_reason,
+            );
             out.push(StartupItem {
                 id: format!("reg:{}:{}", tag, name),
                 name,
@@ -335,7 +433,7 @@ pub fn list_startup_items() -> Vec<StartupItem> {
                 icon_data,
                 category,
                 protected: prot.is_some(),
-                protected_reason: prot.unwrap_or("").to_string(),
+                protected_reason: prot_reason,
                 duplicate: false,
                 target_exists,
                 command: cmd,
@@ -344,6 +442,7 @@ pub fn list_startup_items() -> Vec<StartupItem> {
                 kind: "registry".into(),
                 enabled,
                 needs_admin: needs_admin && !crate::win::is_elevated(),
+                impact_hint,
             });
         }
     }
@@ -424,6 +523,17 @@ pub fn list_startup_items() -> Vec<StartupItem> {
             } else {
                 crate::booster::extract_icon_spec_data_url(&p_str)
             };
+            let prot_reason = prot.unwrap_or("").to_string();
+            let impact_hint = startup_impact_hint(
+                &clean_name,
+                &display_name,
+                &resolved_exe,
+                &p_str,
+                &category,
+                false,
+                prot.is_some(),
+                &prot_reason,
+            );
             out.push(StartupItem {
                 id: format!("dir:{}:{}", tag, fname),
                 name: clean_name,
@@ -432,7 +542,7 @@ pub fn list_startup_items() -> Vec<StartupItem> {
                 icon_data,
                 category,
                 protected: prot.is_some(),
-                protected_reason: prot.unwrap_or("").to_string(),
+                protected_reason: prot_reason,
                 duplicate: false,
                 command: p_str,
                 location: loc.into(),
@@ -441,6 +551,7 @@ pub fn list_startup_items() -> Vec<StartupItem> {
                 enabled: ext_enabled && approved_on,
                 needs_admin: needs_admin && !crate::win::is_elevated(),
                 target_exists,
+                impact_hint,
             });
         }
     }
@@ -457,6 +568,18 @@ pub fn list_startup_items() -> Vec<StartupItem> {
         let k = item.exe_path.trim().replace('/', "\\").to_ascii_lowercase();
         if exe_counts.get(&k).copied().unwrap_or(0) >= 2 {
             item.duplicate = true;
+            if !item.protected && item.target_exists {
+                item.impact_hint = startup_impact_hint(
+                    &item.name,
+                    &item.display_name,
+                    &item.exe_path,
+                    &item.command,
+                    &item.category,
+                    true,
+                    false,
+                    "",
+                );
+            }
         }
     }
 
@@ -769,6 +892,7 @@ mod tests {
             enabled: false,
             needs_admin: false,
             target_exists: true,
+            impact_hint: String::new(),
         };
         assert!(remove_single_orphan_item(&live).is_err());
 
@@ -829,6 +953,18 @@ mod tests {
         assert_eq!(
             friendly_startup_display_name("MicrosoftEdgeAutoLaunch_3077891796A18346", r"C:\Missing\msedge.exe"),
             "Microsoft Edge"
+        );
+        assert!(
+            startup_impact_hint("WeChat", "微信", r"C:\Tencent\WeChat.exe", "", "app", false, false, "")
+                .contains("手动打开")
+        );
+        assert!(
+            startup_impact_hint("OneDrive", "OneDrive 云盘", r"C:\OneDrive.exe", "", "app", false, false, "")
+                .contains("同步")
+        );
+        assert!(
+            startup_impact_hint("OldApp", "OldApp", r"C:\Missing\old.exe", "", "orphan", false, false, "")
+                .contains("彻底清除")
         );
     }
 }

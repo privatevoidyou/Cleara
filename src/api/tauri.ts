@@ -5,12 +5,14 @@ import type {
   AiSessionSnapshot,
   AppInfo,
   AppMeta,
+  AppResidualDir,
   BoosterConfig,
   BoosterSnapshot,
   BoostReport,
   ChatMsg,
   ChatReply,
   ChatStreamEvent,
+  CleanAppResidualsResult,
   CleanLeftoversResult,
   CleanProgress,
   CleanStats,
@@ -141,6 +143,10 @@ export const tauriApi = {
   listUninstallLeftovers: () => invoke<UninstallLeftover[]>('list_uninstall_leftovers'),
   cleanUninstallLeftovers: (ids: string[]) =>
     invoke<CleanLeftoversResult>('clean_uninstall_leftovers', { ids }),
+  scanAppResiduals: (appName: string, publisher: string, installLocation: string) =>
+    invoke<AppResidualDir[]>('scan_app_residuals', { appName, publisher, installLocation }),
+  cleanAppResiduals: (paths: string[], deleteMode: 'recycle' | 'permanent', appName: string) =>
+    invoke<CleanAppResidualsResult>('clean_app_residuals', { paths, deleteMode, appName }),
 
   diagnoseCDrive: () => invoke<DiskDiagnoseResult>('diagnose_c_drive'),
   getVirtualMemoryInfo: () => invoke<VirtualMemoryInfo>('get_virtual_memory_info'),

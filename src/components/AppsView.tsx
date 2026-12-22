@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
 import { normalizeTheme, SKINS } from '../lib/skins';
-import { useStore } from '../state/store';
+import { resolveActiveProvider, useStore } from '../state/store';
 import type { AppInfo } from '../types';
+import { AppResidualCard } from './AppResidualCard';
 import { Icon } from './Icons';
 import { LiquidButton } from './LiquidKit';
 
@@ -61,6 +62,9 @@ export function AppsView() {
   const refreshApps = useStore((s) => s.refreshApps);
   const sendChat = useStore((s) => s.sendChat);
   const toast_ = useStore((s) => s.toast_);
+  const settings = useStore((s) => s.settings);
+  const agents = useStore((s) => s.agents);
+  const aiConnected = resolveActiveProvider(settings, agents).connected;
   const palette = SKINS[normalizeTheme(theme)].treePalette;
 
   const [filter, setFilter] = useState<AppCategoryFilter>('all');
@@ -321,54 +325,12 @@ export function AppsView() {
       </div>
 
       {lastUninstalled ? (
-        <div className="dup-bar glass-card">
-          <span>
-            已启动 <b>{lastUninstalled.name}</b> 的卸载向导，完成后点「刷新列表」更新状态。
-          </span>
-          <div className="app-row-btns">
-            {lastUninstalled.location ? (
-              <button
-                type="button"
-                className="mini-glass"
-                onClick={() =>
-                  api.openInExplorer(lastUninstalled.location).catch((e) => toast_(String(e)))
-                }
-              >
-                检查残留目录
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className="mini-glass"
-              onClick={() =>
-                sendChat(
-                  `我刚卸载了「${lastUninstalled.name}」（厂商：${lastUninstalled.publisher || '未知'}），请帮我查一下 C 盘 AppData 和用户目录里还有没有它残留的缓存文件夹，能安全删的直接放到左侧「AI 推荐」。`,
-                )
-              }
-            >
-              查 C 盘残留缓存
-            </button>
-            <LiquidButton
-              variant="glass"
-              size="sm"
-              onClick={() => {
-                setLastUninstalled(null);
-                reload();
-              }}
-            >
-              刷新列表
-            </LiquidButton>
-            <button
-              type="button"
-              className="boost-clr"
-              aria-label="收起提示"
-              title="收起提示"
-              onClick={() => setLastUninstalled(null)}
-            >
-              <Icon name="close" />
-            </button>
-          </div>
-        </div>
+        <AppResidualCard
+          app={lastUninstalled}
+          apps={apps}
+          onReloadApps={reload}
+          onDismiss={() => setLastUninstalled(null)}
+        />
       ) : null}
 
       <div className="glass-card filter-bar-card">
@@ -485,18 +447,20 @@ export function AppsView() {
                           {measuringMap[a.location] ? '测算中…' : '测大小'}
                         </button>
                       ) : null}
-                      <button
-                        type="button"
-                        className="mini-glass"
-                        onClick={() =>
-                          sendChat(
-                            `我电脑里装了「${a.name}」（${a.publisher || '未知厂商'}，约 ${sizeText}），它是干什么用的？平时不用可以安全卸载吗？`,
-                          )
-                        }
-                        title="问问 AI 这个软件有没有用"
-                      >
-                        问 AI
-                      </button>
+                      {aiConnected ? (
+                        <button
+                          type="button"
+                          className="mini-glass"
+                          onClick={() =>
+                            sendChat(
+                              `我电脑里装了「${a.name}」（${a.publisher || '未知厂商'}，约 ${sizeText}），它是干什么用的？平时不用可以安全卸载吗？`,
+                            )
+                          }
+                          title="问问 AI 这个软件有没有用"
+                        >
+                          问 AI
+                        </button>
+                      ) : null}
                       {a.canUninstall ? (
                         <LiquidButton
                           variant="danger"

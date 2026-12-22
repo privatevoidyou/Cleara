@@ -309,8 +309,8 @@ export function AgentTab({
             </div>
             <div className="d">
               {autoTarget.connected
-                ? `自动接管：${autoTarget.label} · 优先复用本机已登录 CLI，其次本地网关与已配云模型`
-                : '暂未检测到本机 CLI 或运行中的本地网关，可在下方点选国产大模型一键预设'}
+                ? `自动接管：${autoTarget.label} · 优先复用本机已登录 AI 工具，其次本地网关与已配云模型`
+                : '暂未检测到本机 AI 工具或运行中的本地网关，可在下方点选国产大模型一键预设'}
             </div>
           </button>
 

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
 import { normalizeTheme, SKINS } from '../lib/skins';
-import { useStore } from '../state/store';
+import { resolveActiveProvider, useStore } from '../state/store';
 import type { StartupItem } from '../types';
 import { Icon } from './Icons';
 import { LiquidButton, LiquidSwitch } from './LiquidKit';
@@ -41,6 +41,9 @@ export function StartupView() {
   const toast_ = useStore((s) => s.toast_);
   const isElevated = useStore((s) => s.isElevated);
   const relaunchAdmin = useStore((s) => s.relaunchAdmin);
+  const settings = useStore((s) => s.settings);
+  const agents = useStore((s) => s.agents);
+  const aiConnected = resolveActiveProvider(settings, agents).connected;
   const palette = SKINS[normalizeTheme(theme)].treePalette;
 
   const [items, setItems] = useState<StartupItem[]>([]);
@@ -365,13 +368,15 @@ export function StartupView() {
             const catMeta = STARTUP_CAT_LABEL[it.category || 'app'] ?? STARTUP_CAT_LABEL.app;
             const hasLocalPath = /^[a-zA-Z]:[\\/]/.test(exePath.trim());
             const isOrphan = !it.targetExists || it.category === 'orphan';
+            const impactText = (it.impactHint || '').trim();
+            const techMeta = parentHint
+              ? `${exeBase} · ${parentHint}${showRawKey ? ` · ${it.name}` : ''}`
+              : `${exeBase}${showRawKey ? ` · ${it.name}` : ''}`;
             const friendlySummary = isOrphan
-              ? `程序文件已不存在（${exeBase}），可放心彻底清除`
+              ? impactText || `程序文件已不存在（${exeBase}），可放心彻底清除`
               : it.protected && it.protectedReason
                 ? it.protectedReason
-                : parentHint
-                  ? `${exeBase}（位于 ${parentHint}）${showRawKey ? ` · 登记名 ${it.name}` : ''}`
-                  : `${exeBase}${showRawKey ? ` · 登记名 ${it.name}` : ''}`;
+                : impactText || techMeta;
 
             return (
               <div
@@ -407,6 +412,9 @@ export function StartupView() {
                     {it.kind === 'folder' ? <em className="pill-muted">启动文件夹</em> : null}
                   </div>
                   <div className="app-row-why">{friendlySummary}</div>
+                  {!isOrphan && impactText ? (
+                    <div className="startup-sub-meta">{techMeta}</div>
+                  ) : null}
                 </div>
                 <div className="app-row-right horizontal">
                   {hasLocalPath && it.targetExists ? (
@@ -419,17 +427,19 @@ export function StartupView() {
                       定位
                     </button>
                   ) : null}
-                  <button
-                    type="button"
-                    className="mini-glass"
-                    onClick={() =>
-                      sendChat(
-                        `开机启动项「${title}」（键名：${it.name}，路径：${exePath || it.command}）是干什么的？关掉会影响平时使用吗？`,
-                      )
-                    }
-                  >
-                    问 AI
-                  </button>
+                  {aiConnected ? (
+                    <button
+                      type="button"
+                      className="mini-glass"
+                      onClick={() =>
+                        sendChat(
+                          `开机启动项「${title}」（键名：${it.name}，路径：${exePath || it.command}）是干什么的？关掉会影响平时使用吗？`,
+                        )
+                      }
+                    >
+                      问 AI
+                    </button>
+                  ) : null}
                   {it.protected ? (
                     <span
                       className="startup-lock-pill"

@@ -20,12 +20,13 @@ mod util;
 mod win;
 
 use model::{
-    AgentInfo, AiSessionSnapshot, AppInfo, AppMeta, BoostReport, BoosterConfig, BoosterSnapshot,
-    ChatMsg, ChatReply, ChatStreamEvent, CleanLeftoversResult, CleanStats, CloseAppsResult,
-    DeepScanResult, DirMeasure, DiskDiagnoseResult, DiskInfo, ExtractProposalsResult, FrozenJob,
-    JobItem, JobResult, JournalEntry, MemStatus, PersistedChatMsg, Plan, ProbeResult, Proposal,
-    ScanProgress, ScanResult, Settings, StartupCleanupResult, StartupItem, UninstallLeftover,
-    UpdateApplyResult, UpdateCheckResult, VirtualMemoryInfo, WhitelistUpdateResult,
+    AgentInfo, AiSessionSnapshot, AppInfo, AppMeta, AppResidualDir, BoostReport, BoosterConfig,
+    BoosterSnapshot, ChatMsg, ChatReply, ChatStreamEvent, CleanAppResidualsResult,
+    CleanLeftoversResult, CleanStats, CloseAppsResult, DeepScanResult, DirMeasure,
+    DiskDiagnoseResult, DiskInfo, ExtractProposalsResult, FrozenJob, JobItem, JobResult,
+    JournalEntry, MemStatus, PersistedChatMsg, Plan, ProbeResult, Proposal, ScanProgress,
+    ScanResult, Settings, StartupCleanupResult, StartupItem, UninstallLeftover, UpdateApplyResult,
+    UpdateCheckResult, VirtualMemoryInfo, WhitelistUpdateResult,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -1187,6 +1188,36 @@ async fn clean_uninstall_leftovers(
 }
 
 #[tauri::command]
+async fn scan_app_residuals(
+    app_name: String,
+    publisher: String,
+    install_location: String,
+) -> Result<Vec<AppResidualDir>, String> {
+    let wl = settings::load().whitelist;
+    tauri::async_runtime::spawn_blocking(move || {
+        leftovers::scan_app_residuals(&app_name, &publisher, &install_location, &wl)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn clean_app_residuals(
+    state: tauri::State<'_, AppState>,
+    paths: Vec<String>,
+    delete_mode: String,
+    app_name: String,
+) -> Result<CleanAppResidualsResult, String> {
+    let _guard = state.mutation_lock.try_lock().map_err(|_| BUSY_ERR.to_string())?;
+    let wl = settings::load().whitelist;
+    tauri::async_runtime::spawn_blocking(move || {
+        leftovers::clean_app_residuals(&paths, &delete_mode, &app_name, &wl)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn diagnose_c_drive(app: tauri::AppHandle) -> Result<DiskDiagnoseResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         diagnose::run_c_diagnose(&|p| {
@@ -1910,6 +1941,8 @@ pub fn run() {
             delete_all_startup_orphans,
             list_uninstall_leftovers,
             clean_uninstall_leftovers,
+            scan_app_residuals,
+            clean_app_residuals,
             diagnose_c_drive,
             get_virtual_memory_info,
             configure_virtual_memory,

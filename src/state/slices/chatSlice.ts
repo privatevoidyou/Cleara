@@ -85,6 +85,19 @@ export function createChatSlice(set: StoreSet, get: StoreGet): ChatSliceActions 
     if (get().chatCollapsed) {
       set({ chatCollapsed: false, autoCollapsedChat: false });
     }
+    const activeProv = resolveActiveProvider(get().settings, get().agents);
+    if (!activeProv.connected) {
+      get().toast_(
+        activeProv.id === 'offline'
+          ? '当前已设为纯离线模式；如需 AI 问答请前往「设置 → AI 助手」开启'
+          : '尚未连接 AI 助手（不影响全部本地清理）；可前往配置国产云模型或本机 AI',
+        {
+          label: '去配置 AI',
+          onClick: () => get().showSettings(true, 'agent'),
+        },
+      );
+      return;
+    }
     const imgs = images.filter((u) => typeof u === 'string' && u.startsWith('data:image/')).slice(0, 4);
     const t =
       text.trim() ||
@@ -94,7 +107,6 @@ export function createChatSlice(set: StoreSet, get: StoreGet): ChatSliceActions 
     if ((!t && imgs.length === 0) || get().sending) return;
 
     const myChatSeq = ++rt.chatSeq;
-    const activeProv = resolveActiveProvider(get().settings, get().agents);
     const curSupportsImages = providerSupportsImages(activeProv);
 
     const validEntries = get().chat.filter(

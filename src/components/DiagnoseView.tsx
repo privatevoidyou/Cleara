@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { api } from '../api';
 import { normalizeTheme, SKINS } from '../lib/skins';
-import { useStore } from '../state/store';
+import { resolveActiveProvider, useStore } from '../state/store';
 import {
   fmtBytes,
   type DiagnoseAction,
@@ -103,10 +103,15 @@ export function DiagnoseView() {
     isElevated,
     theme,
     scan,
+    deepScan,
+    deepScanning,
+    settings,
+    agents,
     runDiagnose,
     relaunchAdmin,
     setCat,
     startScan,
+    startDeepScan,
     sendChat,
     toast_,
   } = useStore(
@@ -118,14 +123,20 @@ export function DiagnoseView() {
       isElevated: s.isElevated,
       theme: s.theme,
       scan: s.scan,
+      deepScan: s.deepScan,
+      deepScanning: s.deepScanning,
+      settings: s.settings,
+      agents: s.agents,
       runDiagnose: s.runDiagnose,
       relaunchAdmin: s.relaunchAdmin,
       setCat: s.setCat,
       startScan: s.startScan,
+      startDeepScan: s.startDeepScan,
       sendChat: s.sendChat,
       toast_: s.toast_,
     })),
   );
+  const aiConnected = resolveActiveProvider(settings, agents).connected;
 
   const [tab, setTab] = useState<SubTab>('actions');
   const [growthMode, setGrowthMode] = useState<GrowthMode>('recent');
@@ -249,6 +260,8 @@ export function DiagnoseView() {
         setCat(target);
         if (target === 'sys' && !scan) {
           void startScan();
+        } else if (target === 'deep' && !deepScan && !deepScanning) {
+          void startDeepScan();
         }
       } else if (act.actionKind === 'open_path' && act.actionTarget) {
         await api.openInExplorer(act.actionTarget);
@@ -655,7 +668,7 @@ export function DiagnoseView() {
                       >
                         {act.actionLabel}
                       </LiquidButton>
-                      {act.id === 'act_chat_browser' && act.actionTarget ? (
+                      {aiConnected && act.id === 'act_chat_browser' && act.actionTarget ? (
                         <LiquidButton
                           variant="glass"
                           size="sm"

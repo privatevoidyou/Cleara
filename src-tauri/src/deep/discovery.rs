@@ -532,8 +532,16 @@ pub(super) fn scan_all_drives_big_files(
                     });
                     continue;
                 }
-                // 避免与 deep_old_installers 重复统计下载目录中超过 30 天的旧安装包
+                // 避免与 deep_old_installers 或 deep_dup_installers 重复统计下载目录中的旧安装包与重复副本
                 if is_download_installer(ep) {
+                    if ep
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .map(is_duplicate_installer_filename)
+                        .unwrap_or(false)
+                    {
+                        continue;
+                    }
                     let age_secs = mtime
                         .and_then(|t| SystemTime::now().duration_since(t).ok())
                         .map(|d| d.as_secs())
@@ -647,5 +655,211 @@ pub(super) fn scan_all_drives_big_files(
     }
 
     (out, any_truncated)
+}
+
+/// 精准识别浏览器反复下载产生的重复安装包副本（如 WeChatSetup (1).exe、QQ（2）.msi、WPS - 副本.exe），绝不误命中 (x64)/(64-bit) 等正常架构名
+pub(super) fn is_duplicate_installer_filename(file_name: &str) -> bool {
+    let p = Path::new(file_name.trim());
+    let Some(ext) = p.extension().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let ext_low = ext.to_ascii_lowercase();
+    if !matches!(ext_low.as_str(), "exe" | "msi" | "msix" | "msixbundle" | "cab") {
+        return false;
+    }
+    let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let s = stem.trim();
+    if s.len() < 4 {
+        return false;
+    }
+    let low = s.to_ascii_lowercase();
+    // 1) " - 副本" / "-副本" / " - copy" / "_copy"（含可选尾部 "(2)"）
+    for marker in [" - 副本", "-副本", " 副本", " - copy", "_copy"] {
+        if low.ends_with(marker) {
+            return true;
+        }
+        if let Some(pos) = low.rfind(marker) {
+            let tail = s[pos + marker.len()..].trim();
+            if tail.starts_with('(') && tail.ends_with(')') {
+                let inner = &tail[1..tail.len() - 1];
+                if !inner.is_empty() && inner.len() <= 2 && inner.chars().all(|c| c.is_ascii_digit()) {
+                    return true;
+                }
+            }
+        }
+    }
+    // 2) 末尾 "(1)" .. "(99)" 或全角 "（1）" .. "（99）"
+    if let Some(open) = s.rfind('(') {
+        if s.ends_with(')') && open > 0 {
+            let inner = &s[open + 1..s.len() - 1];
+            if !inner.is_empty() && inner.len() <= 2 && inner.chars().all(|c| c.is_ascii_digit()) {
+                return true;
+            }
+        }
+    }
+    if let Some(open) = s.rfind('（') {
+        if s.ends_with('）') && open > 0 {
+            let inner = &s[open + '（'.len_utf8()..s.len() - '）'.len_utf8()];
+            if !inner.is_empty() && inner.len() <= 2 && inner.chars().all(|c| c.is_ascii_digit()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 扫描下载文件夹与桌面中反复下载留下的同名安装包副本（不受 30 天或 200 MB 门槛限制，优先移入回收站）
+pub(super) fn discover_duplicate_download_installers(
+    matcher: &WhitelistMatcher,
+    sync: &SyncRootMatcher,
+) -> Vec<DeepCleanItem> {
+    const MIN_DUP_BYTES: u64 = 512 * 1024;
+    let mut scan_roots: Vec<PathBuf> = Vec::new();
+    let mut seen_roots: HashSet<String> = HashSet::new();
+    let mut push_root = |p: PathBuf| {
+        if !p.is_dir() || has_reparse_ancestor_or_self(&p) || sync.matches_strict(&p) || matcher.matches_strict(&p) {
+            return;
+        }
+        let k = canonical_key(&p);
+        if seen_roots.insert(k) {
+            scan_roots.push(p);
+        }
+    };
+
+    if let Some(dl) = dirs::download_dir() {
+        push_root(dl);
+    }
+    if let Some(desk) = dirs::desktop_dir() {
+        push_root(desk);
+    }
+    for d in win::disks() {
+        let drv = d.drive.to_ascii_uppercase();
+        if drv != "C:" {
+            for sub in ["Downloads", "Download", "下载"] {
+                let cand = PathBuf::from(format!(r"{}\{}", drv, sub));
+                if cand.is_dir() {
+                    push_root(cand);
+                }
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct DupDriveBucket {
+        files: Vec<(String, u64, String)>,
+        total_bytes: u64,
+        last: Option<SystemTime>,
+    }
+
+    let mut by_drive: BTreeMap<String, DupDriveBucket> = BTreeMap::new();
+    let mut seen_files: HashSet<String> = HashSet::new();
+
+    for root in scan_roots {
+        let walker = WalkDir::new(&root)
+            .max_depth(2)
+            .follow_links(false)
+            .follow_root_links(false)
+            .into_iter()
+            .filter_entry(|e| !entry_is_reparse(e) && !sync.matches_fast(e.path()) && !matcher.matches_fast(e.path()));
+
+        for entry in walker.filter_map(|e| e.ok()) {
+            if !entry.file_type().is_file() || entry.path_is_symlink() {
+                continue;
+            }
+            let ep = entry.path();
+            let Some(fname) = ep.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if !is_duplicate_installer_filename(fname) {
+                continue;
+            }
+            let Some(p_str) = strict_path_string(ep) else {
+                continue;
+            };
+            if exec::forbidden_reason_clean_fast(&p_str).is_some() {
+                continue;
+            }
+            let Ok(md) = entry.metadata() else {
+                continue;
+            };
+            let attrs = md.file_attributes();
+            if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 || is_cloud_attr(attrs) {
+                continue;
+            }
+            let sz = md.len();
+            if sz < MIN_DUP_BYTES {
+                continue;
+            }
+            if !seen_files.insert(p_str.to_ascii_lowercase()) {
+                continue;
+            }
+            let drv = drive_of(ep);
+            let mtime = md.modified().ok();
+            let b = by_drive.entry(drv).or_default();
+            b.total_bytes = b.total_bytes.saturating_add(sz);
+            b.last = match (b.last, mtime) {
+                (Some(a), Some(c)) => Some(a.max(c)),
+                (Some(a), None) => Some(a),
+                (None, c) => c,
+            };
+            b.files.push((p_str, sz, fname.to_string()));
+        }
+    }
+
+    let multi_drive = by_drive.len() > 1;
+    let mut out = Vec::new();
+    for (drv, mut b) in by_drive {
+        if b.files.is_empty() {
+            continue;
+        }
+        b.files.sort_by(|x, y| y.1.cmp(&x.1));
+        let samples: Vec<String> = b
+            .files
+            .iter()
+            .take(8)
+            .map(|(_, sz, nm)| format!("{} ({})", nm, fmt_size(*sz)))
+            .collect();
+        let roots: Vec<String> = b.files.iter().map(|(p, _, _)| p.clone()).collect();
+        let primary_path = b
+            .files
+            .first()
+            .and_then(|(p, _, _)| Path::new(p).parent().map(|d| d.to_string_lossy().to_string()))
+            .unwrap_or_else(|| roots[0].clone());
+        let title = if multi_drive {
+            format!("重复下载的安装包副本（{} 盘）", drv)
+        } else {
+            "重复下载的安装包副本（如 xxx (1).exe）".into()
+        };
+        out.push(DeepCleanItem {
+            id: format!("deep_dup_installers_{}", drive_tag(&drv)),
+            group: "netdisk".into(),
+            app_name: "重复下载安装包".into(),
+            kind: "installer".into(),
+            drive: drv.clone(),
+            name: title,
+            tot: fmt_size(b.total_bytes),
+            mb: to_mb(b.total_bytes),
+            files: b.files.len() as u64,
+            risk: "suggest".into(),
+            path: primary_path,
+            roots,
+            root_stats: vec![],
+            parent_group: String::new(),
+            extensions: vec![],
+            base_min_age_days: 0,
+            min_age_hours: 0,
+            max_depth: 1,
+            acc: rel_time(b.last),
+            why: "下载文件夹或桌面里反复下载留下的同名安装包副本（含 (1)/(2)/副本），装好软件后通常不再需要，优先移入回收站随时可还原".into(),
+            read_only: false,
+            prefer_recycle: true,
+            guide: "只选中带编号或「副本」的重复安装包，不会碰原始安装包；如不确定可点「打开所在文件夹」核对。".into(),
+            age_buckets: None,
+            samples,
+        });
+    }
+    out
 }
 

@@ -475,6 +475,7 @@ export interface StartupItem {
   enabled: boolean;
   needsAdmin: boolean;
   targetExists: boolean;
+  impactHint?: string;
 }
 
 export interface DiagnoseEntry {
@@ -779,6 +780,27 @@ export interface StartupCleanupResult {
   deletedCount: number;
   skippedAdminCount: number;
   failed: [string, string][];
+  message: string;
+}
+
+export interface AppResidualDir {
+  id: string;
+  path: string;
+  kind: 'install_dir' | 'appdata_cache' | 'program_data' | string;
+  kindLabel: string;
+  sizeBytes: number;
+  sizeText: string;
+  files: number;
+  reason: string;
+}
+
+export interface CleanAppResidualsResult {
+  deletedFiles: number;
+  freedBytes: number;
+  removedDirs: number;
+  skippedCount: number;
+  failedCount: number;
+  deleteMode: 'recycle' | 'permanent' | string;
   message: string;
 }
 

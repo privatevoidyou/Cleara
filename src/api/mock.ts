@@ -3,12 +3,14 @@ import type {
   AiSessionSnapshot,
   AppInfo,
   AppMeta,
+  AppResidualDir,
   BoosterConfig,
   BoosterSnapshot,
   BoostReport,
   ChatMsg,
   ChatReply,
   ChatStreamEvent,
+  CleanAppResidualsResult,
   CleanLeftoversResult,
   CleanProgress,
   CleanStats,
@@ -885,6 +887,36 @@ export const mockApi: CleanerApi = {
       failed: [],
       remaining: [],
       message: '预览模式：已清除失效卸载残留',
+    }),
+  scanAppResiduals: (appName: string, _publisher: string, installLocation: string): Promise<AppResidualDir[]> =>
+    Promise.resolve(
+      installLocation
+        ? [
+            {
+              id: 'res_0',
+              path: installLocation,
+              kind: 'install_dir',
+              kindLabel: '原安装目录残留',
+              sizeBytes: 38 * 1024 * 1024,
+              sizeText: '38.0 MB',
+              files: 124,
+              reason: `「${appName}」卸载后遗留的原安装目录`,
+            },
+          ]
+        : [],
+    ),
+  cleanAppResiduals: (paths: string[], deleteMode: 'recycle' | 'permanent'): Promise<CleanAppResidualsResult> =>
+    Promise.resolve({
+      deletedFiles: paths.length * 10,
+      freedBytes: paths.length * 12 * 1024 * 1024,
+      removedDirs: paths.length,
+      skippedCount: 0,
+      failedCount: 0,
+      deleteMode,
+      message:
+        deleteMode === 'recycle'
+          ? '预览模式：已将勾选的残留目录安全移入回收站'
+          : '预览模式：已彻底清理勾选的残留目录',
     }),
 
   diagnoseCDrive: (): Promise<DiskDiagnoseResult> =>

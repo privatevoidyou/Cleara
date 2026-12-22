@@ -11,7 +11,10 @@ mod tests;
 
 pub(crate) use specs::DeepSpec;
 
-use discovery::{discover_generic_electron_caches, scan_all_drives_big_files};
+use discovery::{
+    discover_duplicate_download_installers, discover_generic_electron_caches,
+    is_duplicate_installer_filename, scan_all_drives_big_files,
+};
 use specs::build_deep_specs;
 #[cfg(test)]
 use discovery::classify_protected_big_asset;
@@ -271,6 +274,15 @@ pub(super) fn walk_deep_roots(
             if !ext_matches(ep, &spec.extensions) {
                 continue;
             }
+            if spec.id == "deep_old_installers"
+                && ep
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(is_duplicate_installer_filename)
+                    .unwrap_or(false)
+            {
+                continue;
+            }
             let Ok(md) = entry.metadata() else {
                 continue;
             };
@@ -380,7 +392,7 @@ pub fn run_deep_scan(
 ) -> DeepScanResult {
     let t0 = Instant::now();
     let specs = build_deep_specs();
-    let total = specs.len() + 2;
+    let total = specs.len() + 3;
     let done = AtomicUsize::new(0);
     let truncated = AtomicBool::new(false);
     let matcher = WhitelistMatcher::compile(whitelist);
@@ -533,6 +545,10 @@ pub fn run_deep_scan(
     let auto_items = discover_generic_electron_caches(&cov_snap, &matcher, Duration::from_secs(5));
     report("自动识别其他软件缓存");
 
+    // 下载文件夹与桌面中反复下载留下的同名安装包副本
+    let dup_inst_items = discover_duplicate_download_installers(&matcher, &sync);
+    report("重复下载安装包");
+
     // 跨全部本地盘符扫描大文件
     let (big_items, big_tr) = scan_all_drives_big_files(&matcher, Duration::from_secs(5));
     if big_tr {
@@ -542,6 +558,7 @@ pub fn run_deep_scan(
 
     let mut all = items.into_inner().unwrap_or_else(|e| e.into_inner());
     all.extend(auto_items);
+    all.extend(dup_inst_items);
     all.extend(big_items);
     all.sort_by(|a, b| {
         a.read_only
@@ -814,6 +831,15 @@ pub fn files_for_deep_item_with_ctx(
                 continue;
             }
             if !ext_matches(ep, &item.extensions) {
+                continue;
+            }
+            if item.id.starts_with("deep_old_installers")
+                && ep
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(is_duplicate_installer_filename)
+                    .unwrap_or(false)
+            {
                 continue;
             }
             let Ok(md) = entry.metadata() else {

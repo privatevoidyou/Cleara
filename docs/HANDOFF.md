@@ -1,7 +1,7 @@
 # Cleara 项目接手与运维指南（Handoff）
 
 > 更新日期：2026-12-22  
-> 当前已发版版本：**`v0.7.7`**（已推送 `origin/main` + 标签 `v0.7.7`，并已部署至 Cloudflare Pages `https://cleara-app.pages.dev` 供客户端热更新）  
+> 当前已发版版本：**`v0.7.8`**（已推送 `origin/main` + 标签 `v0.7.8`，并已部署至 Cloudflare Pages `https://cleara-app.pages.dev` 供客户端热更新）  
 > 配套路线图：[`docs/ROADMAP.md`](./ROADMAP.md) · 发版命令速查：[`docs/DEPLOY_CLOUDFLARE_GITHUB.md`](./DEPLOY_CLOUDFLARE_GITHUB.md) · 一键发版脚本：[`scripts/release.ps1`](../scripts/release.ps1)
 
 这份文档用于任意新会话或新协作者**零上下文直接接手 Cleara 的开发、安全底线、多版本优化路线与远端热更发布**。
@@ -41,8 +41,8 @@
 - **工作目录**：`f:\computer_cleaner`
 - **技术栈**：Tauri 2 + Rust (`src-tauri/`) + React 19 + TypeScript + Vite (`src/`)，默认零管理员权限（`asInvoker`），单文件绿色便携版约 **12.4 MB**。
 - **线上三源架构**：
-  - **官网与当前热更主源（Cloudflare Pages）**：`https://cleara-app.pages.dev`（项目名 `cleara-app`，Account ID `9e3a06857bfe06fd9992d9913c809967`）→ **当前线上版本 `v0.7.7`**（`13,419,520` 字节，SHA-256 `5667af79bedb8b4275caa2c3b4afa07644f1f19b27312ebe3444580d3c3d0f2a`）。
-  - **GitHub 开源主仓**：`https://github.com/privatevoidyou/Cleara`（远程名 `origin`，`main` 与 `v0.7.7` 已同步；若配置 `$env:GITHUB_TOKEN` 可由 `scripts/release.ps1 -PublishGitHub` 一键补齐 GitHub Releases 附件，免装 `gh` CLI）。
+  - **官网与当前热更主源（Cloudflare Pages）**：`https://cleara-app.pages.dev`（项目名 `cleara-app`，Account ID `9e3a06857bfe06fd9992d9913c809967`）→ **当前线上版本 `v0.7.8`**（`13,560,320` 字节，SHA-256 `a2bd2c87784fb3c9fc61abfc8d2381c04f616f554c60507bd0b3e5d6dab1ed6c`）。
+  - **GitHub 开源主仓**：`https://github.com/privatevoidyou/Cleara`（远程名 `origin`，`main` 与 `v0.7.8` 已同步；若配置 `$env:GITHUB_TOKEN` 可由 `scripts/release.ps1 -PublishGitHub` 一键补齐 GitHub Releases 附件，免装 `gh` CLI）。
   - **腾讯 CNB 镜像**：`https://cnb.cool/mitumao/Cleara`（远程名 `cnb`；配置 `$env:CNB_TOKEN` 后可由 `scripts/release.ps1 -PublishCnb` 一键同步 CNB 代码、Release 与 `latest.json` `cnbUrl`）。
 
 ### 关键代码索引
@@ -61,27 +61,23 @@
 
 ---
 
-## 3. 已完成里程碑速览（`v0.7.2` → `v0.7.7`）
+## 3. 已完成里程碑速览（`v0.7.2` → `v0.7.8`）
 
 - **`v0.7.2` (`c60c538`)**：核心安全承诺对齐（全局默认 `permanent` + 确认窗秒切回收站 + 聊天库/AI 记忆/模型权重/虚拟磁盘红叹号分层）、内存加速 1A（Private Working Set 真实统计 + 120fps 弹簧行内 `-MB` 差值）、AI 面板 3A（磁吸拖拽折叠 + `Ctrl+J` + 边缘呼出把手）。
 - **`v0.7.3` (`6d80902`)**：全代码库 4 路双重自检两批修复（30+ 项前后端/系统/安全/AI CLI 沙箱/官网防 404 修复）、修复深度清理超长应用标签挤压文件名与右侧徽章重叠问题、同步 [README.md](file:///f:/computer_cleaner/README.md) 与官网文案。
 - **`v0.7.4` (`5d18ebf`)**：信任与安全止血版——6 大安全机制全部落地并新增 4 组回归单测。
 - **`v0.7.5` (`ca63ee6`)**：顺手度质变版——AI 对话/推荐本地持久化（`ai_session.rs`）、行内/右键一键白名单+撤销、确认窗全量展开与单条移出重算、无本机 AI 首次自动折叠、回收站后悔药与独立累计释放统计（`clean_stats.json`）、托盘悬停刷新与黑话清理。
 - **`v0.7.6` (`307bf14`)**：国民大众全覆盖与卸载残留清理版——新增 `leftovers.rs` / `mass_rules.rs` / `LeftoversPanel.tsx`，实现开机启动失效残留彻底清除与一键关闭建议项、一键清理孤儿卸载记录安全移除、国民级大众软件全收录及两级厂商/`EBWebView` 通用嗅探升级。
-- **`v0.7.7`**：底层架构模块化拆解与一键发版脚本版——完成 Rust 三大巨石模块（`chat/` 6 文件、`booster/` 7 文件、`deep/` 4 文件）与前端三大巨石文件（`app.css` → 8 域样式表、`store.ts` → `storeShared` + 4 切片、`SettingsPage.tsx` → `settings/` 5 模块）全量拆分，零回归通过 **100 Rust tests (0 warnings)** + 全量前端构建与单测；新增 `scripts/release.ps1` 统一审计 9 处版本与 Cloudflare / GitHub / CNB 三源同步。
+- **`v0.7.7` (`763df87` / `41287a4`)**：底层架构模块化拆解与一键发版脚本版——完成 Rust 三大巨石模块（`chat/`、`booster/`、`deep/`）与前端三大巨石文件（`app.css` → 8 域样式表、`store.ts` → 4 切片、`SettingsPage.tsx` → `settings/` 5 模块）全量拆分，新增 `scripts/release.ps1`（同步双别名便携包 + 不可变 URL + 线上双直链 SHA-256 实测）。
+- **`v0.7.8`**：大众体验闭环与「零 AI」普通用户自检版——新增卸载后自动追扫磁盘残留目录与一键移入回收站清理卡片（`leftovers.rs` + `AppResidualCard.tsx`）、深度清理重复下载安装包副本专项识别（`deep_dup_installers`）、开机启动项大白话「关掉会怎样」影响说明（`impact_hint`）、一键清理至深度清理平滑引导、以及零 AI 用户点击「问 AI」防报错温和引导（全量验证：**102 Rust tests passed, 0 failed, 1 ignored, 0 compiler warnings**）。
 
 ---
 
-## 4. 下一步演进计划（`v0.7.8` 大众体验闭环 + 自检 → 申请代码签名 → `v0.8.0`）
+## 4. 下一步演进计划（SignPath 开源代码签名 + `v0.8.0`）
 
-详细清单同步维护在 [`docs/ROADMAP.md`](./ROADMAP.md)。用户已拍板推进顺序：
-1. **下一版 `v0.7.8` — 大众体验闭环与「零 AI」端到端自检**：
-   - **卸载后自动追扫磁盘残留目录**：官方卸载完成后精确扫描原安装目录与白名单安全的关联缓存残留，交用户核对移入回收站。
-   - **打通「一键清理 vs 深度清理」心智割裂**：一键清理完成后若深度清理仍有显著可释放大头或 C 盘吃紧，给出克制的一句话直达引导。
-   - **面向小白的「下载目录过期/重复安装包 + 开机项关了会怎样」人话说明**：直接瞄准普通人 C 盘爆炸和不敢关启动项两大痛点。
-   - **「零 AI / 未提权」全链路自检**：以完全不懂电脑、未装 CLI/Ollama 的普通用户视角全链路排查，确保独立闭环好用、无黑话、无死胡同。
-2. **一轮回归自检通过后 → 启动 SignPath.io 免费开源代码签名申请**，为 `v0.8.0` 对外推广消除 Windows SmartScreen 蓝屏拦截墙。
-3. **下一功能大版本：`v0.8.0` — 日常留存与生态签名版**（涉及较大 UI 改动前务必先在 artifact 目录出可交互 HTML 原型供用户确认）。
+详细清单同步维护在 [`docs/ROADMAP.md`](./ROADMAP.md)：
+1. **本机实测验收 `v0.7.8` + 启动 SignPath.io 免费开源代码签名申请**：在 `v0.8.0` 对外宣发前彻底解决无签名 EXE 的 Windows SmartScreen 蓝屏拦截墙。
+2. **下一功能大版本：`v0.8.0` — 日常留存与生态签名版**（涉及首页结构重构、托盘动态图标/快捷呼出等较大 UI 改动前，务必先在 artifact 目录出可交互 HTML 原型给用户确认）。
 
 ---
 
@@ -107,4 +103,4 @@ powershell -ExecutionPolicy Bypass -File scripts/release.ps1 -Version 0.7.8 -Ski
 
 新窗口里直接发这一句即可无缝接力：
 
-> 请先阅读 `docs/HANDOFF.md` 和 `docs/ROADMAP.md` 接手上下文。当前已完成 `v0.7.7` 底层架构拆分与一键发版脚本，我们接下来做 **`v0.7.8` 大众体验闭环（卸载后磁盘残留追扫、一键/深度清理温和串联、下载目录重复安装包与开机项人话说明）+ 零 AI 普通用户全链路自检**，完成后推远端和 Cloudflare Pages 让我热更。
+> 请先阅读 `docs/HANDOFF.md` 和 `docs/ROADMAP.md` 接手上下文。当前已完成 `v0.7.8`（底层架构拆分 + 大众体验闭环 + 零 AI 自检），接下来我们准备 **SignPath 开源代码签名接入与 `v0.8.0` 规划/原型设计**。

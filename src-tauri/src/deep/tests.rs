@@ -198,3 +198,18 @@ fn sanitize_slug_distinguishes_cjk_and_high_impact_specs_are_split() {
     assert!(unlocked[0].0.ends_with("game_chunk.pak"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn duplicate_installer_filename_detector_is_precise() {
+    assert!(is_duplicate_installer_filename("WeChatSetup (1).exe"));
+    assert!(is_duplicate_installer_filename("QQ_9.9(2).exe"));
+    assert!(is_duplicate_installer_filename("WPS（3）.msi"));
+    assert!(is_duplicate_installer_filename("ChromeSetup - 副本.exe"));
+    assert!(is_duplicate_installer_filename("AppInstaller - Copy (2).exe"));
+    // 正常单份安装包、架构括号名、普通文档绝不误报
+    assert!(!is_duplicate_installer_filename("WeChatSetup.exe"));
+    assert!(!is_duplicate_installer_filename("VisualStudio (x64).exe"));
+    assert!(!is_duplicate_installer_filename("Tool (64-bit).msi"));
+    assert!(!is_duplicate_installer_filename("年度财务报告 (1).docx"));
+    assert!(!is_duplicate_installer_filename("照片 (2).jpg"));
+}

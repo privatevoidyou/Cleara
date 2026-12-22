@@ -2,7 +2,13 @@ import { memo, useEffect, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { api } from '../api';
 import { extractWhitelistTargets, isHighRiskPath } from '../lib/risk';
-import { hasQuickScanResult, itemCleanedMb, LOCKED_CATS, useStore } from '../state/store';
+import {
+  hasQuickScanResult,
+  itemCleanedMb,
+  LOCKED_CATS,
+  resolveActiveProvider,
+  useStore,
+} from '../state/store';
 import { fmtBytes, fmtSize, RISK_LABEL, type ScanItem } from '../types';
 import { AppsView } from './AppsView';
 import { BoosterView } from './BoosterView';
@@ -39,7 +45,7 @@ const CAT_DESC: Record<string, string> = {
   sys: '回收站、系统临时文件、显卡缓存与日志，均可放心清理',
   app: '浏览器与常用软件的临时缓存，绝不删除聊天记录、照片与密码',
   lnk: '桌面和开始菜单里指向已卸载软件的空快捷方式',
-  reg: '软件卸载后留下的失效记录（为防影响系统，仅作展示）',
+  reg: '软件卸载后留下的失效登记记录，核对后可安全清理',
   big: '超过 500 MB 的大文件，请确认不需要后再勾选',
   agent: 'AI 助手为你排查出的可清理建议，默认未勾选',
 };
@@ -356,6 +362,8 @@ const Row = memo(function Row({
 export function Main() {
   const {
     scan,
+    deepScan,
+    deepScanning,
     cat,
     scene,
     progress,
@@ -371,18 +379,23 @@ export function Main() {
     checked,
     error,
     startScan,
+    startDeepScan,
     toggleAllInCat,
     selectAgentSafeOnly,
     clearAgentProposals,
     setCat,
     sendChat,
     showSettings,
+    settings,
+    agents,
     cleanStats,
     disks,
     toast_,
   } = useStore(
     useShallow((s) => ({
       scan: s.scan,
+      deepScan: s.deepScan,
+      deepScanning: s.deepScanning,
       cat: s.cat,
       scene: s.scene,
       progress: s.progress,
@@ -398,17 +411,27 @@ export function Main() {
       checked: s.checked,
       error: s.error,
       startScan: s.startScan,
+      startDeepScan: s.startDeepScan,
       toggleAllInCat: s.toggleAllInCat,
       selectAgentSafeOnly: s.selectAgentSafeOnly,
       clearAgentProposals: s.clearAgentProposals,
       setCat: s.setCat,
       sendChat: s.sendChat,
       showSettings: s.showSettings,
+      settings: s.settings,
+      agents: s.agents,
       cleanStats: s.cleanStats,
       disks: s.disks,
       toast_: s.toast_,
     })),
   );
+  const aiConnected = resolveActiveProvider(settings, agents).connected;
+  const openDeepClean = () => {
+    setCat('deep');
+    if (!deepScan && !deepScanning) {
+      void startDeepScan();
+    }
+  };
 
   const [agentRiskFilter, setAgentRiskFilter] = useState<'all' | 'safe' | 'suggest' | 'caution'>('all');
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
@@ -603,8 +626,8 @@ export function Main() {
                         ? '关闭正在使用这些缓存的软件后可重新扫描清理。'
                         : '当前可安全清理的垃圾已清空，需要时可随时重新扫描。'}
             </p>
-            {lastClean.deleteMode === 'recycle' && lastClean.deletedFiles > 0 ? (
-              <div className="done-recycle-act">
+            <div className="done-recycle-act done-next-acts">
+              {lastClean.deleteMode === 'recycle' && lastClean.deletedFiles > 0 ? (
                 <LiquidButton
                   variant="glass"
                   size="sm"
@@ -615,8 +638,14 @@ export function Main() {
                   <Icon name="undo" />
                   打开回收站还原
                 </LiquidButton>
-              </div>
-            ) : null}
+              ) : null}
+              <LiquidButton variant="primary" size="sm" onClick={openDeepClean}>
+                <Icon name="deep" />
+                {deepScan && deepScan.totalCleanableMb >= 100
+                  ? `去深度清理（还有 ${fmtSize(deepScan.totalCleanableMb)} 可查）`
+                  : '去深度清理深挖大头'}
+              </LiquidButton>
+            </div>
           </>
         ) : (
           <>
@@ -821,35 +850,47 @@ export function Main() {
             .flatMap((g) => g.items)
             .filter((i) => !i.pending)
             .reduce((s, i) => s + i.mb, 0);
-          if (busy || (quickTotalMb >= 600 && cPct < 75)) return null;
+          const hasDeepHeadroom = !!deepScan && deepScan.totalCleanableMb >= 256;
+          if (busy || (!hasDeepHeadroom && !!deepScan && quickTotalMb >= 1500 && cPct < 65)) {
+            return null;
+          }
           return (
             <div className="glass-card cdrive-next-card">
               <div className="cdrive-next-copy">
-                <b>还想腾出更多 C 盘空间？</b>
+                <b>
+                  {hasDeepHeadroom
+                    ? `深度清理中还有 ${fmtSize(deepScan.totalCleanableMb)} 大软件缓存与文件可查看`
+                    : '还想腾出更多空间？真正的大头在「深度清理」'}
+                </b>
                 <span>
                   {cDisk
-                    ? `当前 C 盘已用 ${Math.round(cPct)}%（剩余 ${cDisk.freeGb} GB）。常规垃圾之外，真正吃掉十几 GB 空间的大头常在虚拟内存、旧驱动、浏览器离线数据、微信/QQ 聊天文件与隐藏缓存目录。`
-                    : '常规缓存之外，真正占空间的大头常在虚拟内存、旧驱动、浏览器离线数据与微信/QQ 聊天记录。'}
+                    ? `当前 C 盘已用 ${Math.round(cPct)}%（剩余 ${cDisk.freeGb} GB）。一键清理只处理轻量日常缓存，微信/QQ 文件、剪映缓存、显卡旧驱动包、重复安装包与手机备份等大头都在深度清理里按盘列出。`
+                    : '一键清理只处理轻量日常缓存，微信/QQ 文件、剪映缓存、显卡旧驱动包、重复安装包与手机备份等大头都在深度清理里按盘列出。'}
                 </span>
               </div>
               <div className="cdrive-next-acts">
-                <LiquidButton variant="glass" size="sm" onClick={() => setCat('deep')}>
-                  去深度清理
+                <LiquidButton variant="primary" size="sm" onClick={openDeepClean}>
+                  <Icon name="deep" />
+                  {hasDeepHeadroom
+                    ? `查看深度清理（${fmtSize(deepScan.totalCleanableMb)}）`
+                    : '深度挖掘全盘空间'}
                 </LiquidButton>
                 <LiquidButton variant="glass" size="sm" onClick={() => setCat('diagnose')}>
-                  C 盘体检（虚拟内存/旧驱动）
+                  C 盘体检（虚拟内存/大目录）
                 </LiquidButton>
-                <LiquidButton
-                  variant="primary"
-                  size="sm"
-                  onClick={() =>
-                    sendChat(
-                      '请帮我全面深挖 C 盘所有软件沉淀的缓存、旧更新包（*-updater）、浏览器离线数据（WebStorage/IndexedDB）、微信/QQ 媒体与聊天记录以及 .cache / AI 历史产物，按放心删/建议删/别乱删精简汇报，并把全部可清理子目录放进左侧「AI 推荐」。',
-                    )
-                  }
-                >
-                  让 AI 深挖 C 盘
-                </LiquidButton>
+                {aiConnected ? (
+                  <LiquidButton
+                    variant="glass"
+                    size="sm"
+                    onClick={() =>
+                      sendChat(
+                        '请帮我全面深挖 C 盘所有软件沉淀的缓存、旧更新包（*-updater）、浏览器离线数据（WebStorage/IndexedDB）、微信/QQ 媒体与聊天记录以及 .cache / AI 历史产物，按放心删/建议删/别乱删精简汇报，并把全部可清理子目录放进左侧「AI 推荐」。',
+                      )
+                    }
+                  >
+                    让 AI 深挖 C 盘
+                  </LiquidButton>
+                ) : null}
               </div>
             </div>
           );
