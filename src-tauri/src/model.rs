@@ -191,6 +191,10 @@ fn default_delete_mode() -> String {
     "permanent".into()
 }
 
+fn default_language() -> String {
+    "auto".into()
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -218,6 +222,9 @@ pub struct Settings {
     /// 视觉皮肤：frost-light | smoked-dark | warm-sand | glacier-dark | glacier-light
     #[serde(default = "default_theme")]
     pub theme: String,
+    /// 界面语言：auto（跟随系统）| zh-CN | en-US
+    #[serde(default = "default_language")]
+    pub language: String,
     /// 关闭主窗口时是否隐藏到系统托盘以保持内存加速常驻
     #[serde(default = "default_true")]
     pub minimize_to_tray: bool,
@@ -242,6 +249,7 @@ impl fmt::Debug for Settings {
             .field("model", &self.model)
             .field("delete_mode", &self.delete_mode)
             .field("theme", &self.theme)
+            .field("language", &self.language)
             .field("minimize_to_tray", &self.minimize_to_tray)
             .finish()
     }
@@ -264,6 +272,7 @@ impl Default for Settings {
             whitelist: Vec::new(),
             custom_rules: Vec::new(),
             theme: default_theme(),
+            language: default_language(),
             minimize_to_tray: true,
             update_mirror_url: String::new(),
             auto_check_updates: true,

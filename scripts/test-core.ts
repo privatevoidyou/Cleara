@@ -9,6 +9,20 @@ import {
 } from '../src/lib/aiSession.ts';
 import { providerSupportsImages, resolveActiveProvider } from '../src/lib/provider.ts';
 import {
+  getLang,
+  normalizeLanguagePref,
+  resolveLanguage,
+  riskLabel,
+  setActiveLanguagePref,
+  tx,
+} from '../src/lib/i18n.ts';
+import {
+  locBoostReportSummary,
+  locCatName,
+  locDeepGroupName,
+  locStartupHint,
+} from '../src/lib/localizeData.ts';
+import {
   extractWhitelistTargets,
   isHighRiskPath,
   isPathCoveredByWhitelist,
@@ -183,6 +197,65 @@ run('resolveActiveProvider follows local CLI priority and custom key check', () 
     [],
   );
   assert.equal(customWithSavedKey.connected, true);
+});
+
+run('i18n preference normalization, reactive switch, and backend data localization', () => {
+  assert.equal(normalizeLanguagePref('EN'), 'en-US');
+  assert.equal(normalizeLanguagePref('en_US'), 'en-US');
+  assert.equal(normalizeLanguagePref('zh'), 'zh-CN');
+  assert.equal(normalizeLanguagePref('zh-Hans'), 'zh-CN');
+  assert.equal(normalizeLanguagePref('unknown'), 'auto');
+  assert.equal(resolveLanguage('en-US'), 'en-US');
+  assert.equal(resolveLanguage('zh-CN'), 'zh-CN');
+
+  const prev = getLang();
+  try {
+    setActiveLanguagePref('en-US');
+    assert.equal(getLang(), 'en-US');
+    assert.equal(tx('你好', 'Hello'), 'Hello');
+    assert.equal(riskLabel('safe'), 'Safe');
+    assert.equal(riskLabel('caution'), 'Caution');
+    assert.equal(locCatName('agent', 'AI 推荐', true), 'AI Picks');
+    assert.equal(locDeepGroupName('social', '社交与办公', true), 'Chat & Office');
+    assert.ok(
+      locStartupHint(
+        {
+          id: 's1',
+          name: 'DeadApp',
+          command: 'C:\\Missing\\dead.exe',
+          location: 'HKCU',
+          scope: 'user',
+          enabled: true,
+          protected: false,
+          category: 'other',
+          targetExists: false,
+        },
+        true,
+      ).includes('no longer exists'),
+    );
+    assert.ok(
+      locBoostReportSummary(
+        {
+          closedGroups: 0,
+          closedProcs: 0,
+          retainedGroups: 0,
+          trimmedProcs: 4,
+          trimmedBytes: 64 * 1024 * 1024,
+          realAvailGain: 0,
+          summary: '已整理 4 个进程',
+        },
+        (b) => `${Math.round(b / 1048576)} MB`,
+        true,
+      ).includes('Trimmed 4 idle procs'),
+    );
+
+    setActiveLanguagePref('zh-CN');
+    assert.equal(getLang(), 'zh-CN');
+    assert.equal(tx('你好', 'Hello'), '你好');
+    assert.equal(riskLabel('safe'), '放心删');
+  } finally {
+    setActiveLanguagePref(prev);
+  }
 });
 
 console.log('All core frontend tests passed.');

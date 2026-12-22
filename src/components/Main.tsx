@@ -1,6 +1,14 @@
 import { memo, useEffect, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { api } from '../api';
+import { riskLabel, useI18n } from '../lib/i18n';
+import {
+  locCatName,
+  locRelTime,
+  locScanItemLock,
+  locScanItemName,
+  locScanItemWhy,
+} from '../lib/localizeData';
 import { extractWhitelistTargets, isHighRiskPath } from '../lib/risk';
 import {
   hasQuickScanResult,
@@ -9,7 +17,7 @@ import {
   resolveActiveProvider,
   useStore,
 } from '../state/store';
-import { fmtBytes, fmtSize, RISK_LABEL, type ScanItem } from '../types';
+import { fmtBytes, fmtSize, type ScanItem } from '../types';
 import { AppsView } from './AppsView';
 import { BoosterView } from './BoosterView';
 import { DeepCleanView } from './DeepCleanView';
@@ -23,32 +31,53 @@ import { TopBar } from './TopBar';
 
 const SKELETON = [38, 52, 34, 46, 56, 40];
 
-const IDLE_SCOPES = [
-  {
-    icon: 'sys',
-    name: '系统垃圾',
-    desc: '用户临时文件、显卡着色器缓存、缩略图与回收站（零管理员权限，不碰 C:\\Windows）',
-  },
-  {
-    icon: 'app',
-    name: '软件缓存',
-    desc: 'Edge / Chrome 等浏览器网页缓存与常用软件运行缓存（跳过书签、密码与聊天记录）',
-  },
-  {
-    icon: 'lnk',
-    name: '无效快捷方式',
-    desc: '桌面和开始菜单中指向已卸载软件的失效快捷方式',
-  },
-];
+function getIdleScopes(t: (zh: string, en: string) => string) {
+  return [
+    {
+      icon: 'sys',
+      name: t('系统垃圾', 'System Junk'),
+      desc: t(
+        '用户临时文件、显卡着色器缓存、缩略图与回收站（零管理员权限，不碰 C:\\Windows）',
+        'User temp files, GPU shader caches, thumbnails & Recycle Bin (no admin needed, never touches C:\\Windows)',
+      ),
+    },
+    {
+      icon: 'app',
+      name: t('软件缓存', 'App Caches'),
+      desc: t(
+        'Edge / Chrome 等浏览器网页缓存与常用软件运行缓存（跳过书签、密码与聊天记录）',
+        'Browser web caches & desktop app runtime caches (passwords, bookmarks & chats untouched)',
+      ),
+    },
+    {
+      icon: 'lnk',
+      name: t('无效快捷方式', 'Broken Shortcuts'),
+      desc: t(
+        '桌面和开始菜单中指向已卸载软件的失效快捷方式',
+        'Desktop and Start Menu shortcuts pointing to removed programs',
+      ),
+    },
+  ];
+}
 
-const CAT_DESC: Record<string, string> = {
-  sys: '回收站、系统临时文件、显卡缓存与日志，均可放心清理',
-  app: '浏览器与常用软件的临时缓存，绝不删除聊天记录、照片与密码',
-  lnk: '桌面和开始菜单里指向已卸载软件的空快捷方式',
-  reg: '软件卸载后留下的失效登记记录，核对后可安全清理',
-  big: '超过 500 MB 的大文件，请确认不需要后再勾选',
-  agent: 'AI 助手为你排查出的可清理建议，默认未勾选',
-};
+function getCatDesc(id: string, t: (zh: string, en: string) => string): string {
+  switch (id) {
+    case 'sys':
+      return t('回收站、系统临时文件、显卡缓存与日志，均可放心清理', 'Recycle Bin, temp files, shader caches & logs — safe to clear');
+    case 'app':
+      return t('浏览器与常用软件的临时缓存，绝不删除聊天记录、照片与密码', 'Browser & app caches — never touches chats, photos, or passwords');
+    case 'lnk':
+      return t('桌面和开始菜单里指向已卸载软件的空快捷方式', 'Shortcuts pointing to uninstalled apps');
+    case 'reg':
+      return t('软件卸载后留下的失效登记记录，核对后可安全清理', 'Orphaned uninstall records safe to remove');
+    case 'big':
+      return t('超过 500 MB 的大文件，请确认不需要后再勾选', 'Files over 500 MB — review before selecting');
+    case 'agent':
+      return t('AI 助手为你排查出的可清理建议，默认未勾选', 'Cleanup suggestions from AI Advisor (unchecked by default)');
+    default:
+      return '';
+  }
+}
 
 const Row = memo(function Row({
   item,
@@ -67,6 +96,7 @@ const Row = memo(function Row({
   busy: boolean;
   onOpenContextMenu: (menu: ContextMenuState) => void;
 }) {
+  const { t, isEn } = useI18n();
   const on = useStore((s) => !!s.checked[item.id]);
   const isOpenRaw = useStore((s) => !!s.open[item.id]);
   const toggle = useStore((s) => s.toggle);
@@ -88,18 +118,21 @@ const Row = memo(function Row({
     item.id !== 'sys_recycle' &&
     extractWhitelistTargets(item.path).length > 0;
 
+  const dispName = locScanItemName(item, isEn);
+  const dispWhy = locScanItemWhy(item, isEn);
+
   const tag =
     rowState === 'done'
-      ? { cls: 'safe', text: '已清理', excl: false }
+      ? { cls: 'safe', text: t('已清理', 'Cleaned'), excl: false }
       : rowState === 'active'
-        ? { cls: 'cleaning', text: '清理中', excl: false }
+        ? { cls: 'cleaning', text: t('清理中', 'Cleaning'), excl: false }
         : rowState === 'queued'
-          ? { cls: 'mute', text: '等待中', excl: false }
+          ? { cls: 'mute', text: t('等待中', 'Queued'), excl: false }
           : lockedCat
-            ? { cls: 'mute', text: '只读', excl: false }
+            ? { cls: 'mute', text: t('只读', 'Read-only'), excl: false }
             : isHighRiskItem
-              ? { cls: 'ban', text: '高影响 · 慎删', excl: true }
-              : { cls: item.risk, text: RISK_LABEL[item.risk], excl: false };
+              ? { cls: 'ban', text: t('高影响 · 慎删', 'High Impact'), excl: true }
+              : { cls: item.risk, text: riskLabel(item.risk, isEn), excl: false };
 
   useEffect(() => {
     if (!isOpen || locks !== null || lockedCat || item.pending) return;
@@ -125,7 +158,7 @@ const Row = memo(function Row({
   const openPath = (e: React.MouseEvent, raw: string) => {
     e.stopPropagation();
     const clean = raw.includes('→') ? raw.split('→')[0].trim() : raw;
-    api.openInExplorer(clean).catch((err) => toast_(`打开失败：${String(err)}`));
+    api.openInExplorer(clean).catch((err) => toast_(t(`打开失败：${String(err)}`, `Failed to open: ${String(err)}`)));
   };
 
   const stateCls =
@@ -160,48 +193,51 @@ const Row = memo(function Row({
             if (item.id === 'sys_recycle') {
               actions.push({
                 id: 'recycle',
-                label: '打开系统回收站',
+                label: t('打开系统回收站', 'Open Recycle Bin'),
                 icon: 'folder',
                 onSelect: () => {
-                  api.openRecycleBin().catch((err) => toast_(`打开失败：${String(err)}`));
+                  api.openRecycleBin().catch((err) => toast_(t(`打开失败：${String(err)}`, `Failed to open: ${String(err)}`)));
                 },
               });
             } else if (item.cat !== 'reg' && item.path && item.path !== '—') {
               actions.push({
                 id: 'open',
-                label: '打开所在文件夹',
+                label: t('打开所在文件夹', 'Open Folder'),
                 icon: 'folder',
                 onSelect: () => {
                   const clean = item.path.includes('→') ? item.path.split('→')[0].trim() : item.path;
-                  api.openInExplorer(clean).catch((err) => toast_(`打开失败：${String(err)}`));
+                  api.openInExplorer(clean).catch((err) => toast_(t(`打开失败：${String(err)}`, `Failed to open: ${String(err)}`)));
                 },
               });
             }
             actions.push({
               id: 'ask',
-              label: '问问 AI 能不能删',
+              label: t('问问 AI 能不能删', 'Ask AI if safe to delete'),
               icon: 'spark',
               onSelect: () => {
                 void sendChat(
-                  `请用大白话精简告诉我「${item.name}」（路径：${item.path}，大小：${item.tot}）能不能放心删、删后会有什么影响？`,
+                  t(
+                    `请用大白话精简告诉我「${item.name}」（路径：${item.path}，大小：${item.tot}）能不能放心删、删后会有什么影响？`,
+                    `In plain English, tell me concisely if "${dispName}" (path: ${item.path}, size: ${item.tot}) is safe to delete and what the impact would be.`,
+                  ),
                 );
               },
             });
             if (canWhitelist) {
               actions.push({
                 id: 'whitelist',
-                label: '不再提示（加入白名单）',
+                label: t('不再提示（加入白名单）', 'Ignore (Add to Whitelist)'),
                 icon: 'shield',
                 tone: 'warn',
                 onSelect: () => {
-                  void whitelistItem({ name: item.name, path: item.path, itemId: item.id });
+                  void whitelistItem({ name: dispName, path: item.path, itemId: item.id });
                 },
               });
             }
             onOpenContextMenu({
               x: e.clientX,
               y: e.clientY,
-              title: item.name,
+              title: dispName,
               actions,
             });
           }}
@@ -210,7 +246,7 @@ const Row = memo(function Row({
             type="button"
             className="cb-hit"
             disabled={locked}
-            aria-label={locked ? `${item.name} 当前不可勾选` : `勾选 ${item.name}`}
+            aria-label={locked ? `${dispName}` : t(`勾选 ${dispName}`, `Select ${dispName}`)}
             aria-pressed={on}
           >
             <span
@@ -224,19 +260,19 @@ const Row = memo(function Row({
 
           <div className="hrow-meta">
             <div className="hrow-title">
-              <span>{item.name}</span>
+              <span>{dispName}</span>
               {item.source === 'agent' ? <em className="badge-soft">AI</em> : null}
               {item.files > 0 && item.cat !== 'reg' && item.cat !== 'lnk' ? (
-                <em>{item.files.toLocaleString()} 个文件</em>
+                <em>{t(`${item.files.toLocaleString()} 个文件`, `${item.files.toLocaleString()} files`)}</em>
               ) : null}
             </div>
             <div className="hrow-path">
-              {rowState === 'active' && activeFile ? `正在清理：${activeFile}` : item.path}
+              {rowState === 'active' && activeFile ? t(`正在清理：${activeFile}`, `Cleaning: ${activeFile}`) : item.path}
             </div>
           </div>
 
           <span className="hrow-size">{liveSizeText}</span>
-          <span className={`tag ${tag.cls}`} title={tag.excl ? item.why : undefined}>
+          <span className={`tag ${tag.cls}`} title={tag.excl ? dispWhy : undefined}>
             {rowState === 'active' ? <i className="tag-dot" aria-hidden="true" /> : null}
             {tag.excl ? <Icon name="alert" /> : null}
             {tag.text}
@@ -256,8 +292,8 @@ const Row = memo(function Row({
               <div className="high-warn-callout">
                 <Icon name="alert" />
                 <span>
-                  <b>高影响提醒：</b>
-                  {item.why}
+                  <b>{t('高影响提醒：', 'High-Impact Notice: ')}</b>
+                  {dispWhy}
                 </span>
               </div>
             </div>
@@ -269,34 +305,34 @@ const Row = memo(function Row({
             {isOpen ? (
               <div className="hrow-detail">
                 <div className="dline">
-                  <span>完整路径</span>
+                  <span>{t('完整路径', 'Full Path')}</span>
                   <code>{item.path}</code>
                 </div>
                 <div className="dline">
-                  <span>最后修改</span>
-                  <span>{item.acc}</span>
+                  <span>{t('最后修改', 'Last Modified')}</span>
+                  <span>{locRelTime(item.acc, isEn)}</span>
                 </div>
                 <div className="dline">
-                  <span>占用进程</span>
+                  <span>{t('占用进程', 'Locked By')}</span>
                   <span>
                     {lockedCat
-                      ? item.lock
+                      ? locScanItemLock(item.lock, isEn)
                       : loadingLocks
-                        ? '正在检测…'
+                        ? t('正在检测…', 'Checking…')
                         : locks === null
-                          ? item.lock
+                          ? locScanItemLock(item.lock, isEn)
                           : locks.length > 0
-                            ? locks.join('、')
-                            : '无占用'}
+                            ? locks.join(isEn ? ', ' : '、')
+                            : t('无占用', 'None')}
                   </span>
                 </div>
                 <div className="dline">
-                  <span>判定依据</span>
-                  <span>{item.why}</span>
+                  <span>{t('判定依据', 'Why Safe / Impact')}</span>
+                  <span>{dispWhy}</span>
                 </div>
                 {item.samples && item.samples.length > 0 ? (
                   <div className="dline">
-                    <span>明细样本</span>
+                    <span>{t('明细样本', 'Samples')}</span>
                     <div className="dsamples">
                       {item.samples.map((s, idx) => (
                         <code key={idx}>{s}</code>
@@ -311,16 +347,16 @@ const Row = memo(function Row({
                       size="sm"
                       onClick={(e) => {
                         e.stopPropagation();
-                        api.openRecycleBin().catch((err) => toast_(`打开失败：${String(err)}`));
+                        api.openRecycleBin().catch((err) => toast_(t(`打开失败：${String(err)}`, `Failed to open: ${String(err)}`)));
                       }}
                     >
                       <Icon name="folder" />
-                      打开回收站查看
+                      {t('打开回收站查看', 'Open Recycle Bin')}
                     </LiquidButton>
                   ) : item.cat !== 'reg' && item.path && item.path !== '—' ? (
                     <LiquidButton variant="glass" size="sm" onClick={(e) => openPath(e, item.path)}>
                       <Icon name="folder" />
-                      打开所在文件夹
+                      {t('打开所在文件夹', 'Open Folder')}
                     </LiquidButton>
                   ) : null}
                   <LiquidButton
@@ -329,11 +365,14 @@ const Row = memo(function Row({
                     onClick={(e) => {
                       e.stopPropagation();
                       sendChat(
-                        `请用大白话精简告诉我「${item.name}」（路径：${item.path}，大小：${item.tot}）能不能放心删、删后会有什么影响？`,
+                        t(
+                          `请用大白话精简告诉我「${item.name}」（路径：${item.path}，大小：${item.tot}）能不能放心删、删后会有什么影响？`,
+                          `In plain English, tell me concisely if "${dispName}" (path: ${item.path}, size: ${item.tot}) is safe to delete and what the impact would be.`,
+                        ),
                       );
                     }}
                   >
-                    问问 AI
+                    {t('问问 AI', 'Ask AI')}
                   </LiquidButton>
                   {canWhitelist ? (
                     <LiquidButton
@@ -341,12 +380,12 @@ const Row = memo(function Row({
                       size="sm"
                       onClick={(e) => {
                         e.stopPropagation();
-                        void whitelistItem({ name: item.name, path: item.path, itemId: item.id });
+                        void whitelistItem({ name: dispName, path: item.path, itemId: item.id });
                       }}
-                      title="将该目录加入路径白名单，后续扫描与清理均永久跳过"
+                      title={t('将该目录加入路径白名单，后续扫描与清理均永久跳过', 'Add this path to whitelist so future scans always skip it')}
                     >
                       <Icon name="shield" />
-                      不再提示（白名单）
+                      {t('不再提示（白名单）', 'Whitelist')}
                     </LiquidButton>
                   ) : null}
                 </div>
@@ -360,6 +399,7 @@ const Row = memo(function Row({
 });
 
 export function Main() {
+  const { t, isEn } = useI18n();
   const {
     scan,
     deepScan,
@@ -448,12 +488,19 @@ export function Main() {
   }, [agentRiskFilter, scan]);
 
   const renderCleanList = () => {
+    const idleScopes = getIdleScopes(t);
     if (scene === 'scan' || scanning) {
       return (
         <div className="view-pad">
           <div className="sec-head">
             <h3>
-              正在扫描 <span>{progress.name || '准备中'}（{progress.done} / {progress.total}）</span>
+              {t('正在扫描', 'Scanning')}{' '}
+              <span>
+                {t(
+                  `${progress.name || '准备中'}（${progress.done} / ${progress.total}）`,
+                  `(${progress.done} / ${progress.total})`,
+                )}
+              </span>
             </h3>
           </div>
           <div className="glass-sheet">
@@ -480,10 +527,10 @@ export function Main() {
         return (
           <div className="view-pad">
             <div className="empty-sheet glass-sheet">
-              <b>扫描失败</b>
+              <b>{t('扫描失败', 'Scan Failed')}</b>
               <p>{error}</p>
               <LiquidButton variant="primary" size="sm" onClick={() => startScan()}>
-                重新扫描
+                {t('重新扫描', 'Rescan')}
               </LiquidButton>
             </div>
           </div>
@@ -493,23 +540,34 @@ export function Main() {
         <div className="view-pad idle-calm">
           <div className="sec-head">
             <h3>
-              扫描范围 <span>点击右上角「开始扫描」后可逐项核对并一键清理</span>
+              {t('扫描范围', 'Scan Scope')}{' '}
+              <span>
+                {t(
+                  '点击右上角「开始扫描」后可逐项核对并一键清理',
+                  'Click "Start Scan" above to inspect items and clean safely',
+                )}
+              </span>
             </h3>
             {cleanStats && cleanStats.totalBytes > 0 ? (
               <button
                 type="button"
                 className="idle-stats-pill"
                 onClick={() => showSettings(true, 'history')}
-                title="查看历史清理批次与累计释放记录"
+                title={t('查看历史清理批次与累计释放记录', 'View cleanup history and total space freed')}
               >
-                累计已释放 <b>{fmtBytes(cleanStats.totalBytes)}</b>
-                <span>· {cleanStats.totalFiles.toLocaleString()} 个文件</span>
+                {t('累计已释放', 'Total freed')} <b>{fmtBytes(cleanStats.totalBytes)}</b>
+                <span>
+                  {t(
+                    `· ${cleanStats.totalFiles.toLocaleString()} 个文件`,
+                    `· ${cleanStats.totalFiles.toLocaleString()} files`,
+                  )}
+                </span>
               </button>
             ) : null}
           </div>
           <div className="glass-sheet">
-            {IDLE_SCOPES.map((s) => (
-              <div className="idle-row" key={s.name}>
+            {idleScopes.map((s) => (
+              <div className="idle-row" key={s.icon}>
                 <span className="idle-ico" aria-hidden="true">
                   <Icon name={s.icon} />
                 </span>
@@ -519,12 +577,15 @@ export function Main() {
                   </div>
                   <div className="idle-desc-line">{s.desc}</div>
                 </div>
-                <span className="tag mute">待扫描</span>
+                <span className="tag mute">{t('待扫描', 'Ready')}</span>
               </div>
             ))}
           </div>
           <div className="view-footnote">
-            扫描过程完全只读，不修改任何文件；深度清理、内存加速、软件卸载与 C 盘体检请从左侧栏对应页面进入。
+            {t(
+              '扫描过程完全只读，不修改任何文件；深度清理、内存加速、软件卸载与 C 盘体检请从左侧栏对应页面进入。',
+              'Scanning is 100% read-only. Use the sidebar for Deep Clean, RAM Booster, Uninstaller, and C: Drive Health.',
+            )}
           </div>
         </div>
       );
@@ -543,7 +604,7 @@ export function Main() {
         if (doneSet.has(it.id)) {
           rowState = 'done';
           rowPct = 100;
-          liveSizeText = it.mb > 0 ? '0 B' : '已清';
+          liveSizeText = it.mb > 0 ? '0 B' : t('已清', 'Done');
         } else if (cleanActiveId === it.id) {
           rowState = 'active';
           const stat = cleanItemStats[it.id];
@@ -573,9 +634,17 @@ export function Main() {
       lastClean && (lastClean.failedCount ?? 0) > 0 ? (
         <div className="clean-fail-banner glass-card">
           <div className="clean-fail-head">
-            <b>本次有 {lastClean.failedCount} 个目标未能清理</b>
+            <b>
+              {t(
+                `本次有 ${lastClean.failedCount} 个目标未能清理`,
+                `${lastClean.failedCount} item(s) could not be cleaned`,
+              )}
+            </b>
             {lastClean.lockedBy && lastClean.lockedBy.length > 0 ? (
-              <span>可能正被以下程序占用：{lastClean.lockedBy.join('、')}</span>
+              <span>
+                {t('可能正被以下程序占用：', 'May be in use by: ')}
+                {lastClean.lockedBy.join(isEn ? ', ' : '、')}
+              </span>
             ) : null}
           </div>
           {lastClean.failedItems && lastClean.failedItems.length > 0 ? (
@@ -600,31 +669,43 @@ export function Main() {
             </span>
             <b>
               {lastClean.cancelled
-                ? '已中途停止清理'
+                ? t('已中途停止清理', 'Cleaning Stopped')
                 : lastClean.failedCount && lastClean.failedCount > 0
-                  ? `部分清理完成（失败 ${lastClean.failedCount} 个）`
+                  ? t(`部分清理完成（失败 ${lastClean.failedCount} 个）`, `Partially cleaned (${lastClean.failedCount} failed)`)
                   : lastClean.deletedFiles > 0
                     ? lastClean.deleteMode === 'recycle'
-                      ? `已移入回收站 ${fmtBytes(lastClean.freedBytes)}`
-                      : `清理完成，已释放 ${fmtBytes(lastClean.freedBytes)}`
+                      ? t(`已移入回收站 ${fmtBytes(lastClean.freedBytes)}`, `Moved ${fmtBytes(lastClean.freedBytes)} to Recycle Bin`)
+                      : t(`清理完成，已释放 ${fmtBytes(lastClean.freedBytes)}`, `Cleaned — Freed ${fmtBytes(lastClean.freedBytes)}`)
                     : (lastClean.skippedRecycleLimit ?? 0) > 0
-                      ? '文件超过回收站容量上限，已安全保留'
+                      ? t('文件超过回收站容量上限，已安全保留', 'Skipped — file exceeded Recycle Bin limit')
                       : (lastClean.skippedCount ?? 0) > 0
-                        ? '目标文件正被占用，已安全跳过'
-                        : '清理完成'}
+                        ? t('目标文件正被占用，已安全跳过', 'Target files are in use — safely skipped')
+                        : t('清理完成', 'Clean Complete')}
             </b>
             <p>
               {lastClean.cancelled
-                ? `已处理 ${lastClean.deletedFiles.toLocaleString()} 个文件（释放 ${fmtBytes(lastClean.freedBytes)}），其余文件已安全保留。`
+                ? t(
+                    `已处理 ${lastClean.deletedFiles.toLocaleString()} 个文件（释放 ${fmtBytes(lastClean.freedBytes)}），其余文件已安全保留。`,
+                    `Processed ${lastClean.deletedFiles.toLocaleString()} files (${fmtBytes(lastClean.freedBytes)}); remaining files were kept untouched.`,
+                  )
                 : lastClean.failedCount && lastClean.failedCount > 0
-                  ? `已处理 ${lastClean.deletedFiles.toLocaleString()} 个文件，失败明细请查看上方提示或「设置 → 清理记录」。`
+                  ? t(
+                      `已处理 ${lastClean.deletedFiles.toLocaleString()} 个文件，失败明细请查看上方提示或「设置 → 清理记录」。`,
+                      `Processed ${lastClean.deletedFiles.toLocaleString()} files. See details above or in Settings → History.`,
+                    )
                   : lastClean.deletedFiles > 0
-                    ? `共处理 ${lastClean.deletedFiles.toLocaleString()} 个文件，明细已保存在「设置 → 清理记录」。`
+                    ? t(
+                        `共处理 ${lastClean.deletedFiles.toLocaleString()} 个文件，明细已保存在「设置 → 清理记录」。`,
+                        `Processed ${lastClean.deletedFiles.toLocaleString()} files. Logged in Settings → History.`,
+                      )
                     : (lastClean.skippedRecycleLimit ?? 0) > 0
-                      ? '该盘回收站空间不足或已关闭回收站，为防止误永久删已保留；如需清理请改用「彻底删除」。'
+                      ? t(
+                          '该盘回收站空间不足或已关闭回收站，为防止误永久删已保留；如需清理请改用「彻底删除」。',
+                          'The drive Recycle Bin is disabled or too small; files were kept safe. Switch to Permanent Delete if intended.',
+                        )
                       : (lastClean.skippedCount ?? 0) > 0
-                        ? '关闭正在使用这些缓存的软件后可重新扫描清理。'
-                        : '当前可安全清理的垃圾已清空，需要时可随时重新扫描。'}
+                        ? t('关闭正在使用这些缓存的软件后可重新扫描清理。', 'Close the apps using these caches and rescan.')
+                        : t('当前可安全清理的垃圾已清空，需要时可随时重新扫描。', 'All safe junk items are cleared.')}
             </p>
             <div className="done-recycle-act done-next-acts">
               {lastClean.deleteMode === 'recycle' && lastClean.deletedFiles > 0 ? (
@@ -632,28 +713,41 @@ export function Main() {
                   variant="glass"
                   size="sm"
                   onClick={() =>
-                    api.openRecycleBin().catch((err) => toast_(`打开回收站失败：${String(err)}`))
+                    api
+                      .openRecycleBin()
+                      .catch((err) =>
+                        toast_(t(`打开回收站失败：${String(err)}`, `Failed to open Recycle Bin: ${String(err)}`)),
+                      )
                   }
                 >
                   <Icon name="undo" />
-                  打开回收站还原
+                  {t('打开回收站还原', 'Open Recycle Bin')}
                 </LiquidButton>
               ) : null}
               <LiquidButton variant="primary" size="sm" onClick={openDeepClean}>
                 <Icon name="deep" />
                 {deepScan && deepScan.totalCleanableMb >= 100
-                  ? `去深度清理（还有 ${fmtSize(deepScan.totalCleanableMb)} 可查）`
-                  : '去深度清理深挖大头'}
+                  ? t(
+                      `去深度清理（还有 ${fmtSize(deepScan.totalCleanableMb)} 可查）`,
+                      `Go to Deep Clean (${fmtSize(deepScan.totalCleanableMb)} found)`,
+                    )
+                  : t('去深度清理深挖大头', 'Explore Deep Clean for Bigger Wins')}
               </LiquidButton>
             </div>
           </>
         ) : (
           <>
-            <b>{cat === 'agent' ? '当前暂无 AI 推荐项' : '当前非常干净'}</b>
+            <b>{cat === 'agent' ? t('当前暂无 AI 推荐项', 'No AI Picks Yet') : t('当前非常干净', 'All Clean')}</b>
             <p>
               {cat === 'agent'
-                ? '你可以让右侧 AI 助手排查陌生目录，核实后会把可删项放到这里。'
-                : '系统垃圾、软件缓存与无效快捷方式均未发现可清理项；如需深挖微信/游戏/大文件，可点左侧「深度清理」。'}
+                ? t(
+                    '你可以让右侧 AI 助手排查陌生目录，核实后会把可删项放到这里。',
+                    'Ask the AI Advisor on the right to inspect unfamiliar folders—verified suggestions appear here.',
+                  )
+                : t(
+                    '系统垃圾、软件缓存与无效快捷方式均未发现可清理项；如需深挖微信/游戏/大文件，可点左侧「深度清理」。',
+                    'No quick junk found. Open Deep Clean on the left to inspect large app caches, chat media, and big files.',
+                  )}
             </p>
           </>
         )}
@@ -701,10 +795,10 @@ export function Main() {
           {failBanner}
           <div className="sec-head">
             <h3>
-              {c?.name ?? 'AI 推荐'}
+              {locCatName('agent', c?.name ?? 'AI 推荐', isEn)}
               <span>
                 {totalMb > 0 ? `${fmtSize(totalMb)} · ` : ''}
-                {CAT_DESC.agent}
+                {getCatDesc('agent', t)}
               </span>
             </h3>
             <div className="sec-acts">
@@ -713,10 +807,13 @@ export function Main() {
                   type="button"
                   className="deep-rec-btn"
                   onClick={selectAgentSafeOnly}
-                  title="仅勾选标记为「安全」和「建议清理」的条目，谨慎项留给你逐项核对"
+                  title={t(
+                    '仅勾选标记为「安全」和「建议清理」的条目，谨慎项留给你逐项核对',
+                    'Select only Safe & Suggested items; leave Caution items for manual review',
+                  )}
                 >
                   <Icon name="spark" />
-                  <span>一键勾选放心/建议项 ({safeSuggestCount})</span>
+                  <span>{t(`一键勾选放心/建议项 (${safeSuggestCount})`, `Select Safe/Suggested (${safeSuggestCount})`)}</span>
                 </button>
               ) : null}
               {filteredSelectable.length > 0 && !busy ? (
@@ -725,12 +822,12 @@ export function Main() {
                   className="link-btn"
                   onClick={toggleFilteredAgentAll}
                 >
-                  {allOn ? '取消全选' : `全选当前 (${filteredSelectable.length})`}
+                  {allOn ? t('取消全选', 'Deselect All') : t(`全选当前 (${filteredSelectable.length})`, `Select All (${filteredSelectable.length})`)}
                 </button>
               ) : null}
               {items.length > 0 && !busy ? (
                 <button type="button" className="link-btn danger" onClick={clearAgentProposals}>
-                  清空建议
+                  {t('清空建议', 'Clear All')}
                 </button>
               ) : null}
             </div>
@@ -739,10 +836,10 @@ export function Main() {
           {items.length > 0 ? (
             <div className="deep-group-pills agent-risk-pills">
               {[
-                { id: 'all' as const, label: '全部推荐', n: items.length },
-                { id: 'safe' as const, label: '放心删', n: safeCount },
-                { id: 'suggest' as const, label: '建议删', n: suggestCount },
-                { id: 'caution' as const, label: '谨慎核对', n: cautionCount },
+                { id: 'all' as const, label: t('全部推荐', 'All'), n: items.length },
+                { id: 'safe' as const, label: t('放心删', 'Safe'), n: safeCount },
+                { id: 'suggest' as const, label: t('建议删', 'Suggested'), n: suggestCount },
+                { id: 'caution' as const, label: t('谨慎核对', 'Caution'), n: cautionCount },
               ]
                 .filter((p) => p.id === 'all' || p.n > 0)
                 .map((p) => (
@@ -763,15 +860,18 @@ export function Main() {
             emptySheet
           ) : filteredItems.length === 0 ? (
             <div className="empty-sheet glass-sheet">
-              <b>该风险分类下暂无条目</b>
-              <p>切换上方筛选胶囊可查看其他 AI 推荐项。</p>
+              <b>{t('该风险分类下暂无条目', 'No items in this filter')}</b>
+              <p>{t('切换上方筛选胶囊可查看其他 AI 推荐项。', 'Switch filters above to view other AI suggestions.')}</p>
             </div>
           ) : (
             <div className="glass-sheet">{filteredItems.map(renderItemRow)}</div>
           )}
 
           <div className="view-footnote">
-            提示：AI 推荐项默认不勾选，点「一键勾选放心/建议项」可只选纯缓存；聊天记录、网页离线数据与历史会话会标为「谨慎清理」交由你单独确认。
+            {t(
+              '提示：AI 推荐项默认不勾选，点「一键勾选放心/建议项」可只选纯缓存；聊天记录、网页离线数据与历史会话会标为「谨慎清理」交由你单独确认。',
+              'Tip: AI Picks are unchecked by default. Caution items like chat logs and site data always require your manual review.',
+            )}
           </div>
         </div>
       );
@@ -810,17 +910,17 @@ export function Main() {
               groupMb > 0
                 ? fmtSize(groupMb)
                 : groupCount > 0
-                  ? `${groupCount} 项`
+                  ? t(`${groupCount} 项`, `${groupCount} items`)
                   : '';
 
             return (
               <section className="clean-group-block" key={g.id}>
                 <div className="sec-head">
                   <h3>
-                    {g.name}
+                    {locCatName(g.id, g.name, isEn)}
                     <span>
                       {summaryTxt ? `${summaryTxt} · ` : ''}
-                      {CAT_DESC[g.id] ?? ''}
+                      {getCatDesc(g.id, t)}
                     </span>
                   </h3>
                   <div className="sec-acts">
@@ -830,7 +930,7 @@ export function Main() {
                         className="link-btn"
                         onClick={() => toggleAllInCat(g.id, !allOn)}
                       >
-                        {allOn ? '取消全选' : `全选 (${selectable.length})`}
+                        {allOn ? t('取消全选', 'Deselect All') : t(`全选 (${selectable.length})`, `Select All (${selectable.length})`)}
                       </button>
                     ) : null}
                   </div>
@@ -859,24 +959,36 @@ export function Main() {
               <div className="cdrive-next-copy">
                 <b>
                   {hasDeepHeadroom
-                    ? `深度清理中还有 ${fmtSize(deepScan.totalCleanableMb)} 大软件缓存与文件可查看`
-                    : '还想腾出更多空间？真正的大头在「深度清理」'}
+                    ? t(
+                        `深度清理中还有 ${fmtSize(deepScan.totalCleanableMb)} 大软件缓存与文件可查看`,
+                        `Deep Clean found ${fmtSize(deepScan.totalCleanableMb)} more across your drives`,
+                      )
+                    : t(
+                        '还想腾出更多空间？真正的大头在「深度清理」',
+                        'Want to free more space? Check Deep Clean for the biggest wins',
+                      )}
                 </b>
                 <span>
                   {cDisk
-                    ? `当前 C 盘已用 ${Math.round(cPct)}%（剩余 ${cDisk.freeGb} GB）。一键清理只处理轻量日常缓存，微信/QQ 文件、剪映缓存、显卡旧驱动包、重复安装包与手机备份等大头都在深度清理里按盘列出。`
-                    : '一键清理只处理轻量日常缓存，微信/QQ 文件、剪映缓存、显卡旧驱动包、重复安装包与手机备份等大头都在深度清理里按盘列出。'}
+                    ? t(
+                        `当前 C 盘已用 ${Math.round(cPct)}%（剩余 ${cDisk.freeGb} GB）。一键清理只处理轻量日常缓存，微信/QQ 文件、剪映缓存、显卡旧驱动包、重复安装包与手机备份等大头都在深度清理里按盘列出。`,
+                        `C: drive is ${Math.round(cPct)}% full (${cDisk.freeGb} GB free). Quick Clean handles light daily caches; Deep Clean scans chat media, video caches, GPU driver unpacks, duplicate installers, and phone backups across all drives.`,
+                      )
+                    : t(
+                        '一键清理只处理轻量日常缓存，微信/QQ 文件、剪映缓存、显卡旧驱动包、重复安装包与手机备份等大头都在深度清理里按盘列出。',
+                        'Quick Clean handles light daily caches; Deep Clean scans large app caches, chat media, GPU drivers, duplicate installers, and backups across all drives.',
+                      )}
                 </span>
               </div>
               <div className="cdrive-next-acts">
                 <LiquidButton variant="primary" size="sm" onClick={openDeepClean}>
                   <Icon name="deep" />
                   {hasDeepHeadroom
-                    ? `查看深度清理（${fmtSize(deepScan.totalCleanableMb)}）`
-                    : '深度挖掘全盘空间'}
+                    ? t(`查看深度清理（${fmtSize(deepScan.totalCleanableMb)}）`, `Open Deep Clean (${fmtSize(deepScan.totalCleanableMb)})`)
+                    : t('深度挖掘全盘空间', 'Run Full-Drive Deep Clean')}
                 </LiquidButton>
                 <LiquidButton variant="glass" size="sm" onClick={() => setCat('diagnose')}>
-                  C 盘体检（虚拟内存/大目录）
+                  {t('C 盘体检（虚拟内存/大目录）', 'C: Drive Health')}
                 </LiquidButton>
                 {aiConnected ? (
                   <LiquidButton
@@ -884,11 +996,14 @@ export function Main() {
                     size="sm"
                     onClick={() =>
                       sendChat(
-                        '请帮我全面深挖 C 盘所有软件沉淀的缓存、旧更新包（*-updater）、浏览器离线数据（WebStorage/IndexedDB）、微信/QQ 媒体与聊天记录以及 .cache / AI 历史产物，按放心删/建议删/别乱删精简汇报，并把全部可清理子目录放进左侧「AI 推荐」。',
+                        t(
+                          '请帮我全面深挖 C 盘所有软件沉淀的缓存、旧更新包（*-updater）、浏览器离线数据（WebStorage/IndexedDB）、微信/QQ 媒体与聊天记录以及 .cache / AI 历史产物，按放心删/建议删/别乱删精简汇报，并把全部可清理子目录放进左侧「AI 推荐」。',
+                          'Scan my C: drive for large app caches, old *-updater installers, browser offline storage, chat media, and .cache / AI tool data. Summarize into Safe / Suggested / Keep and add cleanable folders to AI Picks.',
+                        ),
                       )
                     }
                   >
-                    让 AI 深挖 C 盘
+                    {t('让 AI 深挖 C 盘', 'Ask AI to Inspect C:')}
                   </LiquidButton>
                 ) : null}
               </div>
@@ -897,7 +1012,10 @@ export function Main() {
         })()}
 
         <div className="view-footnote">
-          提示：点击任意一项可展开查看路径；系统垃圾、软件缓存与无效快捷方式已合并展示，聊天记录与个人文件不会被自动勾选。
+          {t(
+            '提示：点击任意一项可展开查看路径；系统垃圾、软件缓存与无效快捷方式已合并展示，聊天记录与个人文件不会被自动勾选。',
+            'Tip: Click any row to inspect its exact path and lock status. Chat history and personal files are never auto-selected.',
+          )}
         </div>
       </div>
     );

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
+import { dateLocale, useI18n } from '../lib/i18n';
+import { locAppCategory, locAppReason } from '../lib/localizeData';
 import { normalizeTheme, SKINS } from '../lib/skins';
 import { resolveActiveProvider, useStore } from '../state/store';
 import type { AppInfo } from '../types';
@@ -9,25 +11,18 @@ import { LiquidButton } from './LiquidKit';
 
 type AppCategoryFilter = 'all' | 'c_drive' | 'game' | 'social' | 'media' | 'dev' | 'tool' | 'system';
 
-const APP_CAT_META: { id: AppCategoryFilter; label: string }[] = [
-  { id: 'all', label: '全部软件' },
-  { id: 'c_drive', label: '仅看 C 盘' },
-  { id: 'game', label: '游戏' },
-  { id: 'social', label: '社交与办公' },
-  { id: 'media', label: '浏览器与影音' },
-  { id: 'dev', label: '开发与 AI' },
-  { id: 'tool', label: '工具软件' },
-  { id: 'system', label: '系统与运行库' },
-];
-
-const APP_CAT_TAG: Record<string, string> = {
-  game: '游戏',
-  social: '社交办公',
-  media: '浏览器/影音',
-  dev: '开发/AI',
-  system: '系统/运行库',
-  tool: '工具',
-};
+function getAppCatMeta(t: (zh: string, en: string) => string): { id: AppCategoryFilter; label: string }[] {
+  return [
+    { id: 'all', label: t('全部软件', 'All Apps') },
+    { id: 'c_drive', label: t('仅看 C 盘', 'C: Drive') },
+    { id: 'game', label: t('游戏', 'Games') },
+    { id: 'social', label: t('社交与办公', 'Chat & Office') },
+    { id: 'media', label: t('浏览器与影音', 'Media') },
+    { id: 'dev', label: t('开发与 AI', 'Dev & AI') },
+    { id: 'tool', label: t('工具软件', 'Utilities') },
+    { id: 'system', label: t('系统与运行库', 'System') },
+  ];
+}
 
 function monogramOf(name: string): string {
   const src = (name || '?').trim();
@@ -57,6 +52,8 @@ function LocalAppAvatar({ iconData, name, bg }: { iconData?: string; name: strin
 }
 
 export function AppsView() {
+  const { t, isEn } = useI18n();
+  const appCatMeta = getAppCatMeta(t);
   const apps = useStore((s) => s.apps);
   const theme = useStore((s) => s.theme);
   const refreshApps = useStore((s) => s.refreshApps);
@@ -149,7 +146,14 @@ export function AppsView() {
     }
     api
       .openSystemTool('installed_apps')
-      .then(() => toast_(`已复制「${name}」，在打开的系统应用页粘贴搜索即可卸载`))
+      .then(() =>
+        toast_(
+          t(
+            `已复制「${name}」，在打开的系统应用页粘贴搜索即可卸载`,
+            `Copied "${name}" — paste in Windows Installed Apps to uninstall`,
+          ),
+        ),
+      )
       .catch((e) => toast_(String(e)));
   };
 
@@ -211,7 +215,7 @@ export function AppsView() {
       const sa = (a.location ? measured[a.location]?.sizeMb : undefined) ?? a.sizeMb;
       const sb = (b.location ? measured[b.location]?.sizeMb : undefined) ?? b.sizeMb;
       if (sb !== sa) return sb - sa;
-      return a.name.localeCompare(b.name, 'zh-CN');
+      return a.name.localeCompare(b.name, dateLocale());
     });
   }, [apps, filter, measured, query]);
 
@@ -221,14 +225,14 @@ export function AppsView() {
     setUninstallErr('');
     try {
       const msg = await api.uninstallApp(uninstallTarget.id);
-      toast_(msg);
+      toast_(isEn ? `Launched official uninstaller for ${uninstallTarget.name}` : msg);
       setLastUninstalled(uninstallTarget);
       setUninstallTarget(null);
       setUninstallErr('');
     } catch (e) {
       const errMsg = String(e);
       setUninstallErr(errMsg);
-      toast_(`无法卸载：${errMsg}`);
+      toast_(t(`无法卸载：${errMsg}`, `Uninstall failed: ${errMsg}`));
     } finally {
       setUninstalling(false);
     }
@@ -248,9 +252,14 @@ export function AppsView() {
         if (!silent) {
           const raw = String(e);
           if (raw.includes('目录不存在') || raw.includes('路径不存在')) {
-            toast_('安装目录不存在（可能所在磁盘未连接或软件已被手动移除）');
+            toast_(
+              t(
+                '安装目录不存在（可能所在磁盘未连接或软件已被手动移除）',
+                'Install folder not found (drive offline or already removed)',
+              ),
+            );
           } else {
-            toast_(`测算失败：${raw}`);
+            toast_(t(`测算失败：${raw}`, `Measure failed: ${raw}`));
           }
         }
       } finally {
@@ -301,25 +310,33 @@ export function AppsView() {
       <div className="view-head glass-card">
         <div className="view-head-copy">
           <h2>
-            软件卸载
-            <span className="view-stat">共 {apps.length} 款软件</span>
+            {t('软件卸载', 'App Uninstaller')}
+            <span className="view-stat">{t(`共 ${apps.length} 款软件`, `${apps.length} apps`)}</span>
           </h2>
-          <p>一键调起软件自带的官方卸载向导安全卸载不用的应用，不强删系统文件也不破坏注册表。</p>
+          <p>
+            {t(
+              '一键调起软件自带的官方卸载向导安全卸载不用的应用，不强删系统文件也不破坏注册表。',
+              'Launches each app’s official uninstaller safely and scans leftover folders afterward.',
+            )}
+          </p>
         </div>
         <div className="view-head-acts">
           <LiquidButton
             variant="glass"
             size="sm"
             onClick={() =>
-              api.openSystemTool('installed_apps').then(toast_).catch((e) => toast_(String(e)))
+              api
+                .openSystemTool('installed_apps')
+                .then((m) => toast_(isEn ? 'Opened Windows Installed Apps' : m))
+                .catch((e) => toast_(String(e)))
             }
           >
             <Icon name="external" />
-            系统应用页
+            {t('系统应用页', 'Windows Apps')}
           </LiquidButton>
           <LiquidButton variant="glass" size="sm" disabled={loading} onClick={reload}>
             <Icon name="refresh" />
-            {loading ? '刷新中…' : '刷新'}
+            {loading ? t('刷新中…', 'Refreshing…') : t('刷新', 'Refresh')}
           </LiquidButton>
         </div>
       </div>
@@ -335,24 +352,26 @@ export function AppsView() {
 
       <div className="glass-card filter-bar-card">
         <div className="deep-group-pills">
-          {APP_CAT_META.filter((c) => c.id === 'all' || catCounts[c.id] > 0).map((c) => (
-            <button
-              key={c.id}
-              type="button"
-              className={`deep-gpill ${filter === c.id ? 'on' : ''}`}
-              onClick={() => setFilter(c.id)}
-            >
-              <span>{c.label}</span>
-              <em>{catCounts[c.id]}</em>
-            </button>
-          ))}
+          {appCatMeta
+            .filter((c) => c.id === 'all' || catCounts[c.id] > 0)
+            .map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                className={`deep-gpill ${filter === c.id ? 'on' : ''}`}
+                onClick={() => setFilter(c.id)}
+              >
+                <span>{c.label}</span>
+                <em>{catCounts[c.id]}</em>
+              </button>
+            ))}
         </div>
         <div className="search-pill glass-card">
           <Icon name="search" />
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索软件名称、厂商或安装位置…"
+            placeholder={t('搜索软件名称、厂商或安装位置…', 'Search app name, publisher, or folder…')}
           />
           {query ? (
             <button type="button" className="boost-clr" onClick={() => setQuery('')}>
@@ -365,30 +384,30 @@ export function AppsView() {
       {loading && apps.length === 0 ? (
         <div className="empty-glass glass-card">
           <span className="spin" />
-          <b>正在读取已安装软件列表…</b>
+          <b>{t('正在读取已安装软件列表…', 'Loading installed applications…')}</b>
         </div>
       ) : visibleApps.length === 0 ? (
         <div className="empty-glass glass-card">
-          <b>没有找到匹配的软件</b>
-          <p>可以清空搜索词，或切回「全部软件」查看。</p>
+          <b>{t('没有找到匹配的软件', 'No matching applications')}</b>
+          <p>{t('可以清空搜索词，或切回「全部软件」查看。', 'Clear your search or switch back to All Apps.')}</p>
         </div>
       ) : (
         <div className="glass-sheet">
           {(showAllApps ? visibleApps : visibleApps.slice(0, 120)).map((a) => {
             const m = a.location ? measured[a.location] : undefined;
-            const sizeText = m ? m.sizeText : a.sizeText;
-            const driveLabel = a.drive ? `${a.drive.replace(/:$/, '')} 盘` : '';
+            const sizeText = m ? m.sizeText : a.sizeText === '未知' && isEn ? 'Unknown' : a.sizeText;
+            const driveLabel = a.drive ? (isEn ? a.drive : `${a.drive.replace(/:$/, '')} 盘`) : '';
             const appCat = a.category || (a.source === 'steam' || a.source === 'epic' ? 'game' : 'tool');
-            const catLabel = APP_CAT_TAG[appCat] || '';
+            const catLabel = locAppCategory(appCat, isEn);
             const metaLine = [a.publisher, a.version ? `v${a.version}` : '', driveLabel]
               .filter(Boolean)
               .join(' · ');
             const subDetail = m
-              ? `实测 ${m.files.toLocaleString()} 个文件`
+              ? t(`实测 ${m.files.toLocaleString()} 个文件`, `${m.files.toLocaleString()} files measured`)
               : !a.location
-                ? a.reason
+                ? locAppReason(a, isEn)
                 : a.estimated && a.sizeMb > 0
-                  ? '系统登记估算'
+                  ? t('系统登记估算', 'Estimated')
                   : '';
             return (
               <div
@@ -396,7 +415,13 @@ export function AppsView() {
                 key={a.id || `${a.name}-${a.location}`}
                 onContextMenu={(e) => openAppCtx(e, a)}
               >
-                <div className="app-line" title="右键可打开安装目录、实测真实大小、查残留或复制路径">
+                <div
+                  className="app-line"
+                  title={t(
+                    '右键可打开安装目录、实测真实大小、查残留或复制路径',
+                    'Right-click to open folder, measure real size, or copy path',
+                  )}
+                >
                   <LocalAppAvatar
                     iconData={a.iconData}
                     name={a.name}
@@ -411,7 +436,7 @@ export function AppsView() {
                         <em className={appCat === 'system' ? 'pill-warn' : 'pill-muted'}>{catLabel}</em>
                       ) : null}
                       {a.drive.toUpperCase() === 'C:' ? (
-                        <em className="pill-muted">C 盘</em>
+                        <em className="pill-muted">{isEn ? 'C:' : 'C 盘'}</em>
                       ) : null}
                     </div>
                     {metaLine || subDetail ? (
@@ -430,7 +455,10 @@ export function AppsView() {
                       className="app-row-size"
                       title={
                         !m && a.estimated && a.sizeMb > 0
-                          ? '系统注册表估算值，点击右键「实测文件夹大小」可查看硬盘真实占用'
+                          ? t(
+                              '系统注册表估算值，点击右键「实测文件夹大小」可查看硬盘真实占用',
+                              'Registry estimate — right-click "Measure Size" for exact disk usage',
+                            )
                           : undefined
                       }
                     >
@@ -444,7 +472,7 @@ export function AppsView() {
                           disabled={!!measuringMap[a.location]}
                           onClick={() => measureApp(a)}
                         >
-                          {measuringMap[a.location] ? '测算中…' : '测大小'}
+                          {measuringMap[a.location] ? t('测算中…', 'Sizing…') : t('测大小', 'Size')}
                         </button>
                       ) : null}
                       {aiConnected ? (
@@ -453,12 +481,15 @@ export function AppsView() {
                           className="mini-glass"
                           onClick={() =>
                             sendChat(
-                              `我电脑里装了「${a.name}」（${a.publisher || '未知厂商'}，约 ${sizeText}），它是干什么用的？平时不用可以安全卸载吗？`,
+                              t(
+                                `我电脑里装了「${a.name}」（${a.publisher || '未知厂商'}，约 ${sizeText}），它是干什么用的？平时不用可以安全卸载吗？`,
+                                `I have "${a.name}" (${a.publisher || 'unknown publisher'}, ~${sizeText}) installed. What is it for, and is it safe to uninstall?`,
+                              ),
                             )
                           }
-                          title="问问 AI 这个软件有没有用"
+                          title={t('问问 AI 这个软件有没有用', 'Ask AI about this app')}
                         >
-                          问 AI
+                          {t('问 AI', 'Ask AI')}
                         </button>
                       ) : null}
                       {a.canUninstall ? (
@@ -468,7 +499,7 @@ export function AppsView() {
                           disabled={uninstalling}
                           onClick={() => setUninstallTarget(a)}
                         >
-                          卸载
+                          {t('卸载', 'Uninstall')}
                         </LiquidButton>
                       ) : (
                         <button
@@ -476,9 +507,9 @@ export function AppsView() {
                           className="mini-glass"
                           disabled={uninstalling}
                           onClick={() => openSystemAppsFor(a.name)}
-                          title={a.uninstallHint || '在 Windows「已安装的应用」中查看并卸载'}
+                          title={a.uninstallHint || t('在 Windows「已安装的应用」中查看并卸载', 'Manage in Windows Installed Apps')}
                         >
-                          系统卸载
+                          {t('系统卸载', 'Win Apps')}
                         </button>
                       )}
                     </div>
@@ -494,7 +525,10 @@ export function AppsView() {
                 className="mini-glass"
                 onClick={() => setShowAllApps(true)}
               >
-                展开全部 {visibleApps.length} 款软件（还有 {visibleApps.length - 120} 款）
+                {t(
+                  `展开全部 ${visibleApps.length} 款软件（还有 ${visibleApps.length - 120} 款）`,
+                  `Show all ${visibleApps.length} apps (+${visibleApps.length - 120} more)`,
+                )}
               </button>
             </div>
           ) : null}
@@ -517,26 +551,35 @@ export function AppsView() {
             aria-modal="true"
             onClick={(e) => e.stopPropagation()}
           >
-            <h3>卸载「{uninstallTarget.name}」</h3>
+            <h3>{t(`卸载「${uninstallTarget.name}」`, `Uninstall "${uninstallTarget.name}"`)}</h3>
             <div className="sub">
               {[
                 uninstallTarget.publisher,
-                uninstallTarget.sizeText !== '未知' ? `约 ${uninstallTarget.sizeText}` : '',
+                uninstallTarget.sizeText !== '未知' ? `~${uninstallTarget.sizeText}` : '',
               ]
                 .filter(Boolean)
-                .join(' · ') || '已安装软件'}
+                .join(' · ') || t('已安装软件', 'Installed application')}
             </div>
             <ul className="sheet-list">
               <li>
                 <Icon name="check" />
                 <span>
-                  {uninstallTarget.uninstallHint ||
-                    '将启动该软件自带的官方卸载向导，安全卸载不强删系统文件。'}
+                  {!isEn && uninstallTarget.uninstallHint
+                    ? uninstallTarget.uninstallHint
+                    : t(
+                        '将启动该软件自带的官方卸载向导，安全卸载不强删系统文件。',
+                        'Launches the app’s official uninstaller without force-deleting system files.',
+                      )}
                 </span>
               </li>
               <li>
                 <Icon name="shield" />
-                <span>卸载过程中如弹出系统确认框，按提示操作即可；如不想卸可直接取消。</span>
+                <span>
+                  {t(
+                    '卸载过程中如弹出系统确认框，按提示操作即可；如不想卸可直接取消。',
+                    'Follow the official uninstaller wizard. Afterward, Cleara can scan for leftover folders.',
+                  )}
+                </span>
               </li>
             </ul>
             {uninstallErr ? <div className="errbar">{uninstallErr}</div> : null}
@@ -549,7 +592,7 @@ export function AppsView() {
                   setUninstallErr('');
                 }}
               >
-                取消
+                {t('取消', 'Cancel')}
               </LiquidButton>
               {uninstallErr ? (
                 <LiquidButton
@@ -562,11 +605,11 @@ export function AppsView() {
                     void openSystemAppsFor(nm);
                   }}
                 >
-                  打开系统应用页卸载
+                  {t('打开系统应用页卸载', 'Open Windows Apps')}
                 </LiquidButton>
               ) : null}
               <LiquidButton variant="danger" disabled={uninstalling} onClick={confirmUninstall}>
-                {uninstalling ? '正在启动…' : '启动官方卸载'}
+                {uninstalling ? t('正在启动…', 'Launching…') : t('启动官方卸载', 'Launch Uninstaller')}
               </LiquidButton>
             </div>
           </div>
@@ -585,19 +628,25 @@ export function AppsView() {
             <div className="sub">
               {[detailApp.publisher, detailApp.version ? `v${detailApp.version}` : '']
                 .filter(Boolean)
-                .join(' · ') || '已安装软件'}
+                .join(' · ') || t('已安装软件', 'Installed application')}
             </div>
             <div className="rec-paths">
               <div>
-                <span>安装位置</span>
-                <code>{detailApp.location || '未登记'}</code>
+                <span>{t('安装位置', 'Install Location')}</span>
+                <code>{detailApp.location || t('未登记', 'Not registered')}</code>
               </div>
               <div>
-                <span>估计大小</span>
-                <code>{detailApp.location && measured[detailApp.location] ? measured[detailApp.location].sizeText : detailApp.sizeText}</code>
+                <span>{t('估计大小', 'Size')}</span>
+                <code>
+                  {detailApp.location && measured[detailApp.location]
+                    ? measured[detailApp.location].sizeText
+                    : detailApp.sizeText === '未知' && isEn
+                      ? 'Unknown'
+                      : detailApp.sizeText}
+                </code>
               </div>
               <div>
-                <span>登记来源</span>
+                <span>{t('登记来源', 'Source')}</span>
                 <code>{detailApp.source}</code>
               </div>
             </div>
@@ -609,11 +658,11 @@ export function AppsView() {
                     api.openInExplorer(detailApp.location).catch((e) => toast_(String(e)))
                   }
                 >
-                  打开文件夹
+                  {t('打开文件夹', 'Open Folder')}
                 </LiquidButton>
               ) : null}
               <LiquidButton variant="primary" onClick={() => setDetailApp(null)}>
-                关闭
+                {t('关闭', 'Close')}
               </LiquidButton>
             </div>
           </div>
@@ -638,7 +687,7 @@ export function AppsView() {
             }}
           >
             <Icon name="info" />
-            <span>查看软件详情</span>
+            <span>{t('查看软件详情', 'App Details')}</span>
           </button>
           {ctxMenu.app.location ? (
             <>
@@ -653,7 +702,7 @@ export function AppsView() {
                 }}
               >
                 <Icon name="folder" />
-                <span>打开安装目录</span>
+                <span>{t('打开安装目录', 'Open Install Folder')}</span>
               </button>
               <button
                 type="button"
@@ -664,12 +713,12 @@ export function AppsView() {
                   setCtxMenu(null);
                   navigator.clipboard
                     .writeText(p)
-                    .then(() => toast_('已复制安装路径'))
-                    .catch(() => toast_('复制失败'));
+                    .then(() => toast_(t('已复制安装路径', 'Path copied')))
+                    .catch(() => toast_(t('复制失败', 'Copy failed')));
                 }}
               >
                 <Icon name="copy" />
-                <span>复制安装路径</span>
+                <span>{t('复制安装路径', 'Copy Install Path')}</span>
               </button>
               <button
                 type="button"
@@ -682,7 +731,7 @@ export function AppsView() {
                 }}
               >
                 <Icon name="harddrive" />
-                <span>实测文件夹大小</span>
+                <span>{t('实测文件夹大小', 'Measure Folder Size')}</span>
               </button>
             </>
           ) : null}
@@ -695,12 +744,15 @@ export function AppsView() {
               const a = ctxMenu.app;
               setCtxMenu(null);
               sendChat(
-                `请帮我查一下「${a.name}」（厂商：${a.publisher || '未知'}）在 C 盘 AppData 和用户目录里占了多少缓存或数据，哪些能安全清理放到左侧「AI 推荐」？`,
+                t(
+                  `请帮我查一下「${a.name}」（厂商：${a.publisher || '未知'}）在 C 盘 AppData 和用户目录里占了多少缓存或数据，哪些能安全清理放到左侧「AI 推荐」？`,
+                  `Check how much cache/data "${a.name}" (${a.publisher || 'unknown'}) uses under C: AppData and my user profile, and add safe caches to AI Picks.`,
+                ),
               );
             }}
           >
             <Icon name="search" />
-            <span>查该软件 C 盘缓存</span>
+            <span>{t('查该软件 C 盘缓存', 'Inspect C: Caches (AI)')}</span>
           </button>
           <button
             type="button"
@@ -710,12 +762,15 @@ export function AppsView() {
               const a = ctxMenu.app;
               setCtxMenu(null);
               sendChat(
-                `我电脑里装了「${a.name}」（${a.publisher || '未知厂商'}，约 ${a.sizeText}），它是干什么用的？平时不用可以安全卸载吗？`,
+                t(
+                  `我电脑里装了「${a.name}」（${a.publisher || '未知厂商'}，约 ${a.sizeText}），它是干什么用的？平时不用可以安全卸载吗？`,
+                  `What is "${a.name}" (${a.publisher || 'unknown'}, ~${a.sizeText}) for, and is it safe to uninstall?`,
+                ),
               );
             }}
           >
             <Icon name="spark" />
-            <span>问 AI 能不能卸载</span>
+            <span>{t('问 AI 能不能卸载', 'Ask AI if Safe to Uninstall')}</span>
           </button>
           {ctxMenu.app.canUninstall ? (
             <button
@@ -729,7 +784,7 @@ export function AppsView() {
               }}
             >
               <Icon name="trash" />
-              <span>启动官方卸载</span>
+              <span>{t('启动官方卸载', 'Uninstall')}</span>
             </button>
           ) : (
             <button
@@ -743,7 +798,7 @@ export function AppsView() {
               }}
             >
               <Icon name="external" />
-              <span>去系统应用页卸载</span>
+              <span>{t('去系统应用页卸载', 'Open Windows Apps')}</span>
             </button>
           )}
         </div>

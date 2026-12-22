@@ -1,5 +1,7 @@
 import { api } from '../../api';
 import { LOCKED_CATS, recalcScanTotals } from '../../lib/aiSession';
+import { isEnglish, tx } from '../../lib/i18n';
+import { locDeepItemName } from '../../lib/localizeData';
 import { extractWhitelistTargets, isPathCoveredByWhitelist } from '../../lib/risk';
 import { normalizeTheme } from '../../lib/skins';
 import {
@@ -63,7 +65,12 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
       return m.files > 0 && m.bytes > 0;
     });
     if (selectedDeep.length === 0) {
-      get().toast_('当前所选条目在所选时间范围内没有可清理文件');
+      get().toast_(
+        tx(
+          '当前所选条目在所选时间范围内没有可清理文件',
+          'No cleanable files match the selected time filter',
+        ),
+      );
       return;
     }
     const jobItems: JobItem[] = selectedDeep.map((it) => {
@@ -96,7 +103,10 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
                     : it.readOnly
                       ? 'deep_locked'
                       : 'deep',
-        name: supportsAge && ageDays > 0 ? `${it.name}（${ageDays} 天前）` : it.name,
+        name:
+          supportsAge && ageDays > 0
+            ? tx(`${it.name}（${ageDays} 天前）`, `${locDeepItemName(it, true)} (>${ageDays}d)`)
+            : it.name,
         tot: m.sizeText,
         mb: m.mb,
         files: m.files,
@@ -119,7 +129,7 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
       planProgress: {
         doneItems: 0,
         totalItems: jobItems.length,
-        itemName: jobItems[0]?.name ?? '准备核对',
+        itemName: jobItems[0]?.name ?? tx('准备核对', 'Preparing'),
         files: 0,
         bytes: 0,
       },
@@ -131,7 +141,10 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
       if (mySeq !== rt.planSeq) return;
       if (plan.files === 0 || !plan.planId) {
         set({ planning: false, planProgress: null, plan: null, pendingQueuedItems: null });
-        const reason = plan.blocked.length > 0 ? plan.blocked[0][1] : '所选项目当前已无需清理';
+        const reason =
+          plan.blocked.length > 0
+            ? plan.blocked[0][1]
+            : tx('所选项目当前已无需清理', 'Nothing left to clean for the selected items');
         get().toast_(reason);
         return;
       }
@@ -142,7 +155,7 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
       set({ planning: false, planProgress: null, plan: null, pendingQueuedItems: null });
       const msg = String(e);
       if (!msg.includes('已取消')) {
-        get().toast_(`核对失败：${msg}`);
+        get().toast_(tx(`核对失败：${msg}`, `Verification failed: ${msg}`));
       }
     }
   },
@@ -168,7 +181,7 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
       plan: null,
       pendingQueuedItems: null,
     });
-    get().toast_('已取消本次核对');
+    get().toast_(tx('已取消本次核对', 'Verification cancelled'));
   },
 
   async openConfirm(modeOverride) {
@@ -192,7 +205,7 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
       planProgress: {
         doneItems: 0,
         totalItems: items.length,
-        itemName: items[0]?.name ?? '准备核对',
+        itemName: items[0]?.name ?? tx('准备核对', 'Preparing'),
         files: 0,
         bytes: 0,
       },
@@ -204,7 +217,10 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
       if (mySeq !== rt.planSeq) return;
       if (plan.files === 0 || !plan.planId) {
         set({ planning: false, planProgress: null, plan: null, pendingQueuedItems: null });
-        const reason = plan.blocked.length > 0 ? plan.blocked[0][1] : '所选项目当前已无需清理';
+        const reason =
+          plan.blocked.length > 0
+            ? plan.blocked[0][1]
+            : tx('所选项目当前已无需清理', 'Nothing left to clean for the selected items');
         get().toast_(reason);
         return;
       }
@@ -228,7 +244,7 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
       set({ planning: false, planProgress: null, plan: null, pendingQueuedItems: null });
       const msg = String(e);
       if (!msg.includes('已取消')) {
-        get().toast_(`核对失败：${msg}`);
+        get().toast_(tx(`核对失败：${msg}`, `Verification failed: ${msg}`));
       }
     }
   },
@@ -250,14 +266,19 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
           plan: null,
           pendingQueuedItems: null,
         });
-        get().toast_('占用程序关闭后，当前所选项目已无需清理');
+        get().toast_(
+          tx(
+            '占用程序关闭后，当前所选项目已无需清理',
+            'Nothing left to clean after closing the running apps',
+          ),
+        );
         return;
       }
       set({ plan: freshPlan, planning: false });
     } catch (e) {
       if (mySeq !== rt.planSeq) return;
       set({ planning: false });
-      get().toast_(`重新核对失败：${String(e)}`);
+      get().toast_(tx(`重新核对失败：${String(e)}`, `Re-verification failed: ${String(e)}`));
     }
   },
 
@@ -286,7 +307,7 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
         deepChecked: nextDeepChecked,
         deepUnlocked: nextDeepUnlocked,
       });
-      get().toast_(`已从本次清单移出「${removed.name}」`);
+      get().toast_(tx(`已从本次清单移出「${removed.name}」`, `Removed "${removed.name}" from this batch`));
       return;
     }
 
@@ -311,15 +332,15 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
           plan: null,
           pendingQueuedItems: null,
         });
-        get().toast_('剩余条目当前已无需清理');
+        get().toast_(tx('剩余条目当前已无需清理', 'No cleanable files left in remaining items'));
         return;
       }
       set({ plan: freshPlan, planning: false });
-      get().toast_(`已从本次清单移出「${removed.name}」`);
+      get().toast_(tx(`已从本次清单移出「${removed.name}」`, `Removed "${removed.name}" from this batch`));
     } catch (e) {
       if (mySeq !== rt.planSeq) return;
       set({ planning: false });
-      get().toast_(`重新核对失败：${String(e)}`);
+      get().toast_(tx(`重新核对失败：${String(e)}`, `Re-verification failed: ${String(e)}`));
     }
   },
 
@@ -338,12 +359,18 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
       set({ plan: updated, planning: false });
       get().toast_(
         mode === 'recycle'
-          ? '已切为「移入回收站」（仅本次生效，删后可随时还原）'
-          : '已切为「彻底删除」（仅本次生效，立即释放磁盘空间）',
+          ? tx(
+              '已切为「移入回收站」（仅本次生效，删后可随时还原）',
+              'Switched to Recycle Bin for this batch (recoverable)',
+            )
+          : tx(
+              '已切为「彻底删除」（仅本次生效，立即释放磁盘空间）',
+              'Switched to Permanent Delete for this batch',
+            ),
       );
     } catch (e) {
       if (mySeq === rt.planSeq) set({ planning: false });
-      get().toast_(`切换清理方式失败：${String(e)}`);
+      get().toast_(tx(`切换清理方式失败：${String(e)}`, `Failed to switch delete mode: ${String(e)}`));
     }
   },
 
@@ -404,7 +431,7 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
     if (!get().cleaning || get().cleanCancelling) return;
     set({ cleanCancelling: true });
     void api.cancelClean();
-    get().toast_('正在停止清理，当前文件处理完毕后即刻中止…');
+    get().toast_(tx('正在停止清理，当前文件处理完毕后即刻中止…', 'Stopping clean after the current file finishes…'));
   },
 
   async startClean(acknowledged) {
@@ -792,31 +819,59 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
           at: Date.now(),
         },
       });
-      const verb = plan.deleteMode === 'recycle' ? '已移入回收站' : '已释放';
+      const verb =
+        plan.deleteMode === 'recycle' ? tx('已移入回收站', 'Moved to Recycle Bin') : tx('已释放', 'Freed');
       if (wasCancelled) {
         get().toast_(
           result.deletedFiles > 0
-            ? `已中途停止清理：已处理 ${result.deletedFiles.toLocaleString()} 个文件（${verb} ${fmtBytes(result.deletedBytes)}），剩余文件已保留`
-            : '已停止清理，所有文件均已保留',
+            ? tx(
+                `已中途停止清理：已处理 ${result.deletedFiles.toLocaleString()} 个文件（${verb} ${fmtBytes(result.deletedBytes)}），剩余文件已保留`,
+                `Stopped: ${result.deletedFiles.toLocaleString()} files processed (${verb} ${fmtBytes(result.deletedBytes)}); rest kept`,
+              )
+            : tx('已停止清理，所有文件均已保留', 'Stopped — all files kept'),
         );
       } else if (failedCount > 0) {
+        const sep = isEnglish() ? ', ' : '、';
         const lockHint =
-          result.lockedBy.length > 0 ? `（可能被 ${result.lockedBy.slice(0, 3).join('、')} 占用）` : '';
-        get().toast_(`有 ${failedCount} 个文件未删掉${lockHint}，详见清理结果或历史记录`);
+          result.lockedBy.length > 0
+            ? tx(
+                `（可能被 ${result.lockedBy.slice(0, 3).join(sep)} 占用）`,
+                ` (possibly locked by ${result.lockedBy.slice(0, 3).join(sep)})`,
+              )
+            : '';
+        get().toast_(
+          tx(
+            `有 ${failedCount} 个文件未删掉${lockHint}，详见清理结果或历史记录`,
+            `${failedCount} file(s) failed${lockHint} — see History for details`,
+          ),
+        );
       } else if (recycleLimitCount > 0) {
         get().toast_(
-          `${result.deletedBytes > 0 ? `${verb} ${fmtBytes(result.deletedBytes)}；` : ''}有 ${recycleLimitCount} 个大文件超过该盘回收站上限（或该盘已关闭回收站），已安全保留未永久删，可改用「彻底删除」清理`,
+          tx(
+            `${result.deletedBytes > 0 ? `${verb} ${fmtBytes(result.deletedBytes)}；` : ''}有 ${recycleLimitCount} 个大文件超过该盘回收站上限（或该盘已关闭回收站），已安全保留未永久删，可改用「彻底删除」清理`,
+            `${result.deletedBytes > 0 ? `${verb} ${fmtBytes(result.deletedBytes)}; ` : ''}${recycleLimitCount} large file(s) exceeded Recycle Bin limit and were kept safe. Use Permanent Delete to remove.`,
+          ),
         );
       } else if (partialRemainMap.size > 0 && skippedCount > 0) {
+        const sep = isEnglish() ? ', ' : '、';
         const skipReason =
           result.skippedInUse > 0
             ? result.lockedBy.length > 0
-              ? `另有文件正被 ${result.lockedBy.slice(0, 3).join('、')} 占用已安全跳过`
-              : '另有部分文件正被程序使用已安全跳过（关闭对应软件后可继续清理）'
+              ? tx(
+                  `另有文件正被 ${result.lockedBy.slice(0, 3).join(sep)} 占用已安全跳过`,
+                  `some files locked by ${result.lockedBy.slice(0, 3).join(sep)} were skipped`,
+                )
+              : tx(
+                  '另有部分文件正被程序使用已安全跳过（关闭对应软件后可继续清理）',
+                  'some files in use were safely skipped',
+                )
             : result.skippedNoPermission > 0
-              ? '另有部分文件受系统权限保护已安全跳过'
-              : '另有部分文件在清理前刚变动已安全跳过（重新核对即可继续）';
-        get().toast_(`${verb} ${fmtBytes(result.deletedBytes)}；${skipReason}`);
+              ? tx('另有部分文件受系统权限保护已安全跳过', 'some system-protected files were skipped')
+              : tx(
+                  '另有部分文件在清理前刚变动已安全跳过（重新核对即可继续）',
+                  'some files changed before deletion and were skipped',
+                );
+        get().toast_(`${verb} ${fmtBytes(result.deletedBytes)}${isEnglish() ? '; ' : '；'}${skipReason}`);
       }
       void get().loadJournal();
       void get().loadCleanStats();
@@ -853,13 +908,13 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
     await api.clearJournal();
     const cleanStats = await api.getCleanStats().catch(() => get().cleanStats);
     set({ journal: [], cleanStats });
-    get().toast_('详细清理记录已清空（累计释放统计保留）');
+    get().toast_(tx('详细清理记录已清空（累计释放统计保留）', 'Cleanup log cleared (total stats kept)'));
   },
 
   async whitelistItem(opts) {
     const targets = extractWhitelistTargets(opts.path, opts.roots);
     if (targets.length === 0) {
-      get().toast_('该项目不支持加入路径白名单');
+      get().toast_(tx('该项目不支持加入路径白名单', 'This item cannot be added to path whitelist'));
       return;
     }
     const prevScan = get().scan;
@@ -934,10 +989,10 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
 
       const added = res.added;
       get().toast_(
-        `已将「${opts.name}」加入白名单，以后不再提示`,
+        tx(`已将「${opts.name}」加入白名单，以后不再提示`, `Whitelisted "${opts.name}" — will be skipped in future scans`),
         added.length > 0
           ? {
-              label: '撤销',
+              label: tx('撤销', 'Undo'),
               onClick: () => {
                 void api
                   .removeWhitelistPaths(added)
@@ -952,15 +1007,15 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
                       scan: rt.scanSeq === prevScanSeq && prevScan ? prevScan : cur.scan,
                       deepScan: rt.deepScanSeq === prevDeepSeq && prevDeep ? prevDeep : cur.deepScan,
                     }));
-                    get().toast_(`已撤销，移出白名单：${opts.name}`);
+                    get().toast_(tx(`已撤销，移出白名单：${opts.name}`, `Removed from whitelist: ${opts.name}`));
                   })
-                  .catch((err) => get().toast_(`撤销失败：${String(err)}`));
+                  .catch((err) => get().toast_(tx(`撤销失败：${String(err)}`, `Undo failed: ${String(err)}`)));
               },
             }
           : undefined,
       );
     } catch (e) {
-      get().toast_(`加入白名单失败：${String(e)}`);
+      get().toast_(tx(`加入白名单失败：${String(e)}`, `Failed to whitelist: ${String(e)}`));
     }
   },
 

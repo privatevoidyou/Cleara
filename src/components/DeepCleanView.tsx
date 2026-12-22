@@ -1,6 +1,14 @@
 import { memo, useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { api } from '../api';
+import { useI18n } from '../lib/i18n';
+import {
+  locDeepGroupName,
+  locDeepItemGuide,
+  locDeepItemName,
+  locDeepItemWhy,
+  locRelTime,
+} from '../lib/localizeData';
 import { extractWhitelistTargets } from '../lib/risk';
 import { deepItemMetrics, useStore } from '../state/store';
 import {
@@ -13,24 +21,14 @@ import { Icon } from './Icons';
 import { ItemContextMenu, type ContextMenuState } from './ItemContextMenu';
 import { HoloFoilCard, LiquidButton, LiquidSegmented } from './LiquidKit';
 
-const GROUP_LABELS: Record<string, string> = {
-  all: '全部应用',
-  social: '社交与办公',
-  browser: '浏览器缓存',
-  media: '影音与创作',
-  game: '游戏与显卡',
-  netdisk: '网盘与下载',
-  dev: '开发与 AI',
-  other_app: '其他软件',
-  big: '全盘大文件',
-};
-
-const AGE_OPTIONS: { value: '0' | '90' | '180' | '365'; label: string }[] = [
-  { value: '0', label: '全部' },
-  { value: '90', label: '90 天前' },
-  { value: '180', label: '180 天前' },
-  { value: '365', label: '1 年前' },
-];
+function getAgeOptions(t: (zh: string, en: string) => string): { value: '0' | '90' | '180' | '365'; label: string }[] {
+  return [
+    { value: '0', label: t('全部', 'All') },
+    { value: '90', label: t('90 天前', '>90d') },
+    { value: '180', label: t('180 天前', '>180d') },
+    { value: '365', label: t('1 年前', '>1y') },
+  ];
+}
 
 function dirnameOfWinPath(raw: string): string {
   const norm = (raw || '').trim().replace(/\//g, '\\');
@@ -39,9 +37,9 @@ function dirnameOfWinPath(raw: string): string {
   return norm.slice(0, idx);
 }
 
-function leafOfWinPath(raw: string): string {
+function leafOfWinPath(raw: string, isEn: boolean): string {
   const norm = (raw || '').trim().replace(/\//g, '\\').replace(/\\+$/, '');
-  if (/^[a-zA-Z]:$/.test(norm)) return `${norm.toUpperCase()} 盘根目录`;
+  if (/^[a-zA-Z]:$/.test(norm)) return isEn ? `${norm.toUpperCase()} Root` : `${norm.toUpperCase()} 盘根目录`;
   const idx = norm.lastIndexOf('\\');
   return idx >= 0 ? norm.slice(idx + 1) || norm : norm;
 }
@@ -59,6 +57,7 @@ const DeepRow = memo(function DeepRow({
   compactInFolder?: boolean;
   onOpenContextMenu: (menu: ContextMenuState) => void;
 }) {
+  const { t, isEn } = useI18n();
   const checked = useStore((s) => !!s.deepChecked[item.id]);
   const unlocked = useStore((s) => !!s.deepUnlocked[item.id]);
   const deleteMode = useStore((s) => s.settings?.deleteMode ?? s.deepDeleteMode);
@@ -108,36 +107,40 @@ const DeepRow = memo(function DeepRow({
     item.kind === 'mobile_backup' ||
     (item.kind === 'game_body' && unlocked);
 
+  const dispName = locDeepItemName(item, isEn);
+  const dispWhy = locDeepItemWhy(item, isEn);
+  const dispGuide = locDeepItemGuide(item, isEn);
+
   const tag =
     item.kind === 'game_body'
       ? unlocked
-        ? { cls: 'ban', text: '已解锁 · 慎删', excl: true }
-        : { cls: 'mute', text: '游戏/虚拟盘 · 默认锁', excl: false }
+        ? { cls: 'ban', text: t('已解锁 · 慎删', 'Unlocked · Caution'), excl: true }
+        : { cls: 'mute', text: t('游戏/虚拟盘 · 默认锁', 'Game/VM · Locked'), excl: false }
       : item.kind === 'mobile_backup'
-        ? { cls: 'ban', text: '手机整机备份 · 慎删', excl: true }
+        ? { cls: 'ban', text: t('手机整机备份 · 慎删', 'Phone Backup'), excl: true }
         : item.kind === 'chat_db'
-          ? { cls: 'ban', text: '文字聊天库 · 慎删', excl: true }
+          ? { cls: 'ban', text: t('文字聊天库 · 慎删', 'Chat Database'), excl: true }
           : item.kind === 'ai_data'
-            ? { cls: 'ban', text: 'AI 记忆/会话 · 慎删', excl: true }
+            ? { cls: 'ban', text: t('AI 记忆/会话 · 慎删', 'AI History'), excl: true }
             : item.kind === 'model_cache'
-              ? { cls: 'ban', text: '含大模型权重 · 慎删', excl: true }
+              ? { cls: 'ban', text: t('含大模型权重 · 慎删', 'LLM Weights'), excl: true }
               : item.kind === 'web_data'
-                ? { cls: 'caution', text: '离线数据 · 按需选', excl: false }
+                ? { cls: 'caution', text: t('离线数据 · 按需选', 'Site Data'), excl: false }
                 : effectivelyReadOnly
-                  ? { cls: 'mute', text: '高风险 · 默认锁定', excl: false }
+                  ? { cls: 'mute', text: t('高风险 · 默认锁定', 'Locked'), excl: false }
                   : item.kind === 'chat_media'
-                    ? { cls: 'caution', text: '聊天媒体 · 按需选', excl: false }
+                    ? { cls: 'caution', text: t('聊天媒体 · 按需选', 'Chat Media'), excl: false }
                     : item.kind === 'big_file'
-                      ? { cls: 'caution', text: '大文件 · 请核实', excl: false }
+                      ? { cls: 'caution', text: t('大文件 · 请核实', 'Large File'), excl: false }
                       : item.kind === 'installer'
-                        ? { cls: 'caution', text: '旧安装包', excl: false }
+                        ? { cls: 'caution', text: t('旧安装包', 'Installer'), excl: false }
                         : item.risk === 'safe'
-                          ? { cls: 'safe', text: '放心清理', excl: false }
-                          : { cls: 'suggest', text: '建议清理', excl: false };
+                          ? { cls: 'safe', text: t('放心清理', 'Safe'), excl: false }
+                          : { cls: 'suggest', text: t('建议清理', 'Suggested'), excl: false };
 
   const openPath = (e: React.MouseEvent, target: string) => {
     e.stopPropagation();
-    api.openInExplorer(target).catch((err) => toast_(`打开失败：${String(err)}`));
+    api.openInExplorer(target).catch((err) => toast_(t(`打开失败：${String(err)}`, `Failed to open: ${String(err)}`)));
   };
 
   const rootStats = item.rootStats && item.rootStats.length > 0 ? item.rootStats : null;
@@ -167,19 +170,22 @@ const DeepRow = memo(function DeepRow({
             const actions: ContextMenuState['actions'] = [
               {
                 id: 'open',
-                label: '打开所在文件夹',
+                label: t('打开所在文件夹', 'Open Folder'),
                 icon: 'folder',
                 onSelect: () => {
-                  api.openInExplorer(item.path).catch((err) => toast_(`打开失败：${String(err)}`));
+                  api.openInExplorer(item.path).catch((err) => toast_(t(`打开失败：${String(err)}`, `Failed to open: ${String(err)}`)));
                 },
               },
               {
                 id: 'ask',
-                label: '问问 AI 能不能删',
+                label: t('问问 AI 能不能删', 'Ask AI if safe to delete'),
                 icon: 'spark',
                 onSelect: () => {
                   void sendChat(
-                    `深度清理发现了「${item.name}」（应用：${item.appName}，盘符：${item.drive}，路径：${item.path}，体积：${metrics.sizeText}），请用大白话告诉我能不能删、删掉会有什么影响？`,
+                    t(
+                      `深度清理发现了「${item.name}」（应用：${item.appName}，盘符：${item.drive}，路径：${item.path}，体积：${metrics.sizeText}），请用大白话告诉我能不能删、删掉会有什么影响？`,
+                      `Deep Clean found "${dispName}" (app: ${item.appName}, drive: ${item.drive}, path: ${item.path}, size: ${metrics.sizeText}). In plain English, is it safe to delete and what happens if I do?`,
+                    ),
                   );
                 },
               },
@@ -187,12 +193,12 @@ const DeepRow = memo(function DeepRow({
             if (canWhitelist) {
               actions.push({
                 id: 'whitelist',
-                label: '不再提示（加入白名单）',
+                label: t('不再提示（加入白名单）', 'Ignore (Add to Whitelist)'),
                 icon: 'shield',
                 tone: 'warn',
                 onSelect: () => {
                   void whitelistItem({
-                    name: item.name,
+                    name: dispName,
                     path: item.path,
                     roots: item.roots,
                     itemId: item.id,
@@ -203,7 +209,7 @@ const DeepRow = memo(function DeepRow({
             onOpenContextMenu({
               x: e.clientX,
               y: e.clientY,
-              title: item.name,
+              title: dispName,
               actions,
             });
           }}
@@ -214,17 +220,20 @@ const DeepRow = memo(function DeepRow({
             disabled={emptyForAge}
             aria-label={
               effectivelyReadOnly
-                ? `${item.name} 默认锁定，点击展开查看解锁选项`
+                ? t(`${dispName} 默认锁定，点击展开查看解锁选项`, `${dispName} is locked; expand to unlock`)
                 : emptyForAge
-                  ? `${item.name} 在所选时间范围内无匹配文件`
-                  : `勾选 ${item.name}`
+                  ? t(`${dispName} 在所选时间范围内无匹配文件`, `No files in selected age range`)
+                  : t(`勾选 ${dispName}`, `Select ${dispName}`)
             }
             aria-pressed={checked && !locked}
           >
             {effectivelyReadOnly ? (
               <span
                 className="cb ro-lock"
-                title="默认锁定防误删；如确实不再需要，展开后可点击「解锁以勾选」"
+                title={t(
+                  '默认锁定防误删；如确实不再需要，展开后可点击「解锁以勾选」',
+                  'Locked by default for safety; expand to unlock if you really want to delete it',
+                )}
               >
                 <Icon name="shield" />
               </span>
@@ -247,20 +256,23 @@ const DeepRow = memo(function DeepRow({
                   {item.appName}
                 </span>
               ) : null}
-              <span className="hrow-name" title={item.name}>
-                {item.name}
+              <span className="hrow-name" title={dispName}>
+                {dispName}
               </span>
               {item.kind === 'big_file' ? (
-                <em>{item.acc}</em>
+                <em>{locRelTime(item.acc, isEn)}</em>
               ) : metrics.files > 0 ? (
-                <em>{metrics.files.toLocaleString()} 个文件</em>
+                <em>{t(`${metrics.files.toLocaleString()} 个文件`, `${metrics.files.toLocaleString()} files`)}</em>
               ) : (
-                <em>当前时间段 0 个</em>
+                <em>{t('当前时间段 0 个', '0 in range')}</em>
               )}
             </div>
             <div className="hrow-path">
               {rootStats && rootStats.length > 1
-                ? `${rootStats[0].path} 等 ${rootStats.length} 个目录（已按实际占用排序）`
+                ? t(
+                    `${rootStats[0].path} 等 ${rootStats.length} 个目录（已按实际占用排序）`,
+                    `${rootStats[0].path} + ${rootStats.length - 1} more folders (sorted by size)`,
+                  )
                 : item.path}
             </div>
           </div>
@@ -268,7 +280,7 @@ const DeepRow = memo(function DeepRow({
           <span className={`hrow-size ${emptyForAge ? 'deep-zero' : ''}`}>{metrics.sizeText}</span>
           <span
             className={`tag ${tag.cls}`}
-            title={highRiskExcl ? item.why : undefined}
+            title={highRiskExcl ? dispWhy : undefined}
           >
             {tag.excl ? <Icon name="alert" /> : null}
             {tag.text}
@@ -282,11 +294,11 @@ const DeepRow = memo(function DeepRow({
               <div className="high-warn-callout">
                 <Icon name="alert" />
                 <span>
-                  <b>高影响提醒：</b>
-                  {item.why}
+                  <b>{t('高影响提醒：', 'High-Impact Notice: ')}</b>
+                  {dispWhy}
                   {deleteMode === 'permanent'
-                    ? '（当前为彻底删除，确认窗可一键改移回收站）'
-                    : '（将移入回收站，可随时还原）'}
+                    ? t('（当前为彻底删除，确认窗可一键改移回收站）', ' (Permanent delete — 1-click Recycle Bin toggle in confirmation)')
+                    : t('（将移入回收站，可随时还原）', ' (Will move to Recycle Bin)')}
                 </span>
               </div>
             </div>
@@ -296,34 +308,37 @@ const DeepRow = memo(function DeepRow({
         {open ? (
           <div className="hrow-detail">
             <div className="dline">
-              <span>所在位置</span>
+              <span>{t('所在位置', 'Location')}</span>
               <span>
-                {item.drive} · {GROUP_LABELS[item.group] ?? item.group} · 最后修改 {item.acc}
+                {item.drive} · {locDeepGroupName(item.group, item.group, isEn)} ·{' '}
+                {t(`最后修改 ${item.acc}`, `Modified ${locRelTime(item.acc, true)}`)}
                 {!item.readOnly
                   ? deleteMode === 'recycle'
-                    ? ' · 移入回收站（可找回）'
-                    : ' · 彻底删除（确认窗可秒切回收站）'
+                    ? t(' · 移入回收站（可找回）', ' · Recycle Bin')
+                    : t(' · 彻底删除（确认窗可秒切回收站）', ' · Permanent (switchable in confirm)')
                   : ''}
               </span>
             </div>
 
             {rootStats ? (
               <div className="dline">
-                <span>{rootStats.length > 1 ? '各目录实测占用' : '目标目录'}</span>
+                <span>
+                  {rootStats.length > 1 ? t('各目录实测占用', 'Folder Breakdown') : t('目标目录', 'Target Folder')}
+                </span>
                 <div className="deep-root-list">
                   {rootStats.slice(0, 8).map((rs, idx) => (
                     <div className="deep-root-row" key={idx}>
                       <code title={rs.path}>{rs.path}</code>
                       <span className="deep-root-meta">
                         <b>{rs.sizeText}</b>
-                        <em>{rs.files.toLocaleString()} 个文件</em>
+                        <em>{t(`${rs.files.toLocaleString()} 个文件`, `${rs.files.toLocaleString()} files`)}</em>
                       </span>
                       <button
                         type="button"
                         className="mini-glass"
                         onClick={(e) => openPath(e, rs.path)}
                       >
-                        打开
+                        {t('打开', 'Open')}
                       </button>
                     </div>
                   ))}
@@ -331,7 +346,7 @@ const DeepRow = memo(function DeepRow({
               </div>
             ) : (
               <div className="dline">
-                <span>目标路径</span>
+                <span>{t('目标路径', 'Paths')}</span>
                 <div className="dsamples">
                   {(item.roots.length > 0 ? item.roots : [item.path]).slice(0, 6).map((r, idx) => (
                     <code key={idx}>{r}</code>
@@ -342,34 +357,34 @@ const DeepRow = memo(function DeepRow({
 
             {!effectivelyReadOnly ? (
               <div className="dline">
-                <span>占用进程</span>
+                <span>{t('占用进程', 'Locked By')}</span>
                 <span>
                   {loadingLocks
-                    ? '正在检测…'
+                    ? t('正在检测…', 'Checking…')
                     : locks === null
-                      ? '未检测'
+                      ? t('未检测', 'Not checked')
                       : locks.length > 0
-                        ? locks.join('、')
-                        : '无占用'}
+                        ? locks.join(isEn ? ', ' : '、')
+                        : t('无占用', 'None')}
                 </span>
               </div>
             ) : null}
 
             <div className="dline">
-              <span>清理说明</span>
-              <span>{item.why}</span>
+              <span>{t('清理说明', 'Details')}</span>
+              <span>{dispWhy}</span>
             </div>
 
-            {item.guide ? (
+            {dispGuide ? (
               <div className="deep-guide-box">
                 <Icon name="shield" />
-                <span>{item.guide}</span>
+                <span>{dispGuide}</span>
               </div>
             ) : null}
 
             {item.samples && item.samples.length > 0 ? (
               <div className="dline">
-                <span>体积最大的文件</span>
+                <span>{t('体积最大的文件', 'Largest Files')}</span>
                 <div className="dsamples">
                   {item.samples.map((s, idx) => (
                     <code key={idx}>{s}</code>
@@ -381,7 +396,7 @@ const DeepRow = memo(function DeepRow({
             <div className="dacts">
               <LiquidButton variant="glass" size="sm" onClick={(e) => openPath(e, item.path)}>
                 <Icon name="folder" />
-                打开所在文件夹
+                {t('打开所在文件夹', 'Open Folder')}
               </LiquidButton>
               {item.kind === 'game_body' ? (
                 <LiquidButton
@@ -393,7 +408,7 @@ const DeepRow = memo(function DeepRow({
                   }}
                 >
                   <Icon name="move" />
-                  前往软件卸载
+                  {t('前往软件卸载', 'Open Uninstaller')}
                 </LiquidButton>
               ) : null}
               {item.readOnly ? (
@@ -407,7 +422,7 @@ const DeepRow = memo(function DeepRow({
                   }}
                 >
                   <Icon name="shield" />
-                  {unlocked ? '恢复锁定保护' : '仍要清理（解锁以勾选）'}
+                  {unlocked ? t('恢复锁定保护', 'Re-lock Item') : t('仍要清理（解锁以勾选）', 'Unlock to Select')}
                 </LiquidButton>
               ) : null}
               <LiquidButton
@@ -416,11 +431,14 @@ const DeepRow = memo(function DeepRow({
                 onClick={(e) => {
                   e.stopPropagation();
                   sendChat(
-                    `深度清理发现了「${item.name}」（应用：${item.appName}，盘符：${item.drive}，路径：${item.path}，体积：${metrics.sizeText}），请用大白话告诉我能不能删、删掉会有什么影响？`,
+                    t(
+                      `深度清理发现了「${item.name}」（应用：${item.appName}，盘符：${item.drive}，路径：${item.path}，体积：${metrics.sizeText}），请用大白话告诉我能不能删、删掉会有什么影响？`,
+                      `Deep Clean found "${dispName}" (app: ${item.appName}, drive: ${item.drive}, path: ${item.path}, size: ${metrics.sizeText}). In plain English, is it safe to delete and what happens if I do?`,
+                    ),
                   );
                 }}
               >
-                问问 AI
+                {t('问问 AI', 'Ask AI')}
               </LiquidButton>
               {canWhitelist ? (
                 <LiquidButton
@@ -429,16 +447,16 @@ const DeepRow = memo(function DeepRow({
                   onClick={(e) => {
                     e.stopPropagation();
                     void whitelistItem({
-                      name: item.name,
+                      name: dispName,
                       path: item.path,
                       roots: item.roots,
                       itemId: item.id,
                     });
                   }}
-                  title="将该目录加入路径白名单，后续扫描与清理均永久跳过"
+                  title={t('将该目录加入路径白名单，后续扫描与清理均永久跳过', 'Add to whitelist to skip in future scans')}
                 >
                   <Icon name="shield" />
-                  不再提示（白名单）
+                  {t('不再提示（白名单）', 'Whitelist')}
                 </LiquidButton>
               ) : null}
             </div>
@@ -471,6 +489,7 @@ function BigFolderCard({
   defaultOpen: boolean;
   onOpenContextMenu: (menu: ContextMenuState) => void;
 }) {
+  const { t } = useI18n();
   const deepChecked = useStore((s) => s.deepChecked);
   const toggleAllDeepVisible = useStore((s) => s.toggleAllDeepVisible);
   const toast_ = useStore((s) => s.toast_);
@@ -502,7 +521,7 @@ function BigFolderCard({
           type="button"
           className="cb-hit"
           disabled={busy}
-          aria-label={`全选文件夹 ${group.folderName} 下的大文件`}
+          aria-label={t(`全选文件夹 ${group.folderName} 下的大文件`, `Select all large files in ${group.folderName}`)}
           aria-pressed={allOn}
         >
           <span className={`cb ${allOn ? 'checked' : ''} ${partialOn ? 'partial' : ''}`}>
@@ -516,8 +535,10 @@ function BigFolderCard({
             <Icon name="folder" className="deep-folder-ico" />
             <b>{group.folderName}</b>
             <em>
-              共 {group.items.length} 个大文件
-              {checkedCnt > 0 ? ` · 已选 ${checkedCnt} 个` : ' · 点击展开逐个挑选'}
+              {t(`共 ${group.items.length} 个大文件`, `${group.items.length} large files`)}
+              {checkedCnt > 0
+                ? t(` · 已选 ${checkedCnt} 个`, ` · ${checkedCnt} selected`)
+                : t(' · 点击展开逐个挑选', ' · Click to expand')}
             </em>
           </div>
           <div className="hrow-path">{group.folderPath}</div>
@@ -528,10 +549,12 @@ function BigFolderCard({
           className="mini-glass"
           onClick={(e) => {
             e.stopPropagation();
-            api.openInExplorer(group.folderPath).catch((err) => toast_(`打开失败：${String(err)}`));
+            api
+              .openInExplorer(group.folderPath)
+              .catch((err) => toast_(t(`打开失败：${String(err)}`, `Failed to open: ${String(err)}`)));
           }}
         >
-          打开目录
+          {t('打开目录', 'Open')}
         </button>
         <span className="hrow-size">{fmtSize(group.totalMb)}</span>
         <Icon name="chev" className="hrow-chev" />
@@ -556,6 +579,8 @@ function BigFolderCard({
 }
 
 export function DeepCleanView() {
+  const { t, isEn } = useI18n();
+  const ageOptions = getAgeOptions(t);
   const {
     deepScan,
     deepScanning,
@@ -705,7 +730,7 @@ export function DeepCleanView() {
         folderMap.set(key, {
           key,
           folderPath,
-          folderName: leafOfWinPath(folderPath),
+          folderName: leafOfWinPath(folderPath, isEn),
           drive: it.drive,
           totalMb: it.mb,
           items: [it],
@@ -725,7 +750,7 @@ export function DeepCleanView() {
       protectedItems: prot,
       protectedTotalMb: pMb,
     };
-  }, [filteredItems, deepAgeDays]);
+  }, [filteredItems, deepAgeDays, isEn]);
 
   const { selectedCount, selectedMb, hasChatMediaSelected, recommendedTotalCount, allRecommendedChecked } =
     useMemo(() => {
@@ -852,21 +877,23 @@ export function DeepCleanView() {
       <div className="view-head glass-card">
         <div className="view-head-copy">
           <h2>
-            深度清理
+            {t('深度清理', 'Deep Clean')}
             <span className="deep-safe-chip">
               <Icon name="shield" />
-              零管理员 · 聊天记录默认不勾，可按需清理
+              {t('零管理员 · 聊天记录默认不勾，可按需清理', 'No Admin · Personal data unchecked by default')}
             </span>
           </h2>
           <p>
-            跨全部本地磁盘（{(disks.length > 0 ? disks.map((d) => d.drive) : ['C:']).join(' / ')}）专项排查多账号微信/QQ
-            聊天记录与大图视频、大型软件缓存与 200 MB+ 大文件，按风险清晰分区，把清理选择权交给你。
+            {t(
+              `跨全部本地磁盘（${(disks.length > 0 ? disks.map((d) => d.drive) : ['C:']).join(' / ')}）专项排查多账号微信/QQ 聊天记录与大图视频、大型软件缓存与 200 MB+ 大文件，按风险清晰分区，把清理选择权交给你。`,
+              `Scans all local drives (${(disks.length > 0 ? disks.map((d) => d.drive) : ['C:']).join(' / ')}) for large app caches, chat media, duplicate installers, phone backups & 200 MB+ files in 4 clear safety tiers.`,
+            )}
           </p>
         </div>
         <div className="view-head-acts">
           {planning ? (
             <LiquidButton variant="glass" size="sm" onClick={cancelPlan}>
-              取消核对
+              {t('取消核对', 'Cancel')}
             </LiquidButton>
           ) : null}
           {cleaning ? (
@@ -876,13 +903,13 @@ export function DeepCleanView() {
               disabled={cleanCancelling}
               onClick={cancelClean}
             >
-              {cleanCancelling ? '正在停止…' : '停止清理'}
+              {cleanCancelling ? t('正在停止…', 'Stopping…') : t('停止清理', 'Stop')}
             </LiquidButton>
           ) : null}
           {deepScan && !busy ? (
             <LiquidButton variant="glass" size="sm" onClick={() => void startDeepScan()}>
               <Icon name="refresh" />
-              重新扫描
+              {t('重新扫描', 'Rescan')}
             </LiquidButton>
           ) : null}
           {deepScan && selectedCount > 0 ? (
@@ -894,10 +921,10 @@ export function DeepCleanView() {
               onClick={() => void openDeepConfirm()}
             >
               {planning
-                ? '正在核对…'
+                ? t('正在核对…', 'Verifying…')
                 : cleaning
-                  ? '正在清理…'
-                  : `清理所选 (${fmtSize(selectedMb)})`}
+                  ? t('正在清理…', 'Cleaning…')
+                  : t(`清理所选 (${fmtSize(selectedMb)})`, `Clean (${fmtSize(selectedMb)})`)}
             </LiquidButton>
           ) : (
             <LiquidButton
@@ -907,7 +934,9 @@ export function DeepCleanView() {
               disabled={busy}
               onClick={() => void startDeepScan()}
             >
-              {deepScanning ? `全盘扫描中 ${scanPct}%` : '开始全盘深度扫描'}
+              {deepScanning
+                ? t(`全盘扫描中 ${scanPct}%`, `Scanning ${scanPct}%`)
+                : t('开始全盘深度扫描', 'Start Full-Drive Scan')}
             </LiquidButton>
           )}
         </div>
@@ -917,11 +946,14 @@ export function DeepCleanView() {
       {planning ? (
         <div className="deep-progress-card glass-card">
           <div className="deep-prog-head">
-            <b>正在核对待清理文件：{planProgress?.itemName || '准备中'}</b>
+            <b>{t(`正在核对待清理文件：${planProgress?.itemName || '准备中'}`, `Verifying: ${planProgress?.itemName || 'Preparing'}`)}</b>
             <span>
               {planProgress && planProgress.totalItems > 0
-                ? `第 ${planProgress.doneItems} / ${planProgress.totalItems} 项 · 已统计 ${planProgress.files.toLocaleString()} 个文件（${fmtBytes(planProgress.bytes)}）`
-                : '正在统计待清理文件…'}
+                ? t(
+                    `第 ${planProgress.doneItems} / ${planProgress.totalItems} 项 · 已统计 ${planProgress.files.toLocaleString()} 个文件（${fmtBytes(planProgress.bytes)}）`,
+                    `${planProgress.doneItems} / ${planProgress.totalItems} · ${planProgress.files.toLocaleString()} files (${fmtBytes(planProgress.bytes)})`,
+                  )
+                : t('正在统计待清理文件…', 'Counting files…')}
             </span>
           </div>
           <div className="meter">
@@ -942,11 +974,12 @@ export function DeepCleanView() {
       {cleaning && cleanProgress ? (
         <div className="deep-progress-card glass-card">
           <div className="deep-prog-head">
-            <b>正在执行安全清理：{cleanProgress.itemName || '处理中'}</b>
+            <b>{t(`正在执行安全清理：${cleanProgress.itemName || '处理中'}`, `Cleaning: ${cleanProgress.itemName || 'Working'}`)}</b>
             <span>
-              已处理 {cleanProgress.doneFiles.toLocaleString()} /{' '}
-              {Math.max(1, cleanProgress.totalFiles).toLocaleString()} 个文件 · 已释放{' '}
-              {fmtBytes(cleanProgress.freedBytes)}
+              {t(
+                `已处理 ${cleanProgress.doneFiles.toLocaleString()} / ${Math.max(1, cleanProgress.totalFiles).toLocaleString()} 个文件 · 已释放 ${fmtBytes(cleanProgress.freedBytes)}`,
+                `${cleanProgress.doneFiles.toLocaleString()} / ${Math.max(1, cleanProgress.totalFiles).toLocaleString()} files · Freed ${fmtBytes(cleanProgress.freedBytes)}`,
+              )}
             </span>
           </div>
           <div className="meter">
@@ -961,7 +994,10 @@ export function DeepCleanView() {
             />
           </div>
           {cleanProgress.currentFile ? (
-            <div className="deep-prog-sub">当前文件：{cleanProgress.currentFile}</div>
+            <div className="deep-prog-sub">
+              {t('当前文件：', 'Current: ')}
+              {cleanProgress.currentFile}
+            </div>
           ) : null}
         </div>
       ) : null}
@@ -971,18 +1007,30 @@ export function DeepCleanView() {
         <div className="deep-done-banner glass-card">
           <Icon name={lastClean.cancelled ? 'warn' : 'check'} />
           <span>
-            {lastClean.cancelled ? '已中途停止清理：' : '刚刚'}
-            {lastClean.deleteMode === 'recycle' ? '已移入回收站' : '已彻底释放'}{' '}
-            <strong className="deep-done-size">{fmtBytes(lastClean.freedBytes)}</strong>（{lastClean.deletedFiles.toLocaleString()} 个文件）
+            {lastClean.cancelled ? t('已中途停止清理：', 'Stopped: ') : t('刚刚', '')}
+            {lastClean.deleteMode === 'recycle'
+              ? t('已移入回收站', 'Moved to Recycle Bin ')
+              : t('已彻底释放', 'Freed ')}{' '}
+            <strong className="deep-done-size">{fmtBytes(lastClean.freedBytes)}</strong> (
+            {t(`${lastClean.deletedFiles.toLocaleString()} 个文件`, `${lastClean.deletedFiles.toLocaleString()} files`)})
             {lastClean.cFreeBeforeGb !== undefined &&
             lastClean.cFreeAfterGb !== undefined &&
             lastClean.cFreeAfterGb - lastClean.cFreeBeforeGb >= 0.05
-              ? ` · C 盘可用空间 ${lastClean.cFreeBeforeGb} GB → ${lastClean.cFreeAfterGb} GB`
+              ? t(
+                  ` · C 盘可用空间 ${lastClean.cFreeBeforeGb} GB → ${lastClean.cFreeAfterGb} GB`,
+                  ` · C: free ${lastClean.cFreeBeforeGb} GB → ${lastClean.cFreeAfterGb} GB`,
+                )
               : ''}
             {lastClean.skippedRecycleLimit
-              ? ` · ${lastClean.skippedRecycleLimit} 个大文件超过回收站上限已安全保留（可改用彻底删除）`
+              ? t(
+                  ` · ${lastClean.skippedRecycleLimit} 个大文件超过回收站上限已安全保留（可改用彻底删除）`,
+                  ` · ${lastClean.skippedRecycleLimit} large file(s) exceeded Recycle Bin limit (use Permanent Delete)`,
+                )
               : lastClean.skippedCount
-                ? ` · 自动跳过 ${lastClean.skippedCount} 个受占或变动文件`
+                ? t(
+                    ` · 自动跳过 ${lastClean.skippedCount} 个受占或变动文件`,
+                    ` · Skipped ${lastClean.skippedCount} locked/changed file(s)`,
+                  )
                 : ''}
           </span>
           {lastClean.deleteMode === 'recycle' && lastClean.deletedFiles > 0 ? (
@@ -991,11 +1039,15 @@ export function DeepCleanView() {
               size="sm"
               className="done-recycle-btn"
               onClick={() =>
-                api.openRecycleBin().catch((err) => toast_(`打开回收站失败：${String(err)}`))
+                api
+                  .openRecycleBin()
+                  .catch((err) =>
+                    toast_(t(`打开回收站失败：${String(err)}`, `Failed to open Recycle Bin: ${String(err)}`)),
+                  )
               }
             >
               <Icon name="undo" />
-              打开回收站还原
+              {t('打开回收站还原', 'Open Recycle Bin')}
             </LiquidButton>
           ) : null}
         </div>
@@ -1009,10 +1061,12 @@ export function DeepCleanView() {
         <div className="glass-card deep-scanning-box">
           <span className="spin" />
           <b>
-            正在全盘扫描应用缓存、多账号聊天媒体与各盘符大文件…（{deepProgress.done} /{' '}
-            {deepProgress.total}）
+            {t(
+              `正在全盘扫描应用缓存、多账号聊天媒体与各盘符大文件…（${deepProgress.done} / ${deepProgress.total}）`,
+              `Scanning app caches, chat media & large files across all drives… (${deepProgress.done} / ${deepProgress.total})`,
+            )}
           </b>
-          <p>{deepProgress.name || '准备中'}</p>
+          <p>{isEn ? `${scanPct}%` : deepProgress.name || '准备中'}</p>
           <div className="meter" style={{ maxWidth: 360, width: '100%' }}>
             <i style={{ width: `${Math.max(8, scanPct)}%` }} />
           </div>
@@ -1025,49 +1079,62 @@ export function DeepCleanView() {
               <div className="deep-pledge-ico">
                 <Icon name="shield" />
               </div>
-              <b>四层分区 · 一键勾选建议项</b>
+              <b>{t('四层分区 · 一键勾选建议项', '4 Safety Tiers · 1-Click Safe Select')}</b>
               <p>
-                把放心缓存、聊天图片视频、大文件与受保护数据彻底分开；点一下「一键勾选建议清理」即可选好所有纯缓存，不用逐个手点。
+                {t(
+                  '把放心缓存、聊天图片视频、大文件与受保护数据彻底分开；点一下「一键勾选建议清理」即可选好所有纯缓存，不用逐个手点。',
+                  'Cleanly separates safe caches, personal media, large files, and locked assets. Select all safe caches with one click.',
+                )}
               </p>
             </HoloFoilCard>
             <HoloFoilCard maxDeg={2.4} className="glass-card deep-pledge-card">
               <div className="deep-pledge-ico">
                 <Icon name="harddrive" />
               </div>
-              <b>多账号拆分 + 游戏本体硬保护</b>
+              <b>{t('多账号拆分 + 游戏本体硬保护', 'Multi-Account Split + Game Lock')}</b>
               <p>
-                多个微信/QQ 账号按实际占用拆分展示并列出最大文件；自动识别英雄联盟、穿越火线等游戏核心包并锁定保护，绝不误删游戏。
+                {t(
+                  '多个微信/QQ 账号按实际占用拆分展示并列出最大文件；自动识别英雄联盟、穿越火线等游戏核心包并锁定保护，绝不误删游戏。',
+                  'Splits multiple chat accounts by real size and auto-locks core game packages and VM images to prevent accidental deletion.',
+                )}
               </p>
             </HoloFoilCard>
             <HoloFoilCard maxDeg={2.4} className="glass-card deep-pledge-card">
               <div className="deep-pledge-ico">
                 <Icon name="undo" />
               </div>
-              <b>聊天记录与 AI 记忆按需自选</b>
+              <b>{t('聊天记录与 AI 记忆按需自选', 'High-Impact Data Stays Your Choice')}</b>
               <p>
-                微信/QQ 文字聊天库、AI 项目记忆、大模型缓存全部默认不勾选并标红感叹号明示后果；删不删由你拍板，确认窗可一键改移入回收站。
+                {t(
+                  '微信/QQ 文字聊天库、AI 项目记忆、大模型缓存全部默认不勾选并标红感叹号明示后果；删不删由你拍板，确认窗可一键改移入回收站。',
+                  'Chat databases, phone backups, AI histories, and LLM weights are never auto-checked and always show a red ! warning.',
+                )}
               </p>
             </HoloFoilCard>
           </div>
 
           <div className="glass-sheet deep-idle-preview">
             <div className="deep-idle-row">
-              <b>即将扫描的本地固定磁盘</b>
+              <b>{t('即将扫描的本地固定磁盘', 'Fixed Local Drives to Scan')}</b>
               <div className="deep-drive-chips">
                 {disks.map((d) => {
                   const pct = d.totalGb > 0 ? Math.round((d.usedGb / d.totalGb) * 100) : 0;
                   return (
                     <span className="deep-drive-chip" key={d.drive}>
-                      <b>{d.drive}</b> {pct}% 已用 · 剩余 {d.freeGb} GB
+                      <b>{d.drive}</b>{' '}
+                      {t(`${pct}% 已用 · 剩余 ${d.freeGb} GB`, `${pct}% used · ${d.freeGb} GB free`)}
                     </span>
                   );
                 })}
               </div>
             </div>
             <div className="deep-idle-row">
-              <b>与左侧「一键清理」有什么区别？</b>
+              <b>{t('与左侧「一键清理」有什么区别？', 'How is this different from Quick Clean?')}</b>
               <span>
-                「一键清理」适合平时 3 秒顺手清系统临时文件、回收站与常见缓存；「深度清理」会跨 C/D/E 全盘深挖多账号微信/QQ 聊天文件、iPhone/华为手机备份、剪映/WPS/音视频大缓存与各盘符 200 MB+ 大文件（提示：桌面、下载文件夹与微信默认保存位置都在 C 盘）。
+                {t(
+                  '「一键清理」适合平时 3 秒顺手清系统临时文件、回收站与常见缓存；「深度清理」会跨 C/D/E 全盘深挖多账号微信/QQ 聊天文件、iPhone/华为手机备份、剪映/WPS/音视频大缓存与各盘符 200 MB+ 大文件（提示：桌面、下载文件夹与微信默认保存位置都在 C 盘）。',
+                  'Quick Clean clears everyday temp files and browser caches in 3 seconds. Deep Clean scans every drive for heavy app caches, chat media, phone backups, duplicate installers, and 200 MB+ files.',
+                )}
               </span>
             </div>
           </div>
@@ -1084,12 +1151,15 @@ export function DeepCleanView() {
               onClick={() => setDriveFilter('ALL')}
             >
               <div className="deep-dc-top">
-                <b>全部盘符</b>
-                <span>{visibleDriveCards.length} 块磁盘</span>
+                <b>{t('全部盘符', 'All Drives')}</b>
+                <span>{t(`${visibleDriveCards.length} 块磁盘`, `${visibleDriveCards.length} drives`)}</span>
               </div>
               <div className="deep-dc-val">{fmtSize(deepScan.totalCleanableMb)}</div>
               <div className="deep-dc-sub">
-                建议缓存 {fmtSize(deepScan.safeCacheMb)} · 媒体 {fmtSize(deepScan.chatMediaMb)}
+                {t(
+                  `建议缓存 ${fmtSize(deepScan.safeCacheMb)} · 媒体 ${fmtSize(deepScan.chatMediaMb)}`,
+                  `Caches ${fmtSize(deepScan.safeCacheMb)} · Media ${fmtSize(deepScan.chatMediaMb)}`,
+                )}
               </div>
             </HoloFoilCard>
 
@@ -1104,18 +1174,20 @@ export function DeepCleanView() {
                   onClick={() => setDriveFilter(d.drive.toUpperCase())}
                 >
                   <div className="deep-dc-top">
-                    <b>{d.drive.replace(/:$/, '')} 盘</b>
-                    <span>剩 {d.freeGb} GB</span>
+                    <b>{isEn ? `Drive ${d.drive}` : `${d.drive.replace(/:$/, '')} 盘`}</b>
+                    <span>{t(`剩 ${d.freeGb} GB`, `${d.freeGb} GB free`)}</span>
                   </div>
                   <div className="deep-dc-val">
-                    {d.cleanableMb > 0 ? fmtSize(d.cleanableMb) : '很干净'}
+                    {d.cleanableMb > 0 ? fmtSize(d.cleanableMb) : t('很干净', 'Clean')}
                   </div>
                   <div className="meter" style={{ margin: '4px 0 3px' }}>
                     <i className={pct > 85 ? 'warn' : ''} style={{ width: `${pct.toFixed(1)}%` }} />
                   </div>
                   <div className="deep-dc-sub">
-                    {d.itemCount} 项发现
-                    {d.protectedDbMb > 0 ? ` · 已保护 ${fmtSize(d.protectedDbMb)}` : ''}
+                    {t(`${d.itemCount} 项发现`, `${d.itemCount} items`)}
+                    {d.protectedDbMb > 0
+                      ? t(` · 已保护 ${fmtSize(d.protectedDbMb)}`, ` · Locked ${fmtSize(d.protectedDbMb)}`)
+                      : ''}
                   </div>
                 </HoloFoilCard>
               );
@@ -1130,7 +1202,7 @@ export function DeepCleanView() {
                 className={`deep-gpill ${groupFilter === 'all' ? 'on' : ''}`}
                 onClick={() => setGroupFilter('all')}
               >
-                <span>全部</span>
+                <span>{t('全部', 'All')}</span>
                 <em>{deepScan.items.filter((x) => !x.readOnly).length}</em>
               </button>
               {deepScan.groups
@@ -1142,8 +1214,8 @@ export function DeepCleanView() {
                     className={`deep-gpill ${groupFilter === g.id ? 'on' : ''}`}
                     onClick={() => setGroupFilter(g.id)}
                   >
-                    <span>{g.name}</span>
-                    <em>{g.cleanableMb > 0 ? fmtSize(g.cleanableMb) : '已保护'}</em>
+                    <span>{locDeepGroupName(g.id, g.name, isEn)}</span>
+                    <em>{g.cleanableMb > 0 ? fmtSize(g.cleanableMb) : t('已保护', 'Locked')}</em>
                   </button>
                 ))}
             </div>
@@ -1154,7 +1226,7 @@ export function DeepCleanView() {
                 <input
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="搜索应用、目录或文件名…"
+                  placeholder={t('搜索应用、目录或文件名…', 'Search app, folder, or file name…')}
                 />
                 {query ? (
                   <button type="button" className="boost-clr" onClick={() => setQuery('')}>
@@ -1167,14 +1239,17 @@ export function DeepCleanView() {
                 <div className="deep-subbar-ctrls">
                   <div
                     className="deep-age-ctrl"
-                    title="按文件修改时间筛选聊天图片/视频/接收文件及 AI 历史会话记忆（不影响纯运行缓存）"
+                    title={t(
+                      '按文件修改时间筛选聊天图片/视频/接收文件及 AI 历史会话记忆（不影响纯运行缓存）',
+                      'Filter chat media and AI session history by file age (does not affect pure caches)',
+                    )}
                   >
-                    <span className="deep-ctrl-lbl">时间筛选</span>
+                    <span className="deep-ctrl-lbl">{t('时间筛选', 'Age')}</span>
                     <LiquidSegmented
                       height={30}
                       value={String(deepAgeDays) as '0' | '90' | '180' | '365'}
                       onChange={(v) => setDeepAgeDays(Number(v) as DeepAgeFilter)}
-                      options={AGE_OPTIONS}
+                      options={ageOptions}
                     />
                   </div>
                 </div>
@@ -1184,16 +1259,20 @@ export function DeepCleanView() {
             <div className="deep-action-bar">
               <div className="deep-sel-summary">
                 <span>
-                  已勾选 <b>{selectedCount}</b> 项，预计释放
+                  {t('已勾选 ', 'Selected ')}
+                  <b>{selectedCount}</b>
+                  {t(' 项，预计释放', ' items · Est. free')}
                 </span>
                 <strong className={`deep-sel-size ${selectedMb > 0 ? 'has-val' : ''}`}>
                   {fmtSize(selectedMb)}
                 </strong>
                 {hasChatMediaSelected && deepAgeDays > 0 ? (
-                  <span className="deep-age-badge">媒体/会话仅清 {deepAgeDays} 天前</span>
+                  <span className="deep-age-badge">
+                    {t(`媒体/会话仅清 ${deepAgeDays} 天前`, `Media/AI >${deepAgeDays}d only`)}
+                  </span>
                 ) : null}
                 {deleteMode === 'recycle' ? (
-                  <span className="deep-recycle-badge">移入回收站</span>
+                  <span className="deep-recycle-badge">{t('移入回收站', 'Recycle Bin')}</span>
                 ) : null}
               </div>
               <div className="sec-acts">
@@ -1203,7 +1282,7 @@ export function DeepCleanView() {
                     className="link-btn"
                     onClick={() => setAllTiersCollapsed(!allTiersCollapsed)}
                   >
-                    {allTiersCollapsed ? '展开全部分区' : '折叠全部分区'}
+                    {allTiersCollapsed ? t('展开全部分区', 'Expand All') : t('折叠全部分区', 'Collapse All')}
                   </button>
                 ) : null}
                 {recommendedTotalCount > 0 ? (
@@ -1212,13 +1291,22 @@ export function DeepCleanView() {
                     className={`deep-rec-btn ${allRecommendedChecked ? 'done' : ''}`}
                     disabled={busy}
                     onClick={() => selectDeepSafeOnly(driveFilter)}
-                    title="一键勾选当前盘符范围内全部可安全自动重建的软件缓存（不会勾选聊天记录、网页离线数据与大文件）"
+                    title={t(
+                      '一键勾选当前盘符范围内全部可安全自动重建的软件缓存（不会勾选聊天记录、网页离线数据与大文件）',
+                      'Select all safe re-creatable caches in the current drive scope (never selects chat/site data or big files)',
+                    )}
                   >
                     <Icon name={allRecommendedChecked ? 'check' : 'spark'} />
                     <span>
                       {allRecommendedChecked
-                        ? `已选${driveFilter === 'ALL' ? '全部' : ` ${driveFilter.replace(/:$/, '')} 盘`}建议缓存 (${recommendedTotalCount})`
-                        : `一键勾选${driveFilter === 'ALL' ? '' : ` ${driveFilter.replace(/:$/, '')} 盘`}建议清理 (${recommendedTotalCount})`}
+                        ? t(
+                            `已选${driveFilter === 'ALL' ? '全部' : ` ${driveFilter.replace(/:$/, '')} 盘`}建议缓存 (${recommendedTotalCount})`,
+                            `Safe Caches Selected (${recommendedTotalCount})`,
+                          )
+                        : t(
+                            `一键勾选${driveFilter === 'ALL' ? '' : ` ${driveFilter.replace(/:$/, '')} 盘`}建议清理 (${recommendedTotalCount})`,
+                            `Select Safe Caches (${recommendedTotalCount})`,
+                          )}
                     </span>
                   </button>
                 ) : null}
@@ -1229,7 +1317,7 @@ export function DeepCleanView() {
                     disabled={busy}
                     onClick={clearDeepChecked}
                   >
-                    清空勾选
+                    {t('清空勾选', 'Clear')}
                   </button>
                 ) : null}
               </div>
@@ -1239,8 +1327,13 @@ export function DeepCleanView() {
           {/* 3. 四层风险分区列表 */}
           {filteredItems.length === 0 ? (
             <div className="empty-sheet glass-sheet">
-              <b>当前筛选条件下没有发现条目</b>
-              <p>可以切换顶部盘符或软件分类，或者清空搜索词查看全部扫描结果。</p>
+              <b>{t('当前筛选条件下没有发现条目', 'No matching items')}</b>
+              <p>
+                {t(
+                  '可以切换顶部盘符或软件分类，或者清空搜索词查看全部扫描结果。',
+                  'Try switching drives, categories, or clearing the search box.',
+                )}
+              </p>
             </div>
           ) : (
             <div className="deep-tier-stack">
@@ -1265,18 +1358,22 @@ export function DeepCleanView() {
                       <span className="deep-tier-dot safe" aria-hidden="true" />
                       <div className="deep-tier-copy">
                         <div className="deep-tier-mainline">
-                          <h3>安全与建议缓存</h3>
+                          <h3>{t('安全与建议缓存', 'Safe & Suggested Caches')}</h3>
                           <span className="deep-tier-meta">
-                            {fmtSize(cacheTotalMb)} · 共 {cacheItems.length} 项
+                            {fmtSize(cacheTotalMb)} · {t(`共 ${cacheItems.length} 项`, `${cacheItems.length} items`)}
                           </span>
                           {cacheCheckedStats.count > 0 ? (
                             <span className="deep-tier-sel-pill">
-                              已选 {cacheCheckedStats.count} 项 · {fmtSize(cacheCheckedStats.mb)}
+                              {t(`已选 ${cacheCheckedStats.count} 项`, `${cacheCheckedStats.count} selected`)} ·{' '}
+                              {fmtSize(cacheCheckedStats.mb)}
                             </span>
                           ) : null}
                         </div>
                         <span className="deep-tier-desc">
-                          纯运行缓存，清理后不影响聊天记录、账号登录与个人文件
+                          {t(
+                            '纯运行缓存，清理后不影响聊天记录、账号登录与个人文件',
+                            'Pure runtime caches — safe to remove without affecting chats, logins, or personal files',
+                          )}
                         </span>
                       </div>
                     </div>
@@ -1290,8 +1387,8 @@ export function DeepCleanView() {
                           }
                         >
                           {allCacheSectionChecked
-                            ? '取消本区全选'
-                            : `全选本区缓存 (${cacheItems.length})`}
+                            ? t('取消本区全选', 'Deselect Section')
+                            : t(`全选本区缓存 (${cacheItems.length})`, `Select All (${cacheItems.length})`)}
                         </button>
                       ) : null}
                       <button
@@ -1299,7 +1396,7 @@ export function DeepCleanView() {
                         className="deep-tier-fold-btn"
                         onClick={() => toggleTier('cache')}
                       >
-                        {isCacheOpen ? '收起' : '展开'}
+                        {isCacheOpen ? t('收起', 'Hide') : t('展开', 'Show')}
                       </button>
                     </div>
                   </div>
@@ -1340,19 +1437,26 @@ export function DeepCleanView() {
                       <span className="deep-tier-dot media" aria-hidden="true" />
                       <div className="deep-tier-copy">
                         <div className="deep-tier-mainline">
-                          <h3>聊天记录、AI 记忆与个人数据</h3>
+                          <h3>{t('聊天记录、AI 记忆与个人数据', 'Chat Media, AI History & Personal Data')}</h3>
                           <span className="deep-tier-meta">
                             {fmtSize(mediaTotalMb)}
-                            {deepAgeDays > 0 ? `（媒体/会话仅计 ${deepAgeDays} 天前）` : ''} · 共 {mediaItems.length} 项
+                            {deepAgeDays > 0
+                              ? t(`（媒体/会话仅计 ${deepAgeDays} 天前）`, ` (>${deepAgeDays}d only)`)
+                              : ''}{' '}
+                            · {t(`共 ${mediaItems.length} 项`, `${mediaItems.length} items`)}
                           </span>
                           {mediaCheckedStats.count > 0 ? (
                             <span className="deep-tier-sel-pill">
-                              已选 {mediaCheckedStats.count} 项 · {fmtSize(mediaCheckedStats.mb)}
+                              {t(`已选 ${mediaCheckedStats.count} 项`, `${mediaCheckedStats.count} selected`)} ·{' '}
+                              {fmtSize(mediaCheckedStats.mb)}
                             </span>
                           ) : null}
                         </div>
                         <span className="deep-tier-desc">
-                          默认均不勾选；红叹号项（文字聊天库、手机整机备份、AI 记忆、大模型权重）需手动逐项勾选，不会被批量全选带走
+                          {t(
+                            '默认均不勾选；红叹号项（文字聊天库、手机整机备份、AI 记忆、大模型权重）需手动逐项勾选，不会被批量全选带走',
+                            'Unchecked by default. Red ! items (chat DBs, phone backups, AI history, LLM weights) are never bulk-selected.',
+                          )}
                         </span>
                       </div>
                     </div>
@@ -1366,8 +1470,8 @@ export function DeepCleanView() {
                           }
                         >
                           {allMediaSectionChecked
-                            ? '取消媒体全选'
-                            : `全选聊天媒体 (${mediaSelectableIds.length})`}
+                            ? t('取消媒体全选', 'Deselect Media')
+                            : t(`全选聊天媒体 (${mediaSelectableIds.length})`, `Select Media (${mediaSelectableIds.length})`)}
                         </button>
                       ) : null}
                       <button
@@ -1375,7 +1479,7 @@ export function DeepCleanView() {
                         className="deep-tier-fold-btn"
                         onClick={() => toggleTier('media')}
                       >
-                        {isMediaOpen ? '收起' : '展开'}
+                        {isMediaOpen ? t('收起', 'Hide') : t('展开', 'Show')}
                       </button>
                     </div>
                   </div>
@@ -1416,18 +1520,26 @@ export function DeepCleanView() {
                       <span className="deep-tier-dot big" aria-hidden="true" />
                       <div className="deep-tier-copy">
                         <div className="deep-tier-mainline">
-                          <h3>旧安装包与全盘大文件</h3>
+                          <h3>{t('旧安装包与全盘大文件', 'Old Installers & Large Files')}</h3>
                           <span className="deep-tier-meta">
-                            {fmtSize(bigTotalMb)} · {bigFolderGroups.length} 个文件夹共 {bigItems.length} 个文件
+                            {fmtSize(bigTotalMb)} ·{' '}
+                            {t(
+                              `${bigFolderGroups.length} 个文件夹共 ${bigItems.length} 个文件`,
+                              `${bigFolderGroups.length} folders · ${bigItems.length} files`,
+                            )}
                           </span>
                           {bigCheckedStats.count > 0 ? (
                             <span className="deep-tier-sel-pill">
-                              已选 {bigCheckedStats.count} 项 · {fmtSize(bigCheckedStats.mb)}
+                              {t(`已选 ${bigCheckedStats.count} 项`, `${bigCheckedStats.count} selected`)} ·{' '}
+                              {fmtSize(bigCheckedStats.mb)}
                             </span>
                           ) : null}
                         </div>
                         <span className="deep-tier-desc">
-                          按文件夹归组 · 游戏核心包已自动排除并锁定保护
+                          {t(
+                            '按文件夹归组 · 游戏核心包已自动排除并锁定保护',
+                            'Grouped by folder · Core game packages are automatically locked',
+                          )}
                         </span>
                       </div>
                     </div>
@@ -1437,7 +1549,7 @@ export function DeepCleanView() {
                         className="deep-tier-fold-btn"
                         onClick={() => toggleTier('big')}
                       >
-                        {isBigOpen ? '收起' : '展开'}
+                        {isBigOpen ? t('收起', 'Hide') : t('展开', 'Show')}
                       </button>
                     </div>
                   </div>
@@ -1478,8 +1590,10 @@ export function DeepCleanView() {
                     aria-expanded={showProtected || hasSearch}
                   >
                     <span>
-                      默认锁定防误删 {protectedItems.length} 项游戏核心包与虚拟磁盘（共{' '}
-                      {fmtSize(protectedTotalMb)} · 建议走软件卸载，如确需清理可展开手动解锁）
+                      {t(
+                        `默认锁定防误删 ${protectedItems.length} 项游戏核心包与虚拟磁盘（共 ${fmtSize(protectedTotalMb)} · 建议走软件卸载，如确需清理可展开手动解锁）`,
+                        `${protectedItems.length} locked game package(s) & virtual disks (${fmtSize(protectedTotalMb)} — expand to inspect or unlock)`,
+                      )}
                     </span>
                     <Icon name="chev" className="reg-chev" />
                   </button>
@@ -1502,7 +1616,10 @@ export function DeepCleanView() {
           )}
 
           <div className="view-footnote">
-            安全提示：微信/QQ/企微文字聊天记录与媒体默认不勾选，你可以按账号自行决定是否清理（清理前建议先退出对应软件）；游戏核心包与虚拟磁盘默认锁定防误删，确有残留时可展开手动解锁。
+            {t(
+              '安全提示：微信/QQ/企微文字聊天记录与媒体默认不勾选，你可以按账号自行决定是否清理（清理前建议先退出对应软件）；游戏核心包与虚拟磁盘默认锁定防误删，确有残留时可展开手动解锁。',
+              'Safety note: Chat databases and media are unchecked by default (exit chat apps before cleaning). Game assets and VM images are locked by default.',
+            )}
           </div>
         </>
       )}

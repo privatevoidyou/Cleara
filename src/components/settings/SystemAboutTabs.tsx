@@ -1,13 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { api } from '../../api';
+import sponsorAlipayQr from '../../assets/sponsor-alipay.jpg';
+import sponsorWechatQr from '../../assets/sponsor-wechat.jpg';
+import { dateLocale, normalizeLanguagePref, useI18n } from '../../lib/i18n';
+import { locUpdateSource } from '../../lib/localizeData';
 import { useStore } from '../../state/store';
-import { fmtBytes } from '../../types';
+import { fmtBytes, type LanguagePref } from '../../types';
 import { BrandMark, Icon } from '../Icons';
-import { LiquidButton, LiquidSwitch } from '../LiquidKit';
+import { LiquidButton, LiquidSegmented, LiquidSwitch } from '../LiquidKit';
 import { formatLastChecked, type BatchGroup, type SettingsFormBridge } from './shared';
 
 export function HistoryTab() {
+  const { t, isEn } = useI18n();
   const { journal, cleanStats, loadJournal, clearJournal, toast_ } = useStore(
     useShallow((s) => ({
       journal: s.journal,
@@ -63,9 +68,9 @@ export function HistoryTab() {
     <section className="ssec glass-sheet">
       <div className="hist-head">
         <div>
-          <h4>清理历史（按批次聚合）</h4>
+          <h4>{t('清理历史（按批次聚合）', 'Cleanup History (By Batch)')}</h4>
           <p className="desc">
-            <code>{jPath || '读取中…'}</code>
+            <code>{jPath || t('读取中…', 'Loading…')}</code>
           </p>
         </div>
         <div className="row-btns">
@@ -74,7 +79,7 @@ export function HistoryTab() {
             size="sm"
             onClick={() => api.openRecycleBin().catch(() => {})}
           >
-            打开回收站
+            {t('打开回收站', 'Open Recycle Bin')}
           </LiquidButton>
           <LiquidButton
             variant="danger"
@@ -95,7 +100,7 @@ export function HistoryTab() {
               void clearJournal();
             }}
           >
-            {confirmClearLog ? '再次点击确认清空' : '清空日志'}
+            {confirmClearLog ? t('再次点击确认清空', 'Click again to confirm') : t('清空日志', 'Clear Log')}
           </LiquidButton>
         </div>
       </div>
@@ -103,22 +108,22 @@ export function HistoryTab() {
       {cleanStats && cleanStats.totalBytes > 0 ? (
         <div className="stats-banner">
           <div className="stats-cell">
-            <span>累计已释放空间</span>
+            <span>{t('累计已释放空间', 'Total Space Freed')}</span>
             <b>{fmtBytes(cleanStats.totalBytes)}</b>
           </div>
           <div className="stats-cell">
-            <span>累计处理文件</span>
-            <b>{cleanStats.totalFiles.toLocaleString()} 个</b>
+            <span>{t('累计处理文件', 'Files Cleaned')}</span>
+            <b>{t(`${cleanStats.totalFiles.toLocaleString()} 个`, cleanStats.totalFiles.toLocaleString())}</b>
           </div>
           <div className="stats-cell">
-            <span>累计清理批次</span>
-            <b>{cleanStats.totalBatches.toLocaleString()} 次</b>
+            <span>{t('累计清理批次', 'Cleanup Runs')}</span>
+            <b>{t(`${cleanStats.totalBatches.toLocaleString()} 次`, cleanStats.totalBatches.toLocaleString())}</b>
           </div>
           {cleanStats.recycleBytes > 0 && cleanStats.permanentBytes > 0 ? (
             <div className="stats-cell subtle">
-              <span>方式分布</span>
+              <span>{t('方式分布', 'Breakdown')}</span>
               <b>
-                彻底 {fmtBytes(cleanStats.permanentBytes)} · 回收站{' '}
+                {t('彻底', 'Perm')} {fmtBytes(cleanStats.permanentBytes)} · {t('回收站', 'Bin')}{' '}
                 {fmtBytes(cleanStats.recycleBytes)}
               </b>
             </div>
@@ -127,7 +132,7 @@ export function HistoryTab() {
       ) : null}
 
       {batches.length === 0 ? (
-        <span className="muted-txt">暂无清理记录。</span>
+        <span className="muted-txt">{t('暂无清理记录。', 'No cleanup history yet.')}</span>
       ) : (
         <div className="batch-list">
           {batches.map((b) => {
@@ -140,10 +145,12 @@ export function HistoryTab() {
                   onClick={() => setOpenBatch((p) => ({ ...p, [b.batchId]: !expanded }))}
                 >
                   <div>
-                    <b>{new Date(b.time * 1000).toLocaleString('zh-CN')}</b>
+                    <b>{new Date(b.time * 1000).toLocaleString(dateLocale())}</b>
                     <span>
-                      批次 #{b.batchId} · {b.entries.length} 条目 · {b.totalFiles} 文件
-                      {b.totalFailed > 0 ? ` · 失败 ${b.totalFailed}` : ''}
+                      {t(
+                        `批次 #${b.batchId} · ${b.entries.length} 条目 · ${b.totalFiles} 文件${b.totalFailed > 0 ? ` · 失败 ${b.totalFailed}` : ''}`,
+                        `Batch #${b.batchId} · ${b.entries.length} items · ${b.totalFiles} files${b.totalFailed > 0 ? ` · ${b.totalFailed} failed` : ''}`,
+                      )}
                     </span>
                   </div>
                   <div className="row-btns">
@@ -157,10 +164,10 @@ export function HistoryTab() {
                       }`}
                     >
                       {b.deleteMode === 'recycle'
-                        ? '回收站'
+                        ? t('回收站', 'Recycle Bin')
                         : b.deleteMode === 'mixed'
-                          ? '混合模式'
-                          : '彻底删除'}
+                          ? t('混合模式', 'Mixed')
+                          : t('彻底删除', 'Permanent')}
                     </span>
                     <b>{fmtBytes(b.totalBytes)}</b>
                   </div>
@@ -169,18 +176,25 @@ export function HistoryTab() {
                   <div className="batch-body">
                     {b.deleteMode === 'recycle' || b.deleteMode === 'mixed' ? (
                       <div className="batch-restore-bar">
-                        <span>该批次包含移入回收站的文件，清空回收站前均可直接还原</span>
+                        <span>
+                          {t(
+                            '该批次包含移入回收站的文件，清空回收站前均可直接还原',
+                            'This batch includes files moved to Recycle Bin — restore anytime before emptying.',
+                          )}
+                        </span>
                         <LiquidButton
                           variant="glass"
                           size="sm"
                           onClick={() =>
                             api
                               .openRecycleBin()
-                              .catch((err) => toast_(`打开回收站失败：${String(err)}`))
+                              .catch((err) =>
+                                toast_(t(`打开回收站失败：${String(err)}`, `Failed to open Recycle Bin: ${String(err)}`)),
+                              )
                           }
                         >
                           <Icon name="undo" />
-                          打开回收站还原
+                          {t('打开回收站还原', 'Open Recycle Bin')}
                         </LiquidButton>
                       </div>
                     ) : null}
@@ -190,11 +204,11 @@ export function HistoryTab() {
                           <b>{e.itemName}</b>
                           <span>
                             {b.deleteMode === 'mixed'
-                              ? `${e.deleteMode === 'recycle' ? '回收站' : '彻底删除'} · `
+                              ? `${e.deleteMode === 'recycle' ? t('回收站', 'Bin') : t('彻底删除', 'Perm')} · `
                               : ''}
-                            {e.files} 文件 · {fmtBytes(e.bytes)}
-                            {e.skipped ? ` · 跳过 ${e.skipped}` : ''}
-                            {e.failed ? ` · 异常 ${e.failed}` : ''}
+                            {t(`${e.files} 文件`, `${e.files} files`)} · {fmtBytes(e.bytes)}
+                            {e.skipped ? t(` · 跳过 ${e.skipped}`, ` · ${e.skipped} skipped`) : ''}
+                            {e.failed ? t(` · 异常 ${e.failed}`, ` · ${e.failed} failed`) : ''}
                           </span>
                         </div>
                         {e.sample.slice(0, 3).map((s) => (
@@ -202,7 +216,7 @@ export function HistoryTab() {
                         ))}
                         {e.failedSample && e.failedSample.length > 0 ? (
                           <div className="jitem-fail">
-                            <span>失败明细：</span>
+                            <span>{t('失败明细：', 'Failed details: ')}</span>
                             {e.failedSample.slice(0, 3).map((fs, fi) => (
                               <code key={fi}>{fs}</code>
                             ))}
@@ -225,10 +239,12 @@ export function GeneralTab({
   form,
   updateAndSave,
 }: Pick<SettingsFormBridge, 'form' | 'updateAndSave'>) {
-  const { isElevated, relaunchAdmin, toast_ } = useStore(
+  const { t, isEn } = useI18n();
+  const { isElevated, relaunchAdmin, setLanguage, toast_ } = useStore(
     useShallow((s) => ({
       isElevated: s.isElevated,
       relaunchAdmin: s.relaunchAdmin,
+      setLanguage: s.setLanguage,
       toast_: s.toast_,
     })),
   );
@@ -252,8 +268,11 @@ export function GeneralTab({
       setAutostart(actual);
       toast_(
         actual
-          ? '已开启开机静默自启：下次开机自动驻留托盘，不弹窗'
-          : '已关闭开机自动启动',
+          ? t(
+              '已开启开机静默自启：下次开机自动驻留托盘，不弹窗',
+              'Silent tray startup enabled — runs quietly in the tray at boot',
+            )
+          : t('已关闭开机自动启动', 'Auto-start on boot disabled'),
       );
     } catch (e) {
       toast_(String(e));
@@ -262,27 +281,66 @@ export function GeneralTab({
     }
   };
 
+  const langValue: LanguagePref = normalizeLanguagePref(form.language);
+
   return (
     <>
       <section className="ssec glass-sheet setting-group">
         <div className="sg-row">
           <div className="sg-copy">
-            <b>关闭主窗口时隐藏到系统托盘</b>
-            <span>保持「内存加速」常驻任务栏托盘，左键托盘秒弹悬浮窗，右键可彻底退出</span>
+            <b>{t('界面语言 / Language', 'Language / 界面语言')}</b>
+            <span>
+              {t(
+                '即时生效，同步切换主界面、托盘悬浮窗、托盘右键菜单与 AI 顾问回复语言',
+                'Applies immediately to main window, tray popover, tray menu, and AI Advisor replies',
+              )}
+            </span>
+          </div>
+          <div style={{ width: 248, flexShrink: 0 }}>
+            <LiquidSegmented
+              height={32}
+              fullWidth
+              value={langValue}
+              onChange={(nextLang: LanguagePref) => {
+                void setLanguage(nextLang);
+                void updateAndSave('language', nextLang);
+              }}
+              options={[
+                { value: 'auto', label: t('跟随系统', 'Auto') },
+                { value: 'zh-CN', label: '简体中文' },
+                { value: 'en-US', label: 'English' },
+              ]}
+            />
+          </div>
+        </div>
+        <div className="sg-row">
+          <div className="sg-copy">
+            <b>{t('关闭主窗口时隐藏到系统托盘', 'Minimize to System Tray on Close')}</b>
+            <span>
+              {t(
+                '保持「内存加速」常驻任务栏托盘，左键托盘秒弹悬浮窗，右键可彻底退出',
+                'Keeps RAM Booster quietly ready in the tray; left-click for popover, right-click to quit',
+              )}
+            </span>
           </div>
           <LiquidSwitch
-            label="关闭主窗口时隐藏到系统托盘"
+            label={t('关闭主窗口时隐藏到系统托盘', 'Minimize to System Tray on Close')}
             checked={form.minimizeToTray ?? true}
             onChange={(v) => void updateAndSave('minimizeToTray', v)}
           />
         </div>
         <div className="sg-row">
           <div className="sg-copy">
-            <b>开机自动启动（后台静默驻留托盘）</b>
-            <span>无需管理员权限，开机后在右下角静默待命，不弹窗、随时一点就清内存</span>
+            <b>{t('开机自动启动（后台静默驻留托盘）', 'Launch Silently in Tray at Boot')}</b>
+            <span>
+              {t(
+                '无需管理员权限，开机后在右下角静默待命，不弹窗、随时一点就清内存',
+                'Starts silently in the tray without UAC prompts or popup windows',
+              )}
+            </span>
           </div>
           <LiquidSwitch
-            label="开机自动启动（后台静默驻留托盘）"
+            label={t('开机自动启动（后台静默驻留托盘）', 'Launch Silently in Tray at Boot')}
             checked={autostart}
             disabled={autostartBusy}
             onChange={(v) => void toggleAutostart(v)}
@@ -293,38 +351,44 @@ export function GeneralTab({
       <section className="ssec glass-sheet setting-group">
         <div className="sg-row">
           <div className="sg-copy">
-            <b>当前运行权限</b>
+            <b>{t('当前运行权限', 'Privilege Mode')}</b>
             <span>
               {isElevated
-                ? '当前处于管理员模式，修改系统级启动项、虚拟内存与深度内存回收无需重复授权（文件清理仍硬封死 C:\\Windows）'
-                : '默认以普通用户运行（零管理员授权弹窗）；仅在修改系统启动项、虚拟内存或深度回收内存时按需提权，文件删除永不提权'}
+                ? t(
+                    '当前处于管理员模式，修改系统级启动项、虚拟内存与深度内存回收无需重复授权（文件清理仍硬封死 C:\\Windows）',
+                    'Running as Administrator — system startup, pagefile & deep RAM trim enabled (C:\\Windows remains hard-locked)',
+                  )
+                : t(
+                    '默认以普通用户运行（零管理员授权弹窗）；仅在修改系统启动项、虚拟内存或深度回收内存时按需提权，文件删除永不提权',
+                    'Standard user mode (zero admin prompts). Elevate only on demand for system startup, pagefile, or deep RAM trim.',
+                  )}
             </span>
           </div>
           {isElevated ? (
-            <span className="tag safe">管理员模式</span>
+            <span className="tag safe">{t('管理员模式', 'Admin')}</span>
           ) : (
             <LiquidButton variant="glass" size="sm" onClick={() => void relaunchAdmin()}>
-              切换管理员模式
+              {t('切换管理员模式', 'Relaunch as Admin')}
             </LiquidButton>
           )}
         </div>
         <div className="sg-row">
           <div className="sg-copy">
-            <b>配置文件路径</b>
-            <code>{cfgPath || '读取中…'}</code>
+            <b>{t('配置文件路径', 'Config File')}</b>
+            <code>{cfgPath || t('读取中…', 'Loading…')}</code>
           </div>
         </div>
         <div className="sg-row">
           <div className="sg-copy">
-            <b>运行日志目录</b>
-            <code>{lDir || '读取中…'}</code>
+            <b>{t('运行日志目录', 'Log Folder')}</b>
+            <code>{lDir || t('读取中…', 'Loading…')}</code>
           </div>
           <LiquidButton
             variant="glass"
             size="sm"
             onClick={() => api.openLogDir().catch((e) => toast_(String(e)))}
           >
-            打开目录
+            {t('打开目录', isEn ? 'Open' : '打开目录')}
           </LiquidButton>
         </div>
       </section>
@@ -342,6 +406,7 @@ export function AboutTab({
   SettingsFormBridge,
   'form' | 'formRef' | 'scheduleTextPersist' | 'flushPendingText' | 'updateAndSave'
 >) {
+  const { t, isEn } = useI18n();
   const {
     disks,
     appVersion,
@@ -371,6 +436,7 @@ export function AboutTab({
   );
 
   const [showMirrorCfg, setShowMirrorCfg] = useState(false);
+  const [showSponsor, setShowSponsor] = useState(false);
 
   const handleCheckUpdate = async () => {
     if (checkingUpdate || applyingUpdate) return;
@@ -399,10 +465,13 @@ export function AboutTab({
               <div className="upd-title-row">
                 <h4>Cleara</h4>
                 <span className="ssec-meta">v{appVersion}</span>
-                <span className="tag safe">开源免费 · MIT</span>
+                <span className="tag safe">{t('开源免费 · MIT', 'Free · MIT')}</span>
               </div>
               <p className="desc">
-                不删系统盘、零广告的 Windows 全盘清理、深度诊断与托盘加速工具
+                {t(
+                  '不删系统盘、零广告的 Windows 全盘清理、深度诊断与托盘加速工具',
+                  'Free, ad-free, open-source Windows disk cleaner, diagnostics & tray RAM booster',
+                )}
               </p>
             </div>
           </div>
@@ -413,26 +482,32 @@ export function AboutTab({
             disabled={checkingUpdate || applyingUpdate}
             onClick={() => void handleCheckUpdate()}
           >
-            {checkingUpdate ? '正在检查…' : '检查更新'}
+            {checkingUpdate ? t('正在检查…', 'Checking…') : t('检查更新', 'Check Updates')}
           </LiquidButton>
         </div>
 
         <div className="upd-channel-note">
           <Icon name="shield" />
           <span>
-            双源并发更新：同时探测 GitHub Releases 与 Cloudflare / CNB 国内镜像，自动选用最新版本并强制 64 位 SHA-256 校验。
+            {t(
+              '双源并发更新：同时探测 GitHub Releases 与 Cloudflare / CNB 国内镜像，自动选用最新版本并强制 64 位 SHA-256 校验。',
+              'Dual-source updates race GitHub Releases and Cloudflare mirror with mandatory SHA-256 verification.',
+            )}
           </span>
         </div>
 
         <div className="upd-auto-row">
           <div className="sg-copy">
-            <b>每 24 小时自动检查更新</b>
+            <b>{t('每 24 小时自动检查更新', 'Check for Updates Every 24 Hours')}</b>
             <span>
-              后台静默检测新版本（上次检查：{formatLastChecked(lastUpdateCheckAt)}），仅在发现新版时在顶部轻提示，绝不自动下载或弹窗打扰
+              {t(
+                `后台静默检测新版本（上次检查：${formatLastChecked(lastUpdateCheckAt, false)}），仅在发现新版时在顶部轻提示，绝不自动下载或弹窗打扰`,
+                `Quiet background check (last checked: ${formatLastChecked(lastUpdateCheckAt, true)}). Shows a subtle badge only — never auto-downloads.`,
+              )}
             </span>
           </div>
           <LiquidSwitch
-            label="每 24 小时自动检查更新"
+            label={t('每 24 小时自动检查更新', 'Check for Updates Every 24 Hours')}
             checked={form.autoCheckUpdates ?? true}
             onChange={(v) => void updateAndSave('autoCheckUpdates', v)}
           />
@@ -444,15 +519,15 @@ export function AboutTab({
               <div>
                 <b>
                   {updateInfo.hasUpdate
-                    ? `发现新版本 ${updateInfo.tag}`
-                    : `当前已是最新版本 (v${updateInfo.currentVersion})`}
+                    ? t(`发现新版本 ${updateInfo.tag}`, `New version ${updateInfo.tag} available`)
+                    : t(`当前已是最新版本 (v${updateInfo.currentVersion})`, `Up to date (v${updateInfo.currentVersion})`)}
                 </b>
-                <span className="upd-src-tag">{updateInfo.sourceLabel}</span>
+                <span className="upd-src-tag">{locUpdateSource(updateInfo.sourceLabel, isEn)}</span>
               </div>
               {updateInfo.hasUpdate && updateInfo.sizeBytes > 0 ? (
                 <span className="ssec-meta">
                   {fmtBytes(updateInfo.sizeBytes)} ·{' '}
-                  {updateInfo.installKind === 'setup' ? '安装版' : '便携版'}
+                  {updateInfo.installKind === 'setup' ? t('安装版', 'Installer') : t('便携版', 'Portable')}
                 </span>
               ) : null}
             </div>
@@ -466,10 +541,10 @@ export function AboutTab({
                 <div className="upd-prog-row">
                   <span>
                     {updateProg.phase === 'verifying'
-                      ? '正在校验 SHA-256 完整性…'
+                      ? t('正在校验 SHA-256 完整性…', 'Verifying SHA-256 checksum…')
                       : updateProg.phase === 'ready'
-                        ? '校验通过，准备完成升级'
-                        : `正在下载更新包… ${updateProg.percent}%`}
+                        ? t('校验通过，准备完成升级', 'Verified — preparing upgrade…')
+                        : t(`正在下载更新包… ${updateProg.percent}%`, `Downloading… ${updateProg.percent}%`)}
                   </span>
                   {updateProg.totalBytes > 0 ? (
                     <span>
@@ -492,10 +567,10 @@ export function AboutTab({
                   onClick={() => void handleApplyUpdate()}
                 >
                   {applyingUpdate
-                    ? '正在下载并校验…'
+                    ? t('正在下载并校验…', 'Downloading & verifying…')
                     : updateProg?.phase === 'ready'
-                      ? '已下载校验完成（点击重试）'
-                      : '立即下载并升级'}
+                      ? t('已下载校验完成（点击重试）', 'Verified (Retry)')
+                      : t('立即下载并升级', 'Download & Upgrade')}
                 </LiquidButton>
                 <LiquidButton
                   variant="glass"
@@ -509,7 +584,7 @@ export function AboutTab({
                       .catch((e) => toast_(String(e)))
                   }
                 >
-                  浏览器打开下载页
+                  {t('浏览器打开下载页', 'Open Release Page')}
                 </LiquidButton>
               </div>
             ) : null}
@@ -526,7 +601,7 @@ export function AboutTab({
                 api.openExternalUrl('https://cleara-app.pages.dev').catch((e) => toast_(String(e)))
               }
             >
-              在浏览器打开官方下载站 →
+              {t('在浏览器打开官方下载站 →', 'Open official website →')}
             </button>
           </div>
         ) : null}
@@ -538,8 +613,10 @@ export function AboutTab({
             onClick={() => setShowMirrorCfg((v) => !v)}
           >
             <span>
-              Cloudflare 镜像源配置
-              {form.updateMirrorUrl?.trim() ? ' · 已自定义' : '（已内置官方国内镜像 · 可自定义）'}
+              {t('Cloudflare 镜像源配置', 'Update Mirror URL')}
+              {form.updateMirrorUrl?.trim()
+                ? t(' · 已自定义', ' · Custom')
+                : t('（已内置官方国内镜像 · 可自定义）', ' (Built-in official mirror)')}
             </span>
             <Icon name="chev" className="reg-chev" />
           </button>
@@ -548,15 +625,20 @@ export function AboutTab({
               <input
                 className="glass-inp"
                 value={form.updateMirrorUrl ?? ''}
-                placeholder="留空默认使用 https://cleara-app.pages.dev（也可填入你的自定义 HTTPS 域名）"
+                placeholder={t(
+                  '留空默认使用 https://cleara-app.pages.dev（也可填入你的自定义 HTTPS 域名）',
+                  'Leave blank for https://cleara-app.pages.dev (or enter a custom HTTPS origin)',
+                )}
                 onChange={(e) =>
                   scheduleTextPersist({ ...formRef.current, updateMirrorUrl: e.target.value })
                 }
                 onBlur={() => void flushPendingText()}
               />
               <p className="desc">
-                默认已内置官方 Cloudflare 镜像（<code>https://cleara-app.pages.dev</code>）；当 GitHub 无法直连时会自动读取{' '}
-                <code>/releases/latest/latest.json</code> 拉取新版并原地升级。
+                {t(
+                  '默认已内置官方 Cloudflare 镜像（https://cleara-app.pages.dev）；当 GitHub 无法直连时会自动读取 /releases/latest/latest.json 拉取新版并原地升级。',
+                  'Uses https://cleara-app.pages.dev by default to fetch /releases/latest/latest.json for fast verified upgrades.',
+                )}
               </p>
             </div>
           ) : null}
@@ -570,7 +652,7 @@ export function AboutTab({
               api.openExternalUrl('https://cleara-app.pages.dev').catch((e) => toast_(String(e)))
             }
           >
-            Cleara 官方网站 →
+            {t('Cleara 官方网站 →', 'Official Website →')}
           </button>
           <button
             type="button"
@@ -581,7 +663,7 @@ export function AboutTab({
                 .catch((e) => toast_(String(e)))
             }
           >
-            GitHub 开源仓库 →
+            {t('GitHub 开源仓库 →', 'GitHub Repo →')}
           </button>
           <button
             type="button"
@@ -592,15 +674,50 @@ export function AboutTab({
                 .catch((e) => toast_(String(e)))
             }
           >
-            全部发行版本 →
+            {t('全部发行版本 →', 'All Releases →')}
           </button>
         </div>
       </section>
 
+      <section className="ssec glass-sheet sponsor-card">
+        <div className="ssec-head">
+          <div>
+            <h4>{t('支持免费开源 · 请作者喝杯咖啡', 'Support Open Source · Buy Me a Coffee')}</h4>
+            <p className="desc">
+              {t(
+                'Cleara 永远免费、零广告、MIT 开源。如果它帮你清出了几十 G 空间，欢迎给 GitHub 点 Star 或扫码请作者喝杯咖啡 ☕',
+                'Cleara is 100% free, ad-free, and MIT open source forever. If it helped you reclaim disk space, a GitHub Star or coffee is warmly appreciated ☕',
+              )}
+            </p>
+          </div>
+          <LiquidButton
+            variant="glass"
+            size="sm"
+            onClick={() => setShowSponsor((v) => !v)}
+          >
+            {showSponsor ? t('收起赞赏码', 'Hide QR') : t('展开赞赏码 ☕', 'Show QR ☕')}
+          </LiquidButton>
+        </div>
+        {showSponsor ? (
+          <div className="sponsor-qr-grid">
+            <div className="sponsor-qr-item">
+              <img src={sponsorWechatQr} alt={t('微信赞赏码', 'WeChat Pay Sponsor QR')} />
+              <b>{t('微信赞赏', 'WeChat Pay')}</b>
+              <span>{t('微信扫一扫请喝咖啡', 'Scan with WeChat')}</span>
+            </div>
+            <div className="sponsor-qr-item">
+              <img src={sponsorAlipayQr} alt={t('支付宝收款码', 'Alipay Sponsor QR')} />
+              <b>{t('支付宝', 'Alipay')}</b>
+              <span>{t('支付宝扫一扫支持开源', 'Scan with Alipay')}</span>
+            </div>
+          </div>
+        ) : null}
+      </section>
+
       <section className="ssec glass-sheet">
         <div className="ssec-head">
-          <h4>本地固定磁盘</h4>
-          <span className="ssec-meta">{disks.length} 个分区</span>
+          <h4>{t('本地固定磁盘', 'Local Fixed Drives')}</h4>
+          <span className="ssec-meta">{t(`${disks.length} 个分区`, `${disks.length} drives`)}</span>
         </div>
         <div className="disk-list">
           {disks.map((d) => {
@@ -609,10 +726,13 @@ export function AboutTab({
               <div className="disk-item" key={d.drive}>
                 <div className="disk-card-row">
                   <span>
-                    <b>{d.drive}</b> <em className="muted-txt">{d.fs || '未知'}</em>
+                    <b>{d.drive}</b> <em className="muted-txt">{d.fs || t('未知', 'Unknown')}</em>
                   </span>
                   <span>
-                    已用 {d.usedGb} GB / {d.totalGb} GB · 可用 {d.freeGb} GB
+                    {t(
+                      `已用 ${d.usedGb} GB / ${d.totalGb} GB · 可用 ${d.freeGb} GB`,
+                      `${d.usedGb} / ${d.totalGb} GB used · ${d.freeGb} GB free`,
+                    )}
                   </span>
                 </div>
                 <div className="meter">

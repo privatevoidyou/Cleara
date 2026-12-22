@@ -1,4 +1,5 @@
 import type { ThemeId } from '../types';
+import { isEnglish } from './i18n';
 
 export interface FrostedSkin {
   id: ThemeId;
@@ -166,6 +167,51 @@ export function normalizeTheme(id?: string): ThemeId {
 
 export function getSkin(id?: string): FrostedSkin {
   return SKINS[normalizeTheme(id)];
+}
+
+export const SKINS_EN: Record<ThemeId, { name: string; short: string; desc: string }> = {
+  'frost-light': {
+    name: 'Frost Light',
+    short: 'Frost Light',
+    desc: 'Cool mist base · airy frosted porcelain glass · crisp white inner bevels',
+  },
+  'smoked-dark': {
+    name: 'Smoked Dark',
+    short: 'Smoked Dark',
+    desc: 'Restrained graphite glass · matte white primary actions · zero neon glare',
+  },
+  'warm-sand': {
+    name: 'Warm Sand',
+    short: 'Warm Sand',
+    desc: 'Warm oatmeal paper glass · terracotta accents · gentle and easy on the eyes',
+  },
+  'glacier-dark': {
+    name: 'Glacier Glass · Dark',
+    short: 'Glacier Dark',
+    desc: 'Morandi soft backdrop · deep translucent frosted dark glass',
+  },
+  'glacier-light': {
+    name: 'Glacier Glass · Light',
+    short: 'Glacier Light',
+    desc: 'Morandi soft backdrop · airy translucent frosted light glass',
+  },
+  'lacquer-gold': {
+    name: 'Lacquer Gold',
+    short: 'Lacquer Gold',
+    desc: 'Matte ebony lacquer · champagne gold hairlines · subtle holographic sheen',
+  },
+  'industrial-alu': {
+    name: 'Industrial Aluminum',
+    short: 'Industrial Alu',
+    desc: 'Anodized matte aluminum · crisp bevels · international orange accents',
+  },
+};
+
+export function getSkinDisplay(id?: string, en = isEnglish()): { name: string; short: string; desc: string } {
+  const norm = normalizeTheme(id);
+  if (en) return SKINS_EN[norm];
+  const s = SKINS[norm];
+  return { name: s.name, short: s.short, desc: s.desc };
 }
 
 export function applySkinToRoot(id?: string): FrostedSkin {

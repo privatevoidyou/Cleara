@@ -2,6 +2,8 @@ import { Fragment, memo, useCallback, useEffect, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow';
 import { api } from '../api';
 import { resolveProviderModelControls, sanitizeEffortForLevels } from '../lib/aiModels';
+import { tx, useI18n } from '../lib/i18n';
+import { locToolName } from '../lib/localizeData';
 import { applyPointerGlow } from '../lib/motion';
 import {
   providerSupportsImages,
@@ -14,53 +16,46 @@ import { EffortControl } from './EffortControl';
 import { Icon } from './Icons';
 import { ModelPicker } from './ModelPicker';
 
-const CHIPS = [
-  {
-    icon: 'harddrive',
-    label: '深挖 C 盘能删的',
-    sub: '全面排查 C 盘软件缓存、更新包与离线数据',
-    prompt:
-      '请重点深挖我 C 盘里所有软件沉淀的缓存、旧更新安装包（*-updater）、浏览器大站离线存储（WebStorage/IndexedDB）、腾讯/社交软件运行缓存、LocalLow、.cache 与 AI 历史产物，用大白话极简按「放心删 / 建议删 / 别乱删」汇报，把全部真实可清理子目录尽可能全地放进左侧「AI 推荐」，不常用大软件给出官方卸载卡片。',
-  },
-  {
-    icon: 'search',
-    label: '全盘看看能删啥',
-    sub: '跨 C/D/E 盘查大缓存与大文件',
-    prompt:
-      '请帮我全盘排查占用大的缓存和大文件，用大白话极简按「放心删 / 建议删 / 别乱删」告诉我结论，能删的直接放到左侧「AI 推荐」，不常用大软件给出官方卸载卡片。',
-  },
-  {
-    icon: 'shield',
-    label: '微信 / QQ / 飞书',
-    sub: '分清能删缓存与聊天记录',
-    prompt:
-      '请帮我查一下微信、QQ、飞书、企业微信在 C 盘和其他盘各占了多大空间，用大白话精简告诉我哪些缓存能放心删、哪些图片视频和本地文字聊天记录可按需清，把可删项直接放到左侧「AI 推荐」。',
-  },
-  {
-    icon: 'move',
-    label: '哪些软件可卸载',
-    sub: '找出大体积不常用软件并官方卸载',
-    prompt: '请帮我看看有哪些体积大又不常用的软件，适合卸载的精简列出并直接给官方卸载卡片。',
-  },
-];
-
-const TOOL_NAME: Record<string, string> = {
-  get_deep_scan_summary: '全盘深度雷达',
-  get_scan_summary: '扫描摘要',
-  inspect_directory: '查看目录占用',
-  get_item_detail: '条目详情',
-  list_installed_apps: '已装软件',
-  disk_usage: '磁盘占用',
-  list_startup_items: '启动项',
-  propose_cleanup_items: '注入左侧推荐',
-  propose_uninstall_apps: '核对卸载入口',
-  cli_snapshot: '采集全盘雷达快照',
-  antigravity_cli: 'Antigravity 只读分析',
-  codex_cli: 'Codex 只读分析',
-  claude_cli: 'Claude 只读分析',
-  opencode_cli: 'OpenCode 只读分析',
-  workbuddy_cli: 'WorkBuddy 只读分析',
-};
+function getChips(t: (zh: string, en: string) => string) {
+  return [
+    {
+      icon: 'harddrive',
+      label: t('深挖 C 盘能删的', 'Inspect C: Drive'),
+      sub: t('全面排查 C 盘软件缓存、更新包与离线数据', 'Find C: caches, old updaters & site data'),
+      prompt: t(
+        '请重点深挖我 C 盘里所有软件沉淀的缓存、旧更新安装包（*-updater）、浏览器大站离线存储（WebStorage/IndexedDB）、腾讯/社交软件运行缓存、LocalLow、.cache 与 AI 历史产物，用大白话极简按「放心删 / 建议删 / 别乱删」汇报，把全部真实可清理子目录尽可能全地放进左侧「AI 推荐」，不常用大软件给出官方卸载卡片。',
+        'Inspect my C: drive for large app caches, old *-updater installers, browser offline data, chat caches, and .cache / AI histories. Summarize concisely into Safe / Suggested / Keep and queue cleanable folders into AI Picks, plus official uninstall cards for large unused apps.',
+      ),
+    },
+    {
+      icon: 'search',
+      label: t('全盘看看能删啥', 'Scan All Drives'),
+      sub: t('跨 C/D/E 盘查大缓存与大文件', 'Find big caches & files across C/D/E'),
+      prompt: t(
+        '请帮我全盘排查占用大的缓存和大文件，用大白话极简按「放心删 / 建议删 / 别乱删」告诉我结论，能删的直接放到左侧「AI 推荐」，不常用大软件给出官方卸载卡片。',
+        'Scan all drives for large caches and big files. Give a concise Safe / Suggested / Keep summary, add cleanable folders to AI Picks, and suggest official uninstall cards for large unused apps.',
+      ),
+    },
+    {
+      icon: 'shield',
+      label: t('微信 / QQ / 飞书', 'Chat Apps'),
+      sub: t('分清能删缓存与聊天记录', 'Separate safe caches from chat history'),
+      prompt: t(
+        '请帮我查一下微信、QQ、飞书、企业微信在 C 盘和其他盘各占了多大空间，用大白话精简告诉我哪些缓存能放心删、哪些图片视频和本地文字聊天记录可按需清，把可删项直接放到左侧「AI 推荐」。',
+        'Check how much space chat apps (WeChat, QQ, Discord, Slack, Teams, Feishu) use across my drives. Separate safe caches from photos/videos and chat databases, and queue safe items into AI Picks.',
+      ),
+    },
+    {
+      icon: 'move',
+      label: t('哪些软件可卸载', 'Apps to Uninstall'),
+      sub: t('找出大体积不常用软件并官方卸载', 'Find large apps with official uninstallers'),
+      prompt: t(
+        '请帮我看看有哪些体积大又不常用的软件，适合卸载的精简列出并直接给官方卸载卡片。',
+        'Review my installed apps and list large, rarely-used apps that are safe to remove, with official uninstall cards.',
+      ),
+    },
+  ];
+}
 
 const PATH_RE = /(?:[A-Za-z]:\\|<用户目录>\\|%[A-Za-z0-9_]+%\\)/;
 
@@ -270,9 +265,9 @@ function readFileAsDataUrl(file: File): Promise<string> {
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') resolve(reader.result);
-      else reject(new Error('读取图片失败'));
+      else reject(new Error(tx('读取图片失败', 'Failed to read image')));
     };
-    reader.onerror = () => reject(new Error('读取图片失败'));
+    reader.onerror = () => reject(new Error(tx('读取图片失败', 'Failed to read image')));
     reader.readAsDataURL(file);
   });
 }
@@ -280,23 +275,23 @@ function readFileAsDataUrl(file: File): Promise<string> {
 async function prepareImageFile(file: File): Promise<string> {
   const mime = (file.type || '').toLowerCase();
   if (!mime.startsWith('image/')) {
-    throw new Error('仅支持 PNG、JPG、WEBP 或 GIF 图片');
+    throw new Error(tx('仅支持 PNG、JPG、WEBP 或 GIF 图片', 'Only PNG, JPG, WEBP, or GIF images are supported'));
   }
   if (file.size > MAX_RAW_FILE_BYTES) {
-    throw new Error('图片过大（超过 20 MB），请截取需要分析的区域后再发');
+    throw new Error(tx('图片过大（超过 20 MB），请截取需要分析的区域后再发', 'Image exceeds 20 MB limit — please crop it smaller'));
   }
   const url = URL.createObjectURL(file);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
       el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('无法解析该图片文件'));
+      el.onerror = () => reject(new Error(tx('无法解析该图片文件', 'Could not decode image file')));
       el.src = url;
     });
     const w = img.naturalWidth || img.width;
     const h = img.naturalHeight || img.height;
     if (w <= 0 || h <= 0) {
-      throw new Error('图片尺寸无效');
+      throw new Error(tx('图片尺寸无效', 'Invalid image dimensions'));
     }
     const maxSide = Math.max(w, h);
     if (ALLOWED_MIMES.has(mime) && maxSide <= MAX_IMG_EDGE && file.size <= 900 * 1024) {
@@ -327,13 +322,6 @@ async function prepareImageFile(file: File): Promise<string> {
   }
 }
 
-const THINK_STAGES = [
-  '正在思考中…',
-  '正在核对哪些可以放心删…',
-  '正在排除系统和重要文件…',
-  '正在整理精简清理建议…',
-];
-
 function ThinkingIndicator({
   activeTool,
   activeStatus,
@@ -341,7 +329,21 @@ function ThinkingIndicator({
   activeTool: string | null;
   activeStatus: string | null;
 }) {
+  const { t, isEn } = useI18n();
   const [elapsed, setElapsed] = useState(0);
+  const thinkStages = isEn
+    ? [
+        'Thinking…',
+        'Checking what is safe to delete…',
+        'Excluding system & important files…',
+        'Preparing concise suggestions…',
+      ]
+    : [
+        '正在思考中…',
+        '正在核对哪些可以放心删…',
+        '正在排除系统和重要文件…',
+        '正在整理精简清理建议…',
+      ];
 
   useEffect(() => {
     setElapsed(0);
@@ -351,21 +353,24 @@ function ThinkingIndicator({
     return () => window.clearInterval(timer);
   }, []);
 
-  let stage = activeStatus?.trim() || '';
+  let stage = !isEn ? activeStatus?.trim() || '' : '';
   if (!stage) {
     if (activeTool === 'cli_snapshot') {
-      stage = elapsed >= 4 ? '正在核对各目录体积与软件分布…' : '正在读取目录与磁盘占用…';
+      stage =
+        elapsed >= 4
+          ? t('正在核对各目录体积与软件分布…', 'Measuring folders & installed apps…')
+          : t('正在读取目录与磁盘占用…', 'Reading disk usage snapshot…');
     } else if (activeTool === 'get_deep_scan_summary') {
-      stage = '正在全盘扫描缓存与大文件…';
+      stage = t('正在全盘扫描缓存与大文件…', 'Scanning caches & large files…');
     } else if (activeTool === 'inspect_directory') {
-      stage = '正在查看目录占用情况…';
+      stage = t('正在查看目录占用情况…', 'Inspecting folder size…');
     } else if (activeTool === 'propose_cleanup_items') {
-      stage = '正在核验路径并加入左侧推荐…';
+      stage = t('正在核验路径并加入左侧推荐…', 'Verifying paths & queuing suggestions…');
     } else {
-      stage = THINK_STAGES[Math.floor(elapsed / 4) % THINK_STAGES.length];
+      stage = thinkStages[Math.floor(elapsed / 4) % thinkStages.length];
     }
   } else if (elapsed >= 6 && stage.includes('分析')) {
-    stage = THINK_STAGES[1 + (Math.floor((elapsed - 6) / 5) % (THINK_STAGES.length - 1))];
+    stage = thinkStages[1 + (Math.floor((elapsed - 6) / 5) % (thinkStages.length - 1))];
   }
 
   return (
@@ -377,7 +382,7 @@ function ThinkingIndicator({
           <i />
         </span>
         <span className="think-label">{stage}</span>
-        <span className="think-time">{elapsed > 0 ? `${elapsed}s` : '运行中'}</span>
+        <span className="think-time">{elapsed > 0 ? `${elapsed}s` : t('运行中', 'Live')}</span>
       </div>
       <div className="think-bars" aria-hidden="true">
         <i style={{ width: '82%' }} />
@@ -428,6 +433,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
   onCopy,
   onRetry,
 }: ChatMessageItemProps) {
+  const { t, isEn } = useI18n();
   const uniqueTools = m.tools ? Array.from(new Set(m.tools)) : [];
   const props = m.proposals ?? [];
   const hasProposals = props.length > 0;
@@ -445,12 +451,12 @@ const ChatMessageItem = memo(function ChatMessageItem({
     <div className={`msg ${m.role} ${m.error ? 'err' : ''}`}>
       {uniqueTools.length > 0 ? (
         <div className="tools">
-          {uniqueTools.map((t) => {
-            const isLive = m.streaming && activeTool === t;
+          {uniqueTools.map((tl) => {
+            const isLive = m.streaming && activeTool === tl;
             return (
-              <span key={t} className={isLive ? 'live' : ''}>
+              <span key={tl} className={isLive ? 'live' : ''}>
                 {isLive ? <i className="tool-live-dot" aria-hidden="true" /> : null}
-                {TOOL_NAME[t] ?? t}
+                {locToolName(tl, isEn)}
               </span>
             );
           })}
@@ -464,16 +470,21 @@ const ChatMessageItem = memo(function ChatMessageItem({
               type="button"
               className="msg-thumb"
               onClick={() => onPreviewImg(src)}
-              title="点击查看大图"
+              title={t('点击查看大图', 'Click to preview')}
             >
-              <img src={src} alt={`截图 ${idx + 1}`} />
+              <img src={src} alt={t(`截图 ${idx + 1}`, `Screenshot ${idx + 1}`)} />
             </button>
           ))}
         </div>
       ) : m.imageCount && m.imageCount > 0 ? (
         <div className="msg-img-meta">
           <Icon name="image" />
-          <span>曾附带 {m.imageCount} 张截图（仅保留文字记录）</span>
+          <span>
+            {t(
+              `曾附带 ${m.imageCount} 张截图（仅保留文字记录）`,
+              `Had ${m.imageCount} screenshot(s) (text only kept)`,
+            )}
+          </span>
         </div>
       ) : null}
       <div className="msg-body">
@@ -481,7 +492,13 @@ const ChatMessageItem = memo(function ChatMessageItem({
           <ThinkingIndicator activeTool={activeTool} activeStatus={activeStatus} />
         ) : (
           <>
-            {m.role === 'ai' ? renderMarkdown(m.content) : renderInlineMarkdown(m.content)}
+            {m.role === 'ai'
+              ? renderMarkdown(
+                  m.id === 'welcome' && isEn
+                    ? 'Hi! I can help you check which caches are safe to delete, why C: is filling up, or which apps can be safely uninstalled. I am read-only and never delete files automatically.'
+                    : m.content,
+                )
+              : renderInlineMarkdown(m.content)}
             {m.streaming ? (
               activeStatus ? (
                 <div className="think-inline">
@@ -490,7 +507,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
                     <i />
                     <i />
                   </span>
-                  <span>{activeStatus}</span>
+                  <span>{isEn ? 'Working…' : activeStatus}</span>
                 </div>
               ) : (
                 <span className="stream-caret" />
@@ -501,7 +518,9 @@ const ChatMessageItem = memo(function ChatMessageItem({
       </div>
       {uninsts.length > 0 ? (
         <div className="uninst-card">
-          <div className="uninst-head">已核对的官方卸载入口（点选确认后才启动）</div>
+          <div className="uninst-head">
+            {t('已核对的官方卸载入口（点选确认后才启动）', 'Verified official uninstallers (runs only after confirmation)')}
+          </div>
           {uninsts.map((u) => {
             const rk = `${m.id}:${u.appId}`;
             const asking = confirmUninstKey === rk;
@@ -519,7 +538,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
                 </div>
                 <div className="uninst-acts">
                   {done ? (
-                    <span className="tag safe">已唤起</span>
+                    <span className="tag safe">{t('已唤起', 'Launched')}</span>
                   ) : u.canUninstall && asking ? (
                     <>
                       <button
@@ -528,7 +547,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
                         disabled={busy}
                         onClick={() => onConfirmUninstKey(null)}
                       >
-                        取消
+                        {t('取消', 'Cancel')}
                       </button>
                       <button
                         type="button"
@@ -536,7 +555,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
                         disabled={busy}
                         onClick={() => onLaunchUninstall(rk, u)}
                       >
-                        {busy ? '启动中…' : '确认启动'}
+                        {busy ? t('启动中…', 'Starting…') : t('确认启动', 'Confirm')}
                       </button>
                     </>
                   ) : u.canUninstall ? (
@@ -545,18 +564,18 @@ const ChatMessageItem = memo(function ChatMessageItem({
                       className="mini-danger"
                       disabled={!!busyUninstKey}
                       onClick={() => onConfirmUninstKey(rk)}
-                      title={u.uninstallHint || '通过安全白名单接口启动官方卸载程序'}
+                      title={u.uninstallHint || t('通过安全白名单接口启动官方卸载程序', 'Launch official uninstaller')}
                     >
-                      官方卸载
+                      {t('官方卸载', 'Uninstall')}
                     </button>
                   ) : (
                     <button
                       type="button"
                       className="mini-glass"
                       onClick={() => onLaunchUninstall(rk, u)}
-                      title={u.uninstallHint || '复制软件名并打开系统已安装的应用'}
+                      title={u.uninstallHint || t('复制软件名并打开系统已安装的应用', 'Copy name & open Windows Installed Apps')}
                     >
-                      系统应用卸载
+                      {t('系统应用卸载', 'Windows Apps')}
                     </button>
                   )}
                 </div>
@@ -574,12 +593,14 @@ const ChatMessageItem = memo(function ChatMessageItem({
                 <b>{p.tot}</b>
               </div>
             ))}
-            {props.length > 4 ? <div className="prop-more">另有 {props.length - 4} 项</div> : null}
+            {props.length > 4 ? (
+              <div className="prop-more">{t(`另有 ${props.length - 4} 项`, `+${props.length - 4} more`)}</div>
+            ) : null}
           </div>
           <button type="button" className="proposal-link ready" onClick={onJumpAgent}>
             <span>
-              查看「AI 推荐」· {props.length} 项
-              {propTotalMb > 0 ? `（${fmtSize(propTotalMb)}）` : ''}
+              {t(`查看「AI 推荐」· ${props.length} 项`, `Open AI Picks · ${props.length} items`)}
+              {propTotalMb > 0 ? ` (${fmtSize(propTotalMb)})` : ''}
             </span>
             <Icon name="chev" className="rot-r" />
           </button>
@@ -594,7 +615,9 @@ const ChatMessageItem = memo(function ChatMessageItem({
           >
             <span className="prop-btn-lbl">
               {isExtracting ? <i className="tag-dot" aria-hidden="true" /> : null}
-              {isExtracting ? '正在核验路径并实测大小…' : '加入可清理项到左侧「AI 推荐」'}
+              {isExtracting
+                ? t('正在核验路径并实测大小…', 'Verifying paths & sizes…')
+                : t('加入可清理项到左侧「AI 推荐」', 'Queue Cleanable Paths to AI Picks')}
             </span>
             {!isExtracting ? <Icon name="plus" className="act-ico" /> : null}
           </button>
@@ -610,7 +633,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
               ) : null}
               {m.suggestApps ? (
                 <button type="button" className="inline-link" onClick={onJumpApps}>
-                  前往左侧「软件卸载」安全卸载 →
+                  {t('前往左侧「软件卸载」安全卸载 →', 'Go to Uninstaller →')}
                 </button>
               ) : null}
             </div>
@@ -623,18 +646,18 @@ const ChatMessageItem = memo(function ChatMessageItem({
             type="button"
             className="msg-act-btn"
             onClick={() => onCopy(m.content)}
-            title="复制消息内容"
+            title={t('复制消息内容', 'Copy message')}
           >
-            复制
+            {t('复制', 'Copy')}
           </button>
           {onRetry && !sending ? (
             <button
               type="button"
               className="msg-act-btn retry"
               onClick={onRetry}
-              title="使用原提问重新生成"
+              title={t('使用原提问重新生成', 'Retry')}
             >
-              重试
+              {t('重试', 'Retry')}
             </button>
           ) : null}
         </div>
@@ -644,6 +667,8 @@ const ChatMessageItem = memo(function ChatMessageItem({
 });
 
 export function ChatPanel() {
+  const { t, isEn } = useI18n();
+  const chips = getChips(t);
   const {
     chat,
     sending,
@@ -705,7 +730,14 @@ export function ChatPanel() {
         }
         api
           .openSystemTool('installed_apps')
-          .then(() => toast_(`已复制「${u.name}」，在系统应用页粘贴搜索即可卸载`))
+          .then(() =>
+            toast_(
+              tx(
+                `已复制「${u.name}」，在系统应用页粘贴搜索即可卸载`,
+                `Copied "${u.name}" — paste it in Windows Installed Apps to uninstall`,
+              ),
+            ),
+          )
           .catch((e) => toast_(String(e)));
         return;
       }
@@ -731,7 +763,7 @@ export function ChatPanel() {
     if (hasAgentItems) {
       setCat('agent');
     } else {
-      toast_('左侧「AI 推荐」已清空或已清理完成');
+      toast_(tx('左侧「AI 推荐」已清空或已清理完成', 'AI Picks is already empty or cleaned'));
     }
   }, [setCat, toast_]);
 
@@ -751,13 +783,13 @@ export function ChatPanel() {
   const onCopyMsg = useCallback(
     (content: string) => {
       if (!navigator.clipboard) {
-        toast_('当前环境暂不支持自动复制');
+        toast_(tx('当前环境暂不支持自动复制', 'Clipboard copy not supported'));
         return;
       }
       navigator.clipboard
         .writeText(content)
-        .then(() => toast_('已复制到剪贴板'))
-        .catch(() => toast_('复制失败'));
+        .then(() => toast_(tx('已复制到剪贴板', 'Copied to clipboard')))
+        .catch(() => toast_(tx('复制失败', 'Copy failed')));
     },
     [toast_],
   );
@@ -775,7 +807,7 @@ export function ChatPanel() {
     const imgFiles = rawFiles.filter((f) => (f.type || '').toLowerCase().startsWith('image/'));
     if (imgFiles.length === 0) {
       if (rawFiles.length > 0) {
-        toast_('仅支持附加 PNG / JPG / WebP / GIF 图片截图');
+        toast_(tx('仅支持附加 PNG / JPG / WebP / GIF 图片截图', 'Only PNG / JPG / WebP / GIF images are supported'));
       }
       return;
     }
@@ -786,19 +818,27 @@ export function ChatPanel() {
     if (!providerSupportsImages(curProv)) {
       toast_(
         curProv.connected
-          ? `当前连接的 ${curProv.label} 只读模式暂不支持看图，直接复制粘贴文件夹路径或名称发给我就行`
-          : '请先连接支持识图的 AI 助手后再发送截图',
+          ? tx(
+              `当前连接的 ${curProv.label} 只读模式暂不支持看图，直接复制粘贴文件夹路径或名称发给我就行`,
+              `${curProv.label} read-only mode doesn't support images — paste the folder path or name instead`,
+            )
+          : tx('请先连接支持识图的 AI 助手后再发送截图', 'Connect a vision-capable AI provider first'),
       );
       return;
     }
     const remain = MAX_IMAGES - images.length;
     if (remain <= 0) {
-      toast_(`单条消息最多附加 ${MAX_IMAGES} 张截图`);
+      toast_(tx(`单条消息最多附加 ${MAX_IMAGES} 张截图`, `Up to ${MAX_IMAGES} images per message`));
       return;
     }
     const picked = imgFiles.slice(0, remain);
     if (imgFiles.length > remain) {
-      toast_(`单条消息最多附加 ${MAX_IMAGES} 张截图，已自动取前 ${remain} 张`);
+      toast_(
+        tx(
+          `单条消息最多附加 ${MAX_IMAGES} 张截图，已自动取前 ${remain} 张`,
+          `Up to ${MAX_IMAGES} images allowed; added the first ${remain}`,
+        ),
+      );
     }
     const nextUrls: string[] = [];
     let firstErr = '';
@@ -950,7 +990,7 @@ export function ChatPanel() {
   useEffect(() => {
     if (!supportsImages && images.length > 0) {
       setImages([]);
-      toast_('已切换至不支持识图的 AI 来源，待发送截图已自动移除');
+      toast_(tx('已切换至不支持识图的 AI 来源，待发送截图已自动移除', 'Switched to a text-only AI provider; attached screenshots removed'));
     }
   }, [supportsImages, images.length, toast_]);
   const {
@@ -971,27 +1011,27 @@ export function ChatPanel() {
 
   const connLabel =
     active.id === 'offline'
-      ? '已离线'
+      ? t('已离线', 'Offline')
       : active.connected
         ? active.label
-        : '未连接';
+        : t('未连接', 'Offline');
 
   const canSend = !sending && active.connected && (text.trim().length > 0 || images.length > 0);
 
   const send = () => {
     if (!active.connected) {
-      toast_('请先接入本机 AI 工具或配置云端模型');
+      toast_(t('请先接入本机 AI 工具或配置云端模型', 'Connect a local AI tool or cloud API in Settings first'));
       showSettings(true, 'agent');
       return;
     }
-    const t = text.trim();
-    if ((!t && images.length === 0) || sending) return;
+    const trimmed = text.trim();
+    if ((!trimmed && images.length === 0) || sending) return;
     nearBottomRef.current = true;
     setShowScrollBottom(false);
     const pending = images;
     setText('');
     setImages([]);
-    void sendChat(t, pending);
+    void sendChat(trimmed, pending);
   };
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -1023,7 +1063,7 @@ export function ChatPanel() {
   return (
     <aside
       className={`chat ${dragging ? 'resizing' : ''}`}
-      aria-label="AI 清理顾问"
+      aria-label={t('AI 清理顾问', 'AI Cleanup Advisor')}
       aria-hidden={chatCollapsed}
       inert={chatCollapsed ? true : undefined}
     >
@@ -1031,7 +1071,7 @@ export function ChatPanel() {
         className="chat-resizer"
         onPointerDown={startResize}
         onDoubleClick={resetChatWidth}
-        title="拖动调整宽度；向右侧拖窄可磁吸收起，双击恢复默认宽度"
+        title={t('拖动调整宽度；向右侧拖窄可磁吸收起，双击恢复默认宽度', 'Drag to resize; drag right to collapse; double-click to reset')}
         aria-hidden="true"
       />
       <div className="chat-head">
@@ -1040,8 +1080,8 @@ export function ChatPanel() {
             <span className="chat-title-ico" aria-hidden="true">
               <Icon name="spark" />
             </span>
-            <span>AI 助手</span>
-            <em className="ro-tag">只读顾问</em>
+            <span>{t('AI 助手', 'AI Advisor')}</span>
+            <em className="ro-tag">{t('只读顾问', 'Read-only')}</em>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             {chat.length > 1 && !sending ? (
@@ -1052,9 +1092,9 @@ export function ChatPanel() {
                   setImages([]);
                   clearChat();
                 }}
-                title="清空当前对话记录"
+                title={t('清空当前对话记录', 'Clear chat history')}
               >
-                清空
+                {t('清空', 'Clear')}
               </button>
             ) : null}
             <button
@@ -1063,8 +1103,8 @@ export function ChatPanel() {
               onClick={() => showSettings(true, 'agent')}
               title={
                 active.connected
-                  ? `当前使用 ${active.label}（点击前往 AI 设置切换来源）`
-                  : '点击前往设置选择 Antigravity / Codex / Magpie / 豆包 / DeepSeek'
+                  ? t(`当前使用 ${active.label}（点击前往 AI 设置切换来源）`, `Connected: ${active.label} (click to configure)`)
+                  : t('点击前往设置选择 Antigravity / Codex / Magpie / 豆包 / DeepSeek', 'Click to configure local AI or cloud API')
               }
             >
               <i className="conn-dot" aria-hidden="true" />
@@ -1074,8 +1114,8 @@ export function ChatPanel() {
               type="button"
               className="chat-fold-btn"
               onClick={() => useStore.getState().setChatCollapsed(true)}
-              title="收起 AI 面板 (Ctrl+J)"
-              aria-label="收起 AI 面板"
+              title={t('收起 AI 面板 (Ctrl+J)', 'Hide AI panel (Ctrl+J)')}
+              aria-label={t('收起 AI 面板', 'Hide AI panel')}
             >
               <Icon name="panelRight" />
             </button>
@@ -1113,14 +1153,20 @@ export function ChatPanel() {
               <div className="ai-welcome-orb" aria-hidden="true">
                 <Icon name="spark" />
               </div>
-              <h4>只读全盘清理顾问</h4>
+              <h4>{t('只读全盘清理顾问', 'Read-Only Cleanup Advisor')}</h4>
               <p>
-                帮你看懂陌生目录、定位 C 盘暴涨原因或筛查可卸载软件。绝不自动删改任何文件，所有建议由你核对后决定。
+                {t(
+                  '帮你看懂陌生目录、定位 C 盘暴涨原因或筛查可卸载软件。绝不自动删改任何文件，所有建议由你核对后决定。',
+                  'Explains unfamiliar folders, pinpoints what fills up C:, and recommends safe removals. Never modifies files automatically.',
+                )}
               </p>
               {!active.connected ? (
                 <>
                   <p className="ai-offline-reassure">
-                    不接 AI 也 100% 免费畅用：左侧的一键清理、深度清理、内存加速、软件卸载与开机启动全部离线独立可用。
+                    {t(
+                      '不接 AI 也 100% 免费畅用：左侧的一键清理、深度清理、内存加速、软件卸载与开机启动全部离线独立可用。',
+                      '100% free & offline without AI: Quick Clean, Deep Clean, RAM Booster, Uninstaller, and Startup Manager all work independently.',
+                    )}
                   </p>
                   <button
                     type="button"
@@ -1128,22 +1174,22 @@ export function ChatPanel() {
                     onClick={() => showSettings(true, 'agent')}
                   >
                     <Icon name="spark" />
-                    <span>接入本机 AI 或配置云模型 →</span>
+                    <span>{t('接入本机 AI 或配置云模型 →', 'Connect Local AI or Cloud API →')}</span>
                   </button>
                 </>
               ) : null}
             </div>
             <div className="ai-starter-grid">
-              {CHIPS.map((c) => (
+              {chips.map((c) => (
                 <button
-                  key={c.label}
+                  key={c.icon}
                   type="button"
                   className={`ai-starter-card glow-card ${!active.connected ? 'needs-setup' : ''}`}
                   disabled={sending}
                   onPointerMove={(e) => applyPointerGlow(e.currentTarget, e.clientX, e.clientY)}
                   onClick={() => {
                     if (!active.connected) {
-                      toast_('请先接入本机 AI 或配置云端模型');
+                      toast_(t('请先接入本机 AI 或配置云端模型', 'Configure local AI or a cloud API first'));
                       showSettings(true, 'agent');
                       return;
                     }
@@ -1157,7 +1203,7 @@ export function ChatPanel() {
                   </span>
                   <div className="ai-starter-copy">
                     <b>{c.label}</b>
-                    <span>{active.connected ? c.sub : '点击去配置 AI 后即可使用'}</span>
+                    <span>{active.connected ? c.sub : t('点击去配置 AI 后即可使用', 'Click to set up AI first')}</span>
                   </div>
                 </button>
               ))}
@@ -1171,7 +1217,7 @@ export function ChatPanel() {
               m.role === 'ai' &&
               !m.streaming &&
               !!prevUser &&
-              (Boolean(m.error) || m.content.includes('已停止生成'));
+              (Boolean(m.error) || m.content.includes('已停止生成') || m.content.includes('Generation stopped'));
             return (
               <ChatMessageItem
                 key={m.id}
@@ -1212,9 +1258,9 @@ export function ChatPanel() {
           type="button"
           className="chat-scroll-bottom-btn"
           onClick={scrollToBottom}
-          title="回到底部最新回复"
+          title={t('回到底部最新回复', 'Scroll to bottom')}
         >
-          回到底部 ↓
+          {t('回到底部 ↓', 'Latest ↓')}
         </button>
       ) : null}
       </div>
@@ -1222,9 +1268,9 @@ export function ChatPanel() {
       <div className="chat-foot">
         {!isWelcomeOnly ? (
           <div className="chips">
-            {CHIPS.map((c) => (
+            {chips.map((c) => (
               <button
-                key={c.label}
+                key={c.icon}
                 type="button"
                 className="chip"
                 onClick={() => {
@@ -1269,21 +1315,21 @@ export function ChatPanel() {
             }}
           />
           {images.length > 0 ? (
-            <div className="composer-imgs" aria-label="待发送截图">
+            <div className="composer-imgs" aria-label={t('待发送截图', 'Attached screenshots')}>
               {images.map((src, idx) => (
                 <div key={idx} className="composer-thumb">
                   <button
                     type="button"
                     className="composer-thumb-hit"
                     onClick={() => setPreviewImg(src)}
-                    title="点击预览大图"
+                    title={t('点击预览大图', 'Preview')}
                   >
-                    <img src={src} alt={`待发送截图 ${idx + 1}`} />
+                    <img src={src} alt={t(`待发送截图 ${idx + 1}`, `Image ${idx + 1}`)} />
                   </button>
                   <button
                     type="button"
                     className="composer-thumb-del"
-                    aria-label={`移除第 ${idx + 1} 张截图`}
+                    aria-label={t(`移除第 ${idx + 1} 张截图`, `Remove image ${idx + 1}`)}
                     onClick={() => setImages((prev) => prev.filter((_, i) => i !== idx))}
                   >
                     <Icon name="close" />
@@ -1300,9 +1346,9 @@ export function ChatPanel() {
             placeholder={
               active.connected
                 ? supportsImages
-                  ? '问我：这个目录能删吗？（支持粘贴或拖入截图）'
-                  : '问我：这个目录或软件能删吗？（直接粘贴路径或名称即可）'
-                : '点右上角接入本机 AI 工具或云端模型'
+                  ? t('问我：这个目录能删吗？（支持粘贴或拖入截图）', 'Ask me: Is this folder safe to delete? (Paste or drop screenshots)')
+                  : t('问我：这个目录或软件能删吗？（直接粘贴路径或名称即可）', 'Ask me: Is this folder or app safe to remove? (Paste path or name)')
+                : t('点右上角接入本机 AI 工具或云端模型', 'Click top-right to connect local AI or cloud API')
             }
             onChange={(e) => setText(e.target.value)}
             onPaste={handlePaste}
@@ -1322,18 +1368,20 @@ export function ChatPanel() {
                 onClick={() => fileRef.current?.click()}
                 title={
                   supportsImages
-                    ? `添加截图或图片（最多 ${MAX_IMAGES} 张，也支持 Ctrl+V 直接粘贴）`
+                    ? t(`添加截图或图片（最多 ${MAX_IMAGES} 张，也支持 Ctrl+V 直接粘贴）`, `Attach screenshots (up to ${MAX_IMAGES}, or press Ctrl+V)`)
                     : active.connected
-                      ? `当前 ${active.label} 只读模式暂不支持看图，可直接粘贴路径提问，或在设置中切换支持识图的模型`
-                      : '连接支持识图的 AI 助手后可附加截图'
+                      ? t(`当前 ${active.label} 只读模式暂不支持看图，可直接粘贴路径提问，或在设置中切换支持识图的模型`, `${active.label} read-only mode doesn't support images`)
+                      : t('连接支持识图的 AI 助手后可附加截图', 'Connect a vision-capable AI to attach screenshots')
                 }
-                aria-label="添加截图"
+                aria-label={t('添加截图', 'Attach image')}
               >
                 <Icon name="image" />
-                <span>{images.length > 0 ? `${images.length}/${MAX_IMAGES}` : '截图'}</span>
+                <span>{images.length > 0 ? `${images.length}/${MAX_IMAGES}` : t('截图', 'Image')}</span>
               </button>
               <span className="composer-tip">
-                {supportsImages ? '支持粘贴/拖入 · Enter 发送' : 'Enter 发送 · Shift+Enter 换行'}
+                {supportsImages
+                  ? t('支持粘贴/拖入 · Enter 发送', 'Paste/drop image · Enter to send')
+                  : t('Enter 发送 · Shift+Enter 换行', 'Enter to send · Shift+Enter newline')}
               </span>
             </div>
             {sending ? (
@@ -1341,11 +1389,11 @@ export function ChatPanel() {
                 type="button"
                 className="stop-btn"
                 onClick={stopChat}
-                title="停止本次 AI 回复"
-                aria-label="停止生成"
+                title={t('停止本次 AI 回复', 'Stop generating')}
+                aria-label={t('停止生成', 'Stop')}
               >
                 <span className="stop-sq" aria-hidden="true" />
-                <span>停止</span>
+                <span>{t('停止', 'Stop')}</span>
               </button>
             ) : (
               <button
@@ -1353,7 +1401,7 @@ export function ChatPanel() {
                 className={`send-btn ${canSend ? 'ready' : ''}`}
                 onClick={send}
                 disabled={!canSend}
-                aria-label="发送"
+                aria-label={t('发送', 'Send')}
               >
                 <svg viewBox="0 0 16 16">
                   <path d="M8 12.5V3.5M4.2 7.2L8 3.4l3.8 3.8" />
@@ -1369,20 +1417,20 @@ export function ChatPanel() {
           className="img-lightbox"
           role="dialog"
           aria-modal="true"
-          aria-label="图片预览"
+          aria-label={t('图片预览', 'Image preview')}
           onClick={() => setPreviewImg(null)}
         >
           <button
             type="button"
             className="img-lightbox-close"
-            aria-label="关闭预览"
+            aria-label={t('关闭预览', 'Close preview')}
             onClick={() => setPreviewImg(null)}
           >
             <Icon name="close" />
           </button>
           <img
             src={previewImg}
-            alt="截图大图预览"
+            alt={t('截图大图预览', 'Image preview')}
             onClick={(e) => e.stopPropagation()}
           />
         </div>

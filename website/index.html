@@ -14,18 +14,28 @@
   <body>
     <header class="nav" id="nav">
       <div class="container nav-inner">
-        <a class="brand" href="#top" aria-label="Cleara 首页">
+        <a class="brand" href="#top" aria-label="Cleara Home">
           <img src="./logo.png" alt="" width="24" height="24" />
           <span>Cleara</span>
         </a>
 
-        <nav class="nav-links" aria-label="主导航">
-          <a href="#preview">AI 注入演示</a>
-          <a href="#craft">核心特色</a>
-          <a href="#opensource">开源</a>
+        <nav class="nav-links" aria-label="Main Navigation">
+          <a href="#preview" data-i18n="nav_preview">AI 注入演示</a>
+          <a href="#craft" data-i18n="nav_craft">核心特色</a>
+          <a href="#sponsor" data-i18n="nav_sponsor">请喝咖啡</a>
+          <a href="#opensource" data-i18n="nav_open">开源</a>
         </nav>
 
         <div class="nav-actions">
+          <button
+            type="button"
+            id="btn-lang-toggle"
+            class="lang-toggle"
+            aria-label="Switch language"
+            title="Switch Language / 切换语言"
+          >
+            EN
+          </button>
           <a
             id="nav-github"
             class="nav-text-link"
@@ -39,6 +49,7 @@
             id="nav-download"
             class="btn-nav"
             href="./releases/latest/Cleara-windows-x64-portable.exe"
+            data-i18n="nav_download"
           >
             下载
           </a>
@@ -52,12 +63,12 @@
         <div class="container hero-inner">
           <div class="hero-kicker">
             <span class="kicker-dot" aria-hidden="true"></span>
-            <span>AI 只读顾问 · 自动接入本机模型 · 免费开源</span>
+            <span data-i18n="hero_kicker">AI 只读顾问 · 自动接入本机模型 · 免费开源</span>
           </div>
 
-          <h1 class="hero-title">让 AI 帮你看懂，再放心清理。</h1>
+          <h1 class="hero-title" data-i18n="hero_title">让 AI 帮你看懂，再放心清理。</h1>
 
-          <p class="hero-lead">
+          <p class="hero-lead" data-i18n="hero_lead">
             自动接入你已有的 AI，诊断全盘占用并将清理建议直接注入清单——绝不越权自动删文件。
           </p>
 
@@ -77,8 +88,8 @@
                   stroke-linejoin="round"
                 />
               </svg>
-              <span>下载 Cleara</span>
-              <span class="btn-meta" id="portable-ver-pill">v0.7.8</span>
+              <span data-i18n="hero_dl">下载 Cleara</span>
+              <span class="btn-meta" id="portable-ver-pill">v0.7.9</span>
             </a>
 
             <a
@@ -105,7 +116,7 @@
           <div class="hero-meta">
             <span id="portable-meta">约 12 MB · Windows 10/11 单文件免安装 · 零广告</span>
             <span class="dot-sep" aria-hidden="true">·</span>
-            <button type="button" class="meta-trigger" id="btn-open-verify">
+            <button type="button" class="meta-trigger" id="btn-open-verify" data-i18n="hero_verify">
               校验码与说明
             </button>
           </div>
@@ -115,7 +126,7 @@
         <div class="container stage-shell">
           <div class="stage-aura" aria-hidden="true"></div>
 
-          <div class="stage-frame" id="stage-frame" aria-label="Cleara AI 注入交互预览">
+          <div class="stage-frame" id="stage-frame" aria-label="Cleara Interactive Preview">
             <div class="win-bar">
               <div class="win-brand">
                 <img src="./logo.png" alt="" width="16" height="16" />
@@ -132,14 +143,14 @@
 
             <div class="win-body">
               <!-- Left Sidebar -->
-              <aside class="win-side" aria-label="预览导航">
+              <aside class="win-side" aria-label="Preview Navigation">
                 <div class="win-nav-group">
-                  <div class="win-nav-cap">空间清理</div>
+                  <div class="win-nav-cap" data-i18n="side_clean">空间清理</div>
                   <button type="button" class="win-nav-item is-active" data-stage-tab="agent">
                     <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
                       <path d="M8 1.8l1.3 4.1 4.1 1.3-4.1 1.3L8 12.6 6.7 8.5 2.6 7.2l4.1-1.3L8 1.8z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
                     </svg>
-                    <span>AI 推荐</span>
+                    <span data-i18n="side_ai">AI 推荐</span>
                     <span class="nav-badge" id="nav-ai-badge">3</span>
                   </button>
                   <button type="button" class="win-nav-item" data-stage-tab="deep">
@@ -147,18 +158,18 @@
                       <rect x="2" y="3" width="12" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.4" />
                       <path d="M2 9.5h12" stroke="currentColor" stroke-width="1.4" />
                     </svg>
-                    <span>深度清理</span>
+                    <span data-i18n="side_deep">深度清理</span>
                     <em>8.22 GB</em>
                   </button>
                 </div>
 
                 <div class="win-nav-group">
-                  <div class="win-nav-cap">系统优化</div>
+                  <div class="win-nav-cap" data-i18n="side_opt">系统优化</div>
                   <button type="button" class="win-nav-item" data-stage-tab="booster">
                     <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
                       <path d="M8.8 1.8L3.6 9h4.1l-.5 5.2L12.4 7H8.3l.5-5.2z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
                     </svg>
-                    <span>内存加速</span>
+                    <span data-i18n="side_boost">内存加速</span>
                     <em id="stage-side-ram">78%</em>
                   </button>
                 </div>
@@ -166,15 +177,15 @@
                 <div class="win-side-dock">
                   <div class="dock-box">
                     <div class="dock-row">
-                      <span>本地磁盘 (C:)</span>
+                      <span data-i18n="dock_c">本地磁盘 (C:)</span>
                       <b>70%</b>
                     </div>
                     <div class="dock-bar"><i style="width: 70%"></i></div>
-                    <div class="dock-sub">可用 74.8 GB</div>
+                    <div class="dock-sub" data-i18n="dock_c_free">可用 74.8 GB</div>
                   </div>
                   <div class="dock-box">
                     <div class="dock-row">
-                      <span>系统内存</span>
+                      <span data-i18n="dock_ram">系统内存</span>
                       <b id="dock-ram-pct">78%</b>
                     </div>
                     <div class="dock-bar"><i id="dock-ram-bar" style="width: 78%"></i></div>
@@ -189,8 +200,8 @@
                   <div class="stage-head">
                     <div>
                       <div class="stage-title-row">
-                        <h3>AI 推荐清理清单</h3>
-                        <span class="badge-accent" id="ai-queue-pill">由 AI 顾问注入 · 默认未勾选</span>
+                        <h3 data-i18n="p1_title">AI 推荐清理清单</h3>
+                        <span class="badge-accent" id="ai-queue-pill" data-i18n="p1_pill">由 AI 顾问注入 · 默认未勾选</span>
                       </div>
                     </div>
                     <button type="button" class="stage-action-btn" id="btn-demo-inject">
@@ -203,52 +214,52 @@
                       <span class="s-cb" aria-hidden="true"></span>
                       <div class="s-meta">
                         <div class="s-meta-top">
-                          <b>旧版开发构建缓存</b>
-                          <em class="ai-mini-tag">AI 注入</em>
+                          <b data-i18n="p1_r1_t">旧版开发构建缓存</b>
+                          <em class="ai-mini-tag" data-i18n="tag_ai">AI 注入</em>
                         </div>
-                        <span>大白话：编译遗留的临时产物，删掉后下次构建会自动重建</span>
+                        <span data-i18n="p1_r1_d">大白话：编译遗留的临时产物，删掉后下次构建会自动重建</span>
                       </div>
                       <span class="s-size">2.46 GB</span>
-                      <span class="s-tag safe">放心删</span>
+                      <span class="s-tag safe" data-i18n="risk_safe">放心删</span>
                     </div>
 
                     <div class="s-row is-injected" data-ai-row="1">
                       <span class="s-cb" aria-hidden="true"></span>
                       <div class="s-meta">
                         <div class="s-meta-top">
-                          <b>历史安装包与解压残余</b>
-                          <em class="ai-mini-tag">AI 注入</em>
+                          <b data-i18n="p1_r2_t">历史安装包与解压残余</b>
+                          <em class="ai-mini-tag" data-i18n="tag_ai">AI 注入</em>
                         </div>
-                        <span>大白话：Downloads 里超过半年的旧 .exe 安装包，软件已装好</span>
+                        <span data-i18n="p1_r2_d">大白话：Downloads 里超过半年的旧 .exe 安装包，软件已装好</span>
                       </div>
                       <span class="s-size">1.82 GB</span>
-                      <span class="s-tag warn">建议删</span>
+                      <span class="s-tag warn" data-i18n="risk_suggest">建议删</span>
                     </div>
 
                     <div class="s-row is-injected" data-ai-row="2">
                       <span class="s-cb" aria-hidden="true"></span>
                       <div class="s-meta">
                         <div class="s-meta-top">
-                          <b>剪映旧草稿渲染代理</b>
-                          <em class="ai-mini-tag">AI 注入</em>
+                          <b data-i18n="p1_r3_t">剪映旧草稿渲染代理</b>
+                          <em class="ai-mini-tag" data-i18n="tag_ai">AI 注入</em>
                         </div>
-                        <span>大白话：仅清渲染缓存，不动原视频素材与工程草稿</span>
+                        <span data-i18n="p1_r3_d">大白话：仅清渲染缓存，不动原视频素材与工程草稿</span>
                       </div>
                       <span class="s-size">1.35 GB</span>
-                      <span class="s-tag safe">放心删</span>
+                      <span class="s-tag safe" data-i18n="risk_safe">放心删</span>
                     </div>
 
                     <div class="s-row is-injected is-extra" data-ai-row="3" hidden>
                       <span class="s-cb" aria-hidden="true"></span>
                       <div class="s-meta">
                         <div class="s-meta-top">
-                          <b>浏览器闲置更新备份包</b>
-                          <em class="ai-mini-tag new">刚刚注入</em>
+                          <b data-i18n="p1_r4_t">浏览器闲置更新备份包</b>
+                          <em class="ai-mini-tag new" data-i18n="tag_just">刚刚注入</em>
                         </div>
-                        <span>大白话：旧版本浏览器更新残留，删掉不影响书签与密码</span>
+                        <span data-i18n="p1_r4_d">大白话：旧版本浏览器更新残留，删掉不影响书签与密码</span>
                       </div>
                       <span class="s-size">860 MB</span>
-                      <span class="s-tag safe">放心删</span>
+                      <span class="s-tag safe" data-i18n="risk_safe">放心删</span>
                     </div>
 
                     <div class="s-row is-locked">
@@ -259,11 +270,11 @@
                         </svg>
                       </span>
                       <div class="s-meta">
-                        <b>Windows 系统核心与账户凭据</b>
-                        <span>底层 Rust 引擎硬锁红线，绝不注入删除队列</span>
+                        <b data-i18n="p1_lock_t">Windows 系统核心与账户凭据</b>
+                        <span data-i18n="p1_lock_d">底层 Rust 引擎硬锁红线，绝不注入删除队列</span>
                       </div>
-                      <span class="s-size muted">硬锁保护</span>
-                      <span class="s-tag mute">绝不触碰</span>
+                      <span class="s-size muted" data-i18n="p1_lock_sz">硬锁保护</span>
+                      <span class="s-tag mute" data-i18n="p1_lock_tag">绝不触碰</span>
                     </div>
                   </div>
                 </div>
@@ -273,26 +284,26 @@
                   <div class="stage-head">
                     <div>
                       <div class="stage-title-row">
-                        <h3>深度清理</h3>
-                        <span class="badge-safe">四层折叠 · 零管理员</span>
+                        <h3 data-i18n="side_deep">深度清理</h3>
+                        <span class="badge-safe" data-i18n="p2_badge">四层折叠 · 零管理员</span>
                       </div>
                     </div>
-                    <span class="badge-neutral">全盘 3 块磁盘 · 8.22 GB</span>
+                    <span class="badge-neutral" data-i18n="p2_total">全盘 3 块磁盘 · 8.22 GB</span>
                   </div>
 
                   <div class="stage-drives">
                     <div class="s-drive is-on">
-                      <div class="s-drive-top"><b>全部盘符</b><span>3 块磁盘</span></div>
+                      <div class="s-drive-top"><b data-i18n="p2_all">全部盘符</b><span data-i18n="p2_3d">3 块磁盘</span></div>
                       <div class="s-drive-val">8.22 GB</div>
                       <div class="s-drive-bar"><i style="width: 72%"></i></div>
                     </div>
                     <div class="s-drive">
-                      <div class="s-drive-top"><b>C 盘</b><span>剩 74 GB</span></div>
+                      <div class="s-drive-top"><b data-i18n="p2_c">C 盘</b><span data-i18n="p2_c_free">剩 74 GB</span></div>
                       <div class="s-drive-val">4.05 GB</div>
                       <div class="s-drive-bar"><i style="width: 70%"></i></div>
                     </div>
                     <div class="s-drive">
-                      <div class="s-drive-top"><b>D 盘</b><span>剩 118 GB</span></div>
+                      <div class="s-drive-top"><b data-i18n="p2_d">D 盘</b><span data-i18n="p2_d_free">剩 118 GB</span></div>
                       <div class="s-drive-val">4.17 GB</div>
                       <div class="s-drive-bar"><i style="width: 44%"></i></div>
                     </div>
@@ -302,20 +313,20 @@
                     <div class="s-row">
                       <span class="s-cb checked" aria-hidden="true"></span>
                       <div class="s-meta">
-                        <b>安全与建议缓存（可折叠大类）</b>
-                        <span>系统临时区 · 浏览器缓存 · 显卡着色器</span>
+                        <b data-i18n="p2_r1_t">安全与建议缓存（可折叠大类）</b>
+                        <span data-i18n="p2_r1_d">系统临时区 · 浏览器缓存 · 显卡着色器</span>
                       </div>
                       <span class="s-size">2.91 GB</span>
-                      <span class="s-tag safe">放心清理</span>
+                      <span class="s-tag safe" data-i18n="p2_r1_tag">放心清理</span>
                     </div>
                     <div class="s-row">
                       <span class="s-cb" aria-hidden="true"></span>
                       <div class="s-meta">
-                        <b>聊天图片、视频与接收文件</b>
-                        <span>支持按 90 / 180 / 365 天前筛选</span>
+                        <b data-i18n="p2_r2_t">聊天图片、视频与接收文件</b>
+                        <span data-i18n="p2_r2_d">支持按 90 / 180 / 365 天前筛选</span>
                       </div>
                       <span class="s-size">5.31 GB</span>
-                      <span class="s-tag warn">按需勾选</span>
+                      <span class="s-tag warn" data-i18n="p2_r2_tag">按需勾选</span>
                     </div>
                     <div class="s-row is-locked">
                       <span class="s-lock" aria-hidden="true">
@@ -325,11 +336,11 @@
                         </svg>
                       </span>
                       <div class="s-meta">
-                        <b>文字聊天库、AI 记忆与游戏大包</b>
-                        <span>默认绝不勾选 · 标红感叹号明示后果，选择权归你</span>
+                        <b data-i18n="p2_r3_t">文字聊天库、AI 记忆与游戏大包</b>
+                        <span data-i18n="p2_r3_d">默认绝不勾选 · 标红感叹号明示后果，选择权归你</span>
                       </div>
-                      <span class="s-size muted">默认不勾</span>
-                      <span class="s-tag warn">红叹号慎选</span>
+                      <span class="s-size muted" data-i18n="p2_r3_sz">默认不勾</span>
+                      <span class="s-tag warn" data-i18n="p2_r3_tag">红叹号慎选</span>
                     </div>
                   </div>
                 </div>
@@ -339,7 +350,7 @@
                   <div class="stage-head">
                     <div>
                       <div class="stage-title-row">
-                        <h3>内存加速</h3>
+                        <h3 data-i18n="side_boost">内存加速</h3>
                         <span class="badge-neutral" id="stage-ram-badge">当前已用 78%</span>
                       </div>
                     </div>
@@ -352,26 +363,26 @@
                     <div class="s-row">
                       <span class="s-app-dot dot-a" aria-hidden="true"></span>
                       <div class="s-meta">
-                        <b>浏览器工作区</b>
-                        <span>合并附属网页进程 · 运行中</span>
+                        <b data-i18n="p3_r1_t">浏览器工作区</b>
+                        <span data-i18n="p3_r1_d">合并附属网页进程 · 运行中</span>
                       </div>
                       <span class="s-size">1.42 GB</span>
-                      <span class="s-tag mute">保留</span>
+                      <span class="s-tag mute" data-i18n="p3_r1_tag">保留</span>
                     </div>
                     <div class="s-row">
                       <span class="s-app-dot dot-b" aria-hidden="true"></span>
                       <div class="s-meta">
-                        <b>即时通讯软件</b>
-                        <span>自动跳过当前窗口与实时语音</span>
+                        <b data-i18n="p3_r2_t">即时通讯软件</b>
+                        <span data-i18n="p3_r2_d">自动跳过当前窗口与实时语音</span>
                       </div>
                       <span class="s-size">684 MB</span>
-                      <span class="s-tag mute">托盘</span>
+                      <span class="s-tag mute" data-i18n="p3_r2_tag">托盘</span>
                     </div>
                     <div class="s-row">
                       <span class="s-app-dot dot-c" aria-hidden="true"></span>
                       <div class="s-meta">
-                        <b>闲置后台服务</b>
-                        <span>安全回收空闲工作集</span>
+                        <b data-i18n="p3_r3_t">闲置后台服务</b>
+                        <span data-i18n="p3_r3_d">安全回收空闲工作集</span>
                       </div>
                       <span class="s-size" id="demo-row-3">492 MB</span>
                       <span class="s-tag safe" id="demo-row-tag">可瘦身</span>
@@ -391,26 +402,26 @@
               </div>
 
               <!-- Right Pane: Read-Only AI Advisor (The Hero Feature!) -->
-              <aside class="win-ai" id="win-ai-pane" aria-label="只读 AI 顾问">
+              <aside class="win-ai" id="win-ai-pane" aria-label="Read-Only AI Advisor">
                 <div class="ai-head">
                   <div class="ai-title">
                     <span class="ai-spark" aria-hidden="true">✦</span>
-                    <b>AI 助手</b>
-                    <em>只读顾问</em>
+                    <b data-i18n="ai_name">AI 助手</b>
+                    <em data-i18n="ai_role">只读顾问</em>
                   </div>
-                  <span class="ai-conn"><i aria-hidden="true"></i>本机直连</span>
+                  <span class="ai-conn"><i aria-hidden="true"></i><span data-i18n="ai_local">本机直连</span></span>
                 </div>
 
                 <div class="ai-model-bar">
-                  <span class="ai-model-pill">自动复用本机模型</span>
+                  <span class="ai-model-pill" data-i18n="ai_model">自动复用本机模型</span>
                   <span class="ai-eff-pill" aria-hidden="true">
                     <i></i><i></i><i></i><i></i>
-                    <span>极高</span>
+                    <span data-i18n="ai_eff">极高</span>
                   </span>
                 </div>
 
                 <div class="ai-stream">
-                  <div class="ai-bubble user">C 盘快满了，帮我排查哪些目录能删？</div>
+                  <div class="ai-bubble user" data-i18n="ai_q">C 盘快满了，帮我排查哪些目录能删？</div>
 
                   <div class="ai-tool-chip" id="ai-tool-chip">
                     <i aria-hidden="true"></i>
@@ -418,18 +429,18 @@
                   </div>
 
                   <div class="ai-bubble bot" id="ai-demo-reply">
-                    <div class="ai-verdict">已按安全等级整理好，并注入左侧清单：</div>
+                    <div class="ai-verdict" data-i18n="ai_verdict">已按安全等级整理好，并注入左侧清单：</div>
                     <div class="ai-rec-row">
-                      <span class="s-tag safe">放心删</span>
-                      <b>构建与浏览器缓存</b>
+                      <span class="s-tag safe" data-i18n="risk_safe">放心删</span>
+                      <b data-i18n="ai_rec1">构建与浏览器缓存</b>
                     </div>
                     <div class="ai-rec-row">
-                      <span class="s-tag warn">建议删</span>
-                      <b>半年以上的旧安装包</b>
+                      <span class="s-tag warn" data-i18n="risk_suggest">建议删</span>
+                      <b data-i18n="ai_rec2">半年以上的旧安装包</b>
                     </div>
                     <div class="ai-rec-row">
-                      <span class="s-tag mute">别乱删</span>
-                      <b>系统目录与高影响数据（标红自选）</b>
+                      <span class="s-tag mute" data-i18n="risk_keep">别乱删</span>
+                      <b data-i18n="ai_rec3">系统目录与高影响数据（标红自选）</b>
                     </div>
                     <div class="ai-inject-pill" id="ai-inject-pill">
                       <span aria-hidden="true">←</span>
@@ -438,7 +449,7 @@
                   </div>
                 </div>
 
-                <div class="ai-foot-note">绝不自动删文件 · 所有建议由你核对</div>
+                <div class="ai-foot-note" data-i18n="ai_foot">绝不自动删文件 · 所有建议由你核对</div>
               </aside>
             </div>
           </div>
@@ -453,35 +464,35 @@
             <article class="bento-card bento-wide">
               <div class="bento-head-row">
                 <div class="bento-copy">
-                  <span class="bento-kicker">核心特色 · AI 注入与建议</span>
-                  <h2>不懂能不能删？问 AI，建议直接注入清单。</h2>
-                  <p>AI 只读看懂陌生目录与大软件，大白话讲清后果，一键推到左侧待你勾选。</p>
+                  <span class="bento-kicker" data-i18n="b1_k">核心特色 · AI 注入与建议</span>
+                  <h2 data-i18n="b1_t">不懂能不能删？问 AI，建议直接注入清单。</h2>
+                  <p data-i18n="b1_d">AI 只读看懂陌生目录与大软件，大白话讲清后果，一键推到左侧待你勾选。</p>
                 </div>
-                <button type="button" class="bento-trigger" id="btn-bento-inject">
+                <button type="button" class="bento-trigger" id="btn-bento-inject" data-i18n="b1_btn">
                   演示注入流程
                 </button>
               </div>
 
-              <div class="inject-flow" id="inject-flow" aria-label="AI 注入流程演示">
+              <div class="inject-flow" id="inject-flow" aria-label="AI Injection Pipeline Demo">
                 <div class="flow-node" data-step="1">
                   <span class="flow-num">01</span>
-                  <b>发问或贴路径</b>
-                  <span>陌生文件夹 / 截图 / 软件名</span>
+                  <b data-i18n="b1_s1_t">发问或贴路径</b>
+                  <span data-i18n="b1_s1_d">陌生文件夹 / 截图 / 软件名</span>
                 </div>
 
                 <div class="flow-beam" aria-hidden="true"><i></i></div>
 
                 <div class="flow-node" data-step="2">
                   <span class="flow-num">02</span>
-                  <b>AI 只读诊断</b>
-                  <span>输出 放心删 / 建议删 / 别乱删</span>
+                  <b data-i18n="b1_s2_t">AI 只读诊断</b>
+                  <span data-i18n="b1_s2_d">输出 放心删 / 建议删 / 别乱删</span>
                 </div>
 
                 <div class="flow-beam" aria-hidden="true"><i></i></div>
 
                 <div class="flow-node is-dest" data-step="3">
                   <span class="flow-num">03</span>
-                  <b>注入「AI 推荐」</b>
+                  <b data-i18n="b1_s3_t">注入「AI 推荐」</b>
                   <span id="flow-dest-txt">默认未勾选 · 由你一键清理或卸载</span>
                 </div>
               </div>
@@ -490,11 +501,11 @@
             <!-- Bento 2: Zero-Config Native AI Ecosystem -->
             <article class="bento-card">
               <div class="bento-copy">
-                <span class="bento-kicker">零配置接入</span>
-                <h2>直接复用你电脑上已有的 AI。</h2>
-                <p>不绑会员、不卖算力，自动发现本机工具与常用模型。</p>
+                <span class="bento-kicker" data-i18n="b2_k">零配置接入</span>
+                <h2 data-i18n="b2_t">直接复用你电脑上已有的 AI。</h2>
+                <p data-i18n="b2_d">不绑会员、不卖算力，自动发现本机工具与常用模型。</p>
               </div>
-              <div class="provider-cloud" aria-label="支持的 AI 接入方式">
+              <div class="provider-cloud" aria-label="Supported AI Providers">
                 <span class="p-pill lit">Antigravity</span>
                 <span class="p-pill lit">Claude Code</span>
                 <span class="p-pill lit">Codex</span>
@@ -502,17 +513,17 @@
                 <span class="p-pill">Ollama</span>
                 <span class="p-pill">LM Studio</span>
                 <span class="p-pill">DeepSeek</span>
-                <span class="p-pill">豆包 / 千问</span>
-                <span class="p-pill">OpenAI 兼容 API</span>
+                <span class="p-pill" data-i18n="b2_cn">豆包 / 千问</span>
+                <span class="p-pill" data-i18n="b2_oai">OpenAI 兼容 API</span>
               </div>
             </article>
 
             <!-- Bento 3: Interactive Mini Tray Booster -->
             <article class="bento-card">
               <div class="bento-copy">
-                <span class="bento-kicker">常驻托盘</span>
-                <h2>安静的内存整理小窗。</h2>
-                <p>按任务管理器一致的私有工作集统计，平时一键整理不关任何软件。</p>
+                <span class="bento-kicker" data-i18n="b3_k">常驻托盘</span>
+                <h2 data-i18n="b3_t">安静的内存整理小窗。</h2>
+                <p data-i18n="b3_d">按任务管理器一致的私有工作集统计，平时一键整理不关任何软件。</p>
               </div>
               <div class="mini-tray-widget" id="mini-tray-widget">
                 <div class="mt-ring-wrap">
@@ -532,29 +543,60 @@
             <!-- Bento 4: Safety Guard + Pure Spec Strip -->
             <article class="bento-card bento-wide bento-safety-strip">
               <div class="safety-left">
-                <span class="bento-kicker">安全底线</span>
-                <h2>硬锁系统红线，其余选择权归你。</h2>
-                <p>默认零管理员运行，硬封死 C:\Windows 与登录凭据；聊天库、AI 记忆与游戏大包默认绝不勾选并标红感叹号明示后果。</p>
+                <span class="bento-kicker" data-i18n="b4_k">安全底线</span>
+                <h2 data-i18n="b4_t">硬锁系统红线，其余选择权归你。</h2>
+                <p data-i18n="b4_d">默认零管理员运行，硬封死 C:\Windows 与登录凭据；聊天库、AI 记忆与游戏大包默认绝不勾选并标红感叹号明示后果。</p>
               </div>
               <div class="safety-metrics">
                 <div class="spec-item">
                   <b id="metric-size">~12 MB</b>
-                  <span>单文件绿色版</span>
+                  <span data-i18n="sp1">单文件绿色版</span>
                 </div>
                 <div class="spec-item">
-                  <b>只读 AI</b>
-                  <span>绝不越权删文件</span>
+                  <b data-i18n="sp2_v">只读 AI</b>
+                  <span data-i18n="sp2">绝不越权删文件</span>
                 </div>
                 <div class="spec-item">
-                  <b>零提权</b>
-                  <span>默认普通权限</span>
+                  <b data-i18n="sp3_v">零提权</b>
+                  <span data-i18n="sp3">默认普通权限</span>
                 </div>
                 <div class="spec-item">
                   <b>MIT</b>
-                  <span>完全开源透明</span>
+                  <span data-i18n="sp4">完全开源透明</span>
                 </div>
               </div>
             </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- Support Open Source / Sponsor QR Section -->
+      <section id="sponsor" class="sponsor-sec">
+        <div class="container">
+          <div class="sponsor-shell">
+            <div class="sponsor-copy">
+              <span class="bento-kicker" data-i18n="sp_k">用爱发电 · 永久免费开源</span>
+              <h2 data-i18n="sp_t">如果 Cleara 帮你的 C 盘多腾出了几十 G，欢迎请作者喝杯咖啡。</h2>
+              <p data-i18n="sp_d">
+                Cleara 永远不会有广告、弹窗、会员墙或捆绑安装。你的每一颗 GitHub Star 或一杯咖啡，都会变成继续打磨多语言、代码签名与更多细节优化的动力。
+              </p>
+            </div>
+            <div class="sponsor-qrs">
+              <figure class="sponsor-qr-card">
+                <img src="./assets/sponsor-wechat.jpg" alt="WeChat Pay Sponsor QR" loading="lazy" />
+                <figcaption>
+                  <b data-i18n="sp_wc">微信赞赏</b>
+                  <span data-i18n="sp_wc_s">微信扫一扫</span>
+                </figcaption>
+              </figure>
+              <figure class="sponsor-qr-card">
+                <img src="./assets/sponsor-alipay.jpg" alt="Alipay Sponsor QR" loading="lazy" />
+                <figcaption>
+                  <b data-i18n="sp_ali">支付宝</b>
+                  <span data-i18n="sp_ali_s">支付宝扫一扫</span>
+                </figcaption>
+              </figure>
+            </div>
           </div>
         </div>
       </section>
@@ -563,14 +605,14 @@
       <section id="opensource" class="closing">
         <div class="container closing-inner">
           <img class="closing-mark" src="./logo.png" alt="" width="44" height="44" />
-          <h2>看懂再删，本该如此简单。</h2>
+          <h2 data-i18n="close_t">看懂再删，本该如此简单。</h2>
           <div class="hero-cta">
             <a
               id="btn-portable-bottom"
               class="btn-primary"
               href="./releases/latest/Cleara-windows-x64-portable.exe"
             >
-              <span>立即下载 Cleara</span>
+              <span data-i18n="close_dl">立即下载 Cleara</span>
             </a>
             <a
               id="link-gh-bottom"
@@ -579,7 +621,7 @@
               target="_blank"
               rel="noreferrer"
             >
-              <span>查看 GitHub 源码</span>
+              <span data-i18n="close_gh">查看 GitHub 源码</span>
             </a>
           </div>
         </div>
@@ -590,10 +632,10 @@
       <div class="container footer-inner">
         <span>Cleara · MIT Open Source</span>
         <div class="footer-links">
-          <a id="link-gh-portable" href="https://github.com/privatevoidyou/Cleara/releases/latest" target="_blank" rel="noreferrer">GitHub 备用下载</a>
-          <a id="link-releases" href="https://github.com/privatevoidyou/Cleara/releases" target="_blank" rel="noreferrer">历史版本</a>
-          <a id="link-issues" href="https://github.com/privatevoidyou/Cleara/issues" target="_blank" rel="noreferrer">反馈建议</a>
-          <button type="button" class="footer-btn" id="btn-footer-verify">校验与说明</button>
+          <a id="link-gh-portable" href="https://github.com/privatevoidyou/Cleara/releases/latest" target="_blank" rel="noreferrer" data-i18n="ft_gh">GitHub 备用下载</a>
+          <a id="link-releases" href="https://github.com/privatevoidyou/Cleara/releases" target="_blank" rel="noreferrer" data-i18n="ft_rel">历史版本</a>
+          <a id="link-issues" href="https://github.com/privatevoidyou/Cleara/issues" target="_blank" rel="noreferrer" data-i18n="ft_iss">反馈建议</a>
+          <button type="button" class="footer-btn" id="btn-footer-verify" data-i18n="ft_ver">校验与说明</button>
         </div>
       </div>
     </footer>
@@ -602,8 +644,8 @@
     <div class="modal-backdrop" id="verify-modal" hidden>
       <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">
         <div class="modal-head">
-          <h3 id="modal-title">文件校验与首次运行说明</h3>
-          <button type="button" class="modal-close" id="btn-close-verify" aria-label="关闭">
+          <h3 id="modal-title" data-i18n="m_title">文件校验与首次运行说明</h3>
+          <button type="button" class="modal-close" id="btn-close-verify" aria-label="Close">
             <svg viewBox="0 0 16 16" width="15" height="15">
               <path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
             </svg>
@@ -613,7 +655,7 @@
         <div class="modal-body">
           <div class="modal-block" id="sha-bar" hidden>
             <div class="modal-label">
-              <span>官方便携版 SHA-256 指纹</span>
+              <span data-i18n="m_sha_lbl">官方便携版 SHA-256 指纹</span>
               <button type="button" class="copy-pill" id="btn-copy-sha">复制</button>
             </div>
             <code class="sha-code" id="sha-code"></code>
@@ -621,21 +663,21 @@
 
           <div class="modal-block">
             <div class="modal-label">
-              <span>首次打开若遇到 Windows 蓝色提示</span>
+              <span data-i18n="m_ss_lbl">首次打开若遇到 Windows 蓝色提示</span>
             </div>
-            <p>
+            <p data-i18n="m_ss_p">
               Cleara 为个人独立开发的开源软件，未购买商业代码签名证书。新版本发布初期，Windows SmartScreen 可能会弹出「已保护你的电脑」提示。
             </p>
             <ol>
-              <li>点击提示窗中的 <strong>「更多信息」→「仍要运行」</strong> 即可启动，全程不索要管理员权限。</li>
-              <li>可在 PowerShell 中运行 <code>Get-FileHash Cleara-*.exe -Algorithm SHA256</code> 核对上方指纹，或直接查阅源码自行编译。</li>
+              <li data-i18n="m_ss_1">点击提示窗中的「更多信息」→「仍要运行」即可启动，全程不索要管理员权限。</li>
+              <li data-i18n="m_ss_2">可在 PowerShell 中运行 Get-FileHash Cleara-*.exe -Algorithm SHA256 核对上方指纹，或直接查阅源码自行编译。</li>
             </ol>
           </div>
 
           <div class="modal-links">
-            <a id="link-sha" href="./releases/latest/SHA256SUMS.txt" target="_blank" rel="noreferrer">下载 SHA256SUMS.txt</a>
-            <a id="link-cf-portable" href="./releases/latest/Cleara-windows-x64-portable.exe">Cloudflare 备用下载</a>
-            <a id="link-modal-gh" href="https://github.com/privatevoidyou/Cleara/releases/latest" target="_blank" rel="noreferrer">GitHub Releases 备用源</a>
+            <a id="link-sha" href="./releases/latest/SHA256SUMS.txt" target="_blank" rel="noreferrer" data-i18n="m_dl_sha">下载 SHA256SUMS.txt</a>
+            <a id="link-cf-portable" href="./releases/latest/Cleara-windows-x64-portable.exe" data-i18n="m_dl_cf">Cloudflare 备用下载</a>
+            <a id="link-modal-gh" href="https://github.com/privatevoidyou/Cleara/releases/latest" target="_blank" rel="noreferrer" data-i18n="m_dl_gh">GitHub Releases 备用源</a>
           </div>
         </div>
       </div>

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useI18n } from '../lib/i18n';
 import type { ModelInfo } from '../types';
 import { Icon } from './Icons';
 
@@ -24,6 +25,7 @@ function ctxText(n: number) {
 }
 
 export function ModelPicker({ value, models, onChange, defaultLabel, presets, compact, disabled }: Props) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
   const [active, setActive] = useState(0);
@@ -48,7 +50,9 @@ export function ModelPicker({ value, models, onChange, defaultLabel, presets, co
   }, [models, presets]);
 
   const current = mergedModels.find((m) => m.id === value);
-  const label = current?.label ?? (value || (defaultLabel ? `自动 · ${defaultLabel}` : '自动选择模型'));
+  const label =
+    current?.label ??
+    (value || (defaultLabel ? t(`自动 · ${defaultLabel}`, `Auto · ${defaultLabel}`) : t('自动选择模型', 'Auto Model')));
 
   const list = useMemo(() => {
     const k = q.trim().toLowerCase();
@@ -133,7 +137,7 @@ export function ModelPicker({ value, models, onChange, defaultLabel, presets, co
         aria-haspopup="listbox"
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
-        title="切换模型"
+        title={t('切换模型', 'Switch model')}
       >
         <span className="mp-label">{label}</span>
         <Icon name="chev" className="mp-chev" />
@@ -147,7 +151,10 @@ export function ModelPicker({ value, models, onChange, defaultLabel, presets, co
                 <input
                   ref={input}
                   value={q}
-                  placeholder="搜索模型，或直接输入模型名 / 豆包接入点 ID（如 ep-...）"
+                  placeholder={t(
+                    '搜索模型，或直接输入模型名 / 豆包接入点 ID（如 ep-...）',
+                    'Search models or type a custom model / endpoint ID',
+                  )}
                   onChange={(e) => {
                     const nextQ = e.target.value;
                     setQ(nextQ);
@@ -186,8 +193,8 @@ export function ModelPicker({ value, models, onChange, defaultLabel, presets, co
                   onClick={() => choose('')}
                 >
                   <div className="mp-main">
-                    <b>自动选择</b>
-                    <span>优先挑支持工具调用的模型</span>
+                    <b>{t('自动选择', 'Auto')}</b>
+                    <span>{t('优先挑支持工具调用的模型', 'Prefer models with tool-calling support')}</span>
                   </div>
                   {!value ? <Icon name="check" className="mp-check" /> : null}
                 </button>
@@ -209,10 +216,12 @@ export function ModelPicker({ value, models, onChange, defaultLabel, presets, co
                     <div className="mp-badges">
                       {m.reasoning ? (
                         <em className="rsn">
-                          {m.reasoningLevels.length > 0 ? `${m.reasoningLevels.length}档推理` : '推理'}
+                          {m.reasoningLevels.length > 0
+                            ? t(`${m.reasoningLevels.length}档推理`, `${m.reasoningLevels.length} levels`)
+                            : t('推理', 'Reasoning')}
                         </em>
                       ) : null}
-                      {m.tools ? <em className="tool">工具</em> : null}
+                      {m.tools ? <em className="tool">{t('工具', 'Tools')}</em> : null}
                       {m.context ? <em>{ctxText(m.context)}</em> : null}
                     </div>
                     {value === m.id ? <Icon name="check" className="mp-check" /> : null}
@@ -229,17 +238,22 @@ export function ModelPicker({ value, models, onChange, defaultLabel, presets, co
                     onClick={() => choose(trimmedQ)}
                   >
                     <div className="mp-main">
-                      <b>使用自定义模型 / 接入点 ID</b>
+                      <b>{t('使用自定义模型 / 接入点 ID', 'Use custom model / endpoint ID')}</b>
                       <span>{trimmedQ}</span>
                     </div>
                     <div className="mp-badges">
-                      <em className="tool">回车确认</em>
+                      <em className="tool">{t('回车确认', 'Enter')}</em>
                     </div>
                   </button>
                 ) : null}
 
                 {list.length === 0 && !showManualOption ? (
-                  <div className="mp-empty">暂无列表，直接输入模型 ID（如 deepseek-chat / ep-...）即可使用</div>
+                  <div className="mp-empty">
+                    {t(
+                      '暂无列表，直接输入模型 ID（如 deepseek-chat / ep-...）即可使用',
+                      'No models listed — type any model ID (e.g. deepseek-chat) to use it',
+                    )}
+                  </div>
                 ) : null}
               </div>
 

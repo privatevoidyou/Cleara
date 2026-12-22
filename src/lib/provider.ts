@@ -1,4 +1,5 @@
 import type { AgentInfo, Settings } from '../types';
+import { tx } from './i18n.ts';
 
 export const OLLAMA_URL = 'http://127.0.0.1:11434/v1';
 export const LMSTUDIO_URL = 'http://127.0.0.1:1234/v1';
@@ -61,7 +62,7 @@ export function resolveActiveProvider(
   const findAgent = (id: string) => agents.find((a) => a.id === id);
   const has = (id: string) => !!findAgent(id)?.found;
   if (mode === 'offline') {
-    return { id: 'offline', kind: 'none', label: '已离线', connected: false, endpoint: '' };
+    return { id: 'offline', kind: 'none', label: tx('已离线', 'Offline'), connected: false, endpoint: '' };
   }
   if (mode === 'antigravity') {
     return {
@@ -144,22 +145,22 @@ export function resolveActiveProvider(
     const ep = settings?.baseUrl?.trim() || '';
     const low = ep.toLowerCase();
     const label = low.includes('volces.com')
-      ? '豆包 (火山方舟)'
+      ? tx('豆包 (火山方舟)', 'Doubao (Volcengine)')
       : low.includes('siliconflow')
-        ? '硅基流动'
+        ? tx('硅基流动', 'SiliconFlow')
         : low.includes('deepseek')
           ? 'DeepSeek'
           : low.includes('dashscope')
-            ? '通义千问'
+            ? tx('通义千问', 'Qwen (DashScope)')
             : low.includes('bigmodel.cn')
-              ? '智谱 GLM'
+              ? tx('智谱 GLM', 'Zhipu GLM')
               : low.includes('moonshot')
                 ? 'Kimi'
                 : low.includes('minimaxi')
                   ? 'MiniMax'
                   : low.includes('openrouter')
                     ? 'OpenRouter'
-                    : '云端模型';
+                    : tx('云端模型', 'Cloud API');
     const connected = !!ep && (isLocalHttpEndpoint(ep) || hasCustomKey);
     return { id: 'custom', kind: 'http', label, connected, endpoint: ep };
   }
@@ -200,9 +201,9 @@ export function resolveActiveProvider(
   }
   const ep = settings?.baseUrl?.trim() || '';
   if (ep && (isLocalHttpEndpoint(ep) || hasCustomKey)) {
-    return { id: 'custom', kind: 'http', label: '云端模型', connected: true, endpoint: ep };
+    return { id: 'custom', kind: 'http', label: tx('云端模型', 'Cloud API'), connected: true, endpoint: ep };
   }
-  return { id: 'none', kind: 'none', label: '未连接', connected: false, endpoint: '' };
+  return { id: 'none', kind: 'none', label: tx('未连接', 'Not connected'), connected: false, endpoint: '' };
 }
 
 export function providerSupportsImages(prov: {

@@ -1,6 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { api } from '../api';
+import { useI18n } from '../lib/i18n';
+import {
+  locDiagnoseAction,
+  locDiagnoseActionWhy,
+  locDiagnoseBaselineLabel,
+  locDiagnoseCaveat,
+  locDiagnoseEntryName,
+  locDiagnoseEstimate,
+  locDiagnoseGroup,
+  locDiagnoseTag,
+} from '../lib/localizeData';
 import { normalizeTheme, SKINS } from '../lib/skins';
 import { resolveActiveProvider, useStore } from '../state/store';
 import {
@@ -45,18 +56,20 @@ function GrowthRow({
   onOpen: (path: string) => void;
   onAsk: (e: DiagnoseEntry) => void;
 }) {
+  const { t, isEn } = useI18n();
   const metric = mode === 'snapshot' ? Math.max(0, entry.deltaBytes ?? 0) : entry.recent30dBytes;
   const barW = maxMetric > 0 ? Math.max(4, Math.min(100, (metric / maxMetric) * 100)) : 0;
+  const entryName = locDiagnoseEntryName(entry, isEn);
 
   return (
     <div className="diag-item">
       <div className="diag-item-main">
         <div className="diag-item-top">
-          <span className="diag-item-name" title={entry.name}>
-            {entry.name}
+          <span className="diag-item-name" title={entryName}>
+            {entryName}
           </span>
           {groupName ? <span className="badge-soft">{groupName}</span> : null}
-          {entry.tag ? <span className="diag-tag">{entry.tag}</span> : null}
+          {entry.tag ? <span className="diag-tag">{locDiagnoseTag(entry.tag, isEn)}</span> : null}
         </div>
         <div className="diag-item-path" title={entry.path}>
           {entry.path}
@@ -65,9 +78,11 @@ function GrowthRow({
           <i style={{ width: `${barW.toFixed(1)}%` }} />
         </div>
         <div className="diag-item-meta">
-          <span>当前总计 {entry.sizeText}</span>
+          <span>{t(`当前总计 ${entry.sizeText}`, `Total ${entry.sizeText}`)}</span>
           {mode === 'recent' && entry.recent7dBytes >= 10 * 1024 * 1024 ? (
-            <span>近 7 天修改占用 {fmtBytes(entry.recent7dBytes)}</span>
+            <span>
+              {t(`近 7 天修改占用 ${fmtBytes(entry.recent7dBytes)}`, `7d modified: ${fmtBytes(entry.recent7dBytes)}`)}
+            </span>
           ) : null}
         </div>
       </div>
@@ -78,15 +93,17 @@ function GrowthRow({
             ? fmtSignedBytes(entry.deltaBytes ?? 0)
             : `+${fmtBytes(entry.recent30dBytes)}`}
         </span>
-        <span className="diag-delta-cap">{mode === 'snapshot' ? '净增加' : '近 30 天修改占用'}</span>
+        <span className="diag-delta-cap">
+          {mode === 'snapshot' ? t('净增加', 'Net growth') : t('近 30 天修改占用', '30d modified')}
+        </span>
         <div className="diag-row-acts">
           {entry.canOpen ? (
             <button type="button" className="mini-glass" onClick={() => onOpen(entry.path)}>
-              打开
+              {t('打开', 'Open')}
             </button>
           ) : null}
           <button type="button" className="mini-glass" onClick={() => onAsk(entry)}>
-            问 AI
+            {t('问 AI', 'Ask AI')}
           </button>
         </div>
       </div>
@@ -95,6 +112,7 @@ function GrowthRow({
 }
 
 export function DiagnoseView() {
+  const { t, isEn } = useI18n();
   const {
     diagnose,
     diagnosing,
@@ -171,10 +189,19 @@ export function DiagnoseView() {
       setVmState(next);
       toast_(
         mode === 'auto'
-          ? '已恢复 Windows 自动管理虚拟内存，请点击开始菜单「重启」生效'
+          ? t(
+              '已恢复 Windows 自动管理虚拟内存，请点击开始菜单「重启」生效',
+              'Restored Windows automatic pagefile management. Restart your PC to apply.',
+            )
           : mode === 'move_off_c'
-            ? `已配置虚拟内存迁至 ${chosen} 盘并解除 C 盘保底，请点开始菜单「重启」（非关机）立即生效`
-            : `已锁定 C 盘分页文件 1～2 GB 并由 ${chosen} 盘分担，请点开始菜单「重启」（非关机）立即生效`,
+            ? t(
+                `已配置虚拟内存迁至 ${chosen} 盘并解除 C 盘保底，请点开始菜单「重启」（非关机）立即生效`,
+                `Moved pagefile to ${chosen} and cleared C: reserve. Click Restart (not Shut down) to apply.`,
+              )
+            : t(
+                `已锁定 C 盘分页文件 1～2 GB 并由 ${chosen} 盘分担，请点开始菜单「重启」（非关机）立即生效`,
+                `Capped C: pagefile at 1–2 GB and offloaded overflow to ${chosen}. Click Restart (not Shut down) to apply.`,
+              ),
       );
     } catch (e) {
       toast_(String(e));
@@ -202,7 +229,7 @@ export function DiagnoseView() {
     if (!diagnose || diagnose.totalBytes <= 0) return [];
     const list = diagnose.groups.map((g, idx) => ({
       id: g.id,
-      name: g.name,
+      name: locDiagnoseGroup(g, isEn).name,
       bytes: g.bytes,
       share: (g.bytes / diagnose.totalBytes) * 100,
       color: palette[idx % palette.length],
@@ -211,7 +238,7 @@ export function DiagnoseView() {
     if (diagnose.otherBytes > 0) {
       list.push({
         id: 'other',
-        name: '其他系统文件',
+        name: t('其他系统文件', 'Other System Files'),
         bytes: diagnose.otherBytes,
         share: (diagnose.otherBytes / diagnose.totalBytes) * 100,
         color: 'var(--w-scroll-hover)',
@@ -219,27 +246,34 @@ export function DiagnoseView() {
       });
     }
     return list;
-  }, [diagnose, palette]);
+  }, [diagnose, palette, isEn, t]);
 
   const groupNameMap = useMemo(() => {
     const m = new Map<string, string>();
     for (const g of diagnose?.groups ?? []) {
-      m.set(g.id, g.name);
+      m.set(g.id, locDiagnoseGroup(g, isEn).name);
     }
     return m;
-  }, [diagnose]);
+  }, [diagnose, isEn]);
 
   const openPath = (path: string) => {
-    api.openInExplorer(path).catch((err) => toast_(`打开失败：${String(err)}`));
+    api.openInExplorer(path).catch((err) => toast_(t(`打开失败：${String(err)}`, `Failed to open: ${String(err)}`)));
   };
 
   const askAboutEntry = (e: DiagnoseEntry) => {
-    const extra =
-      e.recent30dBytes >= 50 * 1024 * 1024
+    const name = locDiagnoseEntryName(e, isEn);
+    const extra = isEn
+      ? e.recent30dBytes >= 50 * 1024 * 1024
+        ? ` (currently ${e.sizeText}, ${fmtBytes(e.recent30dBytes)} modified in last 30 days)`
+        : ` (currently ${e.sizeText})`
+      : e.recent30dBytes >= 50 * 1024 * 1024
         ? `（当前 ${e.sizeText}，近 30 天修改文件占用 ${fmtBytes(e.recent30dBytes)}）`
         : `（当前 ${e.sizeText}）`;
     sendChat(
-      `请用大白话精简告诉我 C 盘里的「${e.name}」（路径：${e.path}）${extra}里哪些放心删、哪些建议删、哪些别碰，能删的直接放到左侧「AI 推荐」。`,
+      t(
+        `请用大白话精简告诉我 C 盘里的「${e.name}」（路径：${e.path}）${extra}里哪些放心删、哪些建议删、哪些别碰，能删的直接放到左侧「AI 推荐」。`,
+        `In plain English, explain what "${name}" (${e.path})${extra} is on drive C:, what is safe to delete vs keep, and queue safe cleanup candidates into "AI Picks".`,
+      ),
     );
   };
 
@@ -277,12 +311,17 @@ export function DiagnoseView() {
     try {
       await navigator.clipboard.writeText(cmd);
       setCopiedId(id);
-      toast_('命令已复制，请右键开始菜单打开「终端（管理员）」后粘贴运行');
+      toast_(
+        t(
+          '命令已复制，请右键开始菜单打开「终端（管理员）」后粘贴运行',
+          'Command copied — right-click Start → Terminal (Admin) and paste to run',
+        ),
+      );
       window.setTimeout(() => {
         setCopiedId((cur) => (cur === id ? null : cur));
       }, 2200);
     } catch {
-      toast_('复制失败，请手动选中命令复制');
+      toast_(t('复制失败，请手动选中命令复制', 'Copy failed — please select and copy manually'));
     }
   };
 
@@ -319,13 +358,18 @@ export function DiagnoseView() {
       <div className="view-head glass-card">
         <div className="view-head-copy">
           <h2>
-            C 盘空间体检
+            {t('C 盘空间体检', 'C: Drive Diagnostics')}
             {diagnose ? (
-              <span className="view-stat">已用 {usedPct.toFixed(0)}%</span>
+              <span className="view-stat">
+                {t(`已用 ${usedPct.toFixed(0)}%`, `${usedPct.toFixed(0)}% used`)}
+              </span>
             ) : null}
           </h2>
           <p>
-            把普通垃圾清理看不见的虚拟内存、隐藏目录、社交与浏览器离线膨胀、系统更新一并拆清楚，并记录快照追踪空间变化。
+            {t(
+              '把普通垃圾清理看不见的虚拟内存、隐藏目录、社交与浏览器离线膨胀、系统更新一并拆清楚，并记录快照追踪空间变化。',
+              'Breaks down what regular cleaners miss — pagefile, hibernation, hidden dot-folders, chat/browser bloat & Windows updates — with snapshot diff tracking.',
+            )}
           </p>
         </div>
         <div className="view-head-acts">
@@ -337,11 +381,11 @@ export function DiagnoseView() {
             }
           >
             <Icon name="external" />
-            存储感知
+            {t('存储感知', 'Storage Sense')}
           </LiquidButton>
           <LiquidButton variant="primary" size="sm" disabled={diagnosing} onClick={runDiagnose}>
             <Icon name="refresh" />
-            {diagnosing ? '体检中…' : '重新体检'}
+            {diagnosing ? t('体检中…', 'Analyzing…') : t('重新体检', 'Re-analyze')}
           </LiquidButton>
         </div>
       </div>
@@ -349,41 +393,56 @@ export function DiagnoseView() {
       {diagnosing && !diagnose ? (
         <div className="glass-sheet diag-loading">
           <div className="diag-loading-top">
-            <b>正在深入分析 C 盘空间去向与近期修改文件占用…</b>
+            <b>
+              {t(
+                '正在深入分析 C 盘空间去向与近期修改文件占用…',
+                'Analyzing C: drive storage breakdown & recent growth…',
+              )}
+            </b>
             <span>{Math.round(progPct)}%</span>
           </div>
           <div className="diag-prog">
             <i style={{ width: `${progPct.toFixed(1)}%` }} />
           </div>
           <div className="muted-txt">
-            当前检查：{diagnoseProgress?.name || '读取目录信息'}（全程只读，不会改动任何文件）
+            {t(
+              `当前检查：${diagnoseProgress?.name || '读取目录信息'}（全程只读，不会改动任何文件）`,
+              `Inspecting: ${diagnoseProgress?.name || 'reading folders'} (strictly read-only)`,
+            )}
           </div>
         </div>
       ) : diagnoseError && !diagnose ? (
         <div className="empty-sheet glass-sheet">
-          <b>体检未能完成</b>
+          <b>{t('体检未能完成', 'Analysis Failed')}</b>
           <p>{diagnoseError}</p>
           <LiquidButton variant="primary" size="sm" onClick={runDiagnose}>
-            重试体检
+            {t('重试体检', 'Retry')}
           </LiquidButton>
         </div>
       ) : diagnose ? (
         <>
-          {diagnoseError ? <div className="errbar">重新体检失败：{diagnoseError}</div> : null}
+          {diagnoseError ? (
+            <div className="errbar">
+              {t(`重新体检失败：${diagnoseError}`, `Re-analysis failed: ${diagnoseError}`)}
+            </div>
+          ) : null}
           <div className="glass-card diag-summary">
             {diagnosing ? (
-              <div className="diag-prog diag-prog-slim" aria-label="正在刷新体检">
+              <div className="diag-prog diag-prog-slim" aria-label={t('正在刷新体检', 'Refreshing diagnostics')}>
                 <i style={{ width: `${progPct.toFixed(1)}%` }} />
               </div>
             ) : null}
 
             <div className="diag-cap-row">
               <div className="diag-cap-main">
-                <span className="diag-cap-kicker">本地磁盘 (C:) 当前可用</span>
+                <span className="diag-cap-kicker">{t('本地磁盘 (C:) 当前可用', 'Local Disk (C:) Free Space')}</span>
                 <div className="diag-cap-num">
                   <b>{fmtBytes(diagnose.freeBytes)}</b>
                   <span>
-                    已用 {fmtBytes(diagnose.usedBytes)} · 共 {fmtBytes(diagnose.totalBytes)}
+                    {t(
+                      `已用 ${fmtBytes(diagnose.usedBytes)} · 共 ${fmtBytes(diagnose.totalBytes)}`,
+                      `${fmtBytes(diagnose.usedBytes)} used · ${fmtBytes(diagnose.totalBytes)} total`,
+                    )}
                   </span>
                 </div>
               </div>
@@ -398,11 +457,18 @@ export function DiagnoseView() {
                           : ''
                     }`}
                   >
-                    较 {diagnose.vsPrev.baselineLabel} 已用{' '}
-                    {fmtSignedBytes(diagnose.vsPrev.usedDeltaBytes)}
+                    {t(
+                      `较 ${diagnose.vsPrev.baselineLabel} 已用 ${fmtSignedBytes(diagnose.vsPrev.usedDeltaBytes)}`,
+                      `vs ${locDiagnoseBaselineLabel(diagnose.vsPrev.baselineLabel, true)}: ${fmtSignedBytes(diagnose.vsPrev.usedDeltaBytes)}`,
+                    )}
                   </span>
                 ) : (
-                  <span className="diag-pill">已建立第 1 份基准快照 · 下次可对比净增长</span>
+                  <span className="diag-pill">
+                    {t(
+                      '已建立第 1 份基准快照 · 下次可对比净增长',
+                      'Baseline snapshot #1 saved — re-run later to diff net growth',
+                    )}
+                  </span>
                 )}
                 {!isElevated && !diagnose.shadowReadable ? (
                   <button
@@ -410,13 +476,13 @@ export function DiagnoseView() {
                     className="mini-glass"
                     onClick={() => relaunchAdmin()}
                   >
-                    管理员重启看还原点
+                    {t('管理员重启看还原点', 'Admin to Read Restore Points')}
                   </button>
                 ) : null}
               </div>
             </div>
 
-            <div className="diag-stack" role="img" aria-label="C 盘空间构成比例">
+            <div className="diag-stack" role="img" aria-label={t('C 盘空间构成比例', 'C: drive space breakdown')}>
               {segments.map((seg) => (
                 <button
                   key={seg.id}
@@ -427,7 +493,7 @@ export function DiagnoseView() {
                     width: `${Math.max(0.8, seg.share).toFixed(2)}%`,
                     background: seg.color,
                   }}
-                  title={`${seg.name}：${fmtBytes(seg.bytes)}（${fmtPct(seg.bytes, diagnose.totalBytes)}）`}
+                  title={`${seg.name}: ${fmtBytes(seg.bytes)} (${fmtPct(seg.bytes, diagnose.totalBytes)})`}
                   onMouseEnter={() => setHoverSeg(seg.id)}
                   onMouseLeave={() => setHoverSeg(null)}
                   onClick={() => seg.clickable && jumpToGroup(seg.id)}
@@ -454,7 +520,7 @@ export function DiagnoseView() {
               ))}
               <span className="diag-leg-item free">
                 <i aria-hidden="true" />
-                <span>可用空间</span>
+                <span>{t('可用空间', 'Free Space')}</span>
                 <b>{fmtBytes(diagnose.freeBytes)}</b>
                 <em>{fmtPct(diagnose.freeBytes, diagnose.totalBytes)}</em>
               </span>
@@ -464,77 +530,95 @@ export function DiagnoseView() {
           <div className="diag-tab-row">
             <LiquidSegmented
               theme={theme}
-              width={340}
+              width={isEn ? 380 : 340}
               height={34}
               value={tab}
               onChange={setTab}
               options={[
-                { value: 'actions', label: `恢复建议 (${diagnose.actions.length})` },
-                { value: 'breakdown', label: `空间去哪了 (${diagnose.groups.length})` },
-                { value: 'growth', label: '谁在悄悄涨' },
+                { value: 'actions', label: t(`恢复建议 (${diagnose.actions.length})`, `Actions (${diagnose.actions.length})`) },
+                { value: 'breakdown', label: t(`空间去哪了 (${diagnose.groups.length})`, `Breakdown (${diagnose.groups.length})`) },
+                { value: 'growth', label: t('谁在悄悄涨', 'Growth Tracker') },
               ]}
             />
             <span className="muted-txt">
-              耗时 {(diagnose.elapsedMs / 1000).toFixed(1)} 秒 · 已存 {diagnose.snapshotCount} 份快照
+              {t(
+                `耗时 ${(diagnose.elapsedMs / 1000).toFixed(1)} 秒 · 已存 ${diagnose.snapshotCount} 份快照`,
+                `${(diagnose.elapsedMs / 1000).toFixed(1)}s · ${diagnose.snapshotCount} snapshot${diagnose.snapshotCount === 1 ? '' : 's'}`,
+              )}
             </span>
           </div>
 
           {tab === 'actions' ? (
             <div className="diag-actions">
-              {diagnose.actions.map((act) => (
+              {diagnose.actions.map((act) => {
+                const locAct = locDiagnoseAction(act, isEn);
+                return (
                 <div key={act.id} className="glass-card diag-act-card">
                   <div className="diag-act-head">
                     <div className="diag-act-title-wrap">
                       <span className={`tag ${act.priority === 'high' ? 'safe' : act.priority === 'medium' ? 'suggest' : 'mute'}`}>
-                        {act.priorityLabel}
+                        {locAct.prio}
                       </span>
-                      <h3>{act.title}</h3>
+                      <h3>{locAct.title}</h3>
                     </div>
-                    <span className="diag-act-est">{act.estimateText}</span>
+                    <span className="diag-act-est">{locDiagnoseEstimate(act.estimateText, isEn)}</span>
                   </div>
-                  <p className="diag-act-why">{act.why}</p>
+                  <p className="diag-act-why">{locDiagnoseActionWhy(act, isEn)}</p>
                   {act.id === 'act_pagefile' && vmInfo ? (
                     <div className="vm-box">
                       <div className="vm-status-row">
                         <span className={`vm-pill ${vmInfo.pendingReboot ? 'ok' : vmInfo.autoManaged ? 'warn' : 'ok'}`}>
                           {vmInfo.pendingReboot
-                            ? '新配置已写入 · 重启后生效'
+                            ? t('新配置已写入 · 重启后生效', 'Saved · Restart to Apply')
                             : vmInfo.autoManaged
-                              ? '当前状态：系统自动管理'
-                              : '当前状态：已手动配置'}
+                              ? t('当前状态：系统自动管理', 'Status: Windows Auto-Managed')
+                              : t('当前状态：已手动配置', 'Status: Custom Configured')}
                         </span>
                         {vmInfo.ramTotalMb > 0 ? (
                           <span className="vm-pill">
-                            物理内存 {(vmInfo.ramTotalMb / 1024).toFixed(0)} GB · 已提交{' '}
-                            {(vmInfo.commitUsedMb / 1024).toFixed(1)} GB
+                            {t(
+                              `物理内存 ${(vmInfo.ramTotalMb / 1024).toFixed(0)} GB · 已提交 ${(vmInfo.commitUsedMb / 1024).toFixed(1)} GB`,
+                              `RAM ${(vmInfo.ramTotalMb / 1024).toFixed(0)} GB · Commit ${(vmInfo.commitUsedMb / 1024).toFixed(1)} GB`,
+                            )}
                           </span>
                         ) : null}
                         {vmInfo.pagefileOnOsVolume ? (
-                          <span className="vm-pill warn" title="注册表 PagefileOnOsVolume=1 会阻止直接把 C 盘设为无分页文件">
-                            系统盘强制保底已开
+                          <span
+                            className="vm-pill warn"
+                            title={t(
+                              '注册表 PagefileOnOsVolume=1 会阻止直接把 C 盘设为无分页文件',
+                              'Registry PagefileOnOsVolume=1 forces a reserve pagefile on C:',
+                            )}
+                          >
+                            {t('系统盘强制保底已开', 'OS Reserve Enforced')}
                           </span>
                         ) : null}
                         {vmInfo.hiberbootEnabled ? (
-                          <span className="vm-pill" title="快速启动开启时，「关机」不会重置分页文件，必须点「重启」">
-                            须点「重启」（勿选关机）
+                          <span
+                            className="vm-pill"
+                            title={t(
+                              '快速启动开启时，「关机」不会重置分页文件，必须点「重启」',
+                              'With Fast Startup enabled, Shut down will not reset pagefile — use Restart',
+                            )}
+                          >
+                            {t('须点「重启」（勿选关机）', 'Use Restart (Not Shut Down)')}
                           </span>
                         ) : null}
                       </div>
 
                       {vmInfo.configuredEntries.length > 0 ? (
                         <div className="vm-meta-line">
-                          <span>已登记规则：</span>
+                          <span>{t('已登记规则：', 'Active rules: ')}</span>
                           <code>{vmInfo.configuredEntries.join('  |  ')}</code>
                         </div>
                       ) : null}
 
                       {vmInfo.orphanPagefiles.length > 0 ? (
                         <div className="vm-orphan-note">
-                          检测到其他盘存在历史废弃分页文件（未激活）：
-                          {vmInfo.orphanPagefiles
-                            .map(([p, sz]) => `${p} (${fmtBytes(sz)})`)
-                            .join('、')}
-                          。
+                          {t(
+                            `检测到其他盘存在历史废弃分页文件（未激活）：${vmInfo.orphanPagefiles.map(([p, sz]) => `${p} (${fmtBytes(sz)})`).join('、')}。`,
+                            `Inactive legacy pagefiles found on other drives: ${vmInfo.orphanPagefiles.map(([p, sz]) => `${p} (${fmtBytes(sz)})`).join(', ')}.`,
+                          )}
                         </div>
                       ) : null}
 
@@ -542,7 +626,7 @@ export function DiagnoseView() {
                         <div className="vm-controls">
                           {vmInfo.altDrives.length > 0 ? (
                             <div className="vm-drive-pick">
-                              <span>分担分区：</span>
+                              <span>{t('分担分区：', 'Target drive: ')}</span>
                               {vmInfo.altDrives.map(([drv, freeGb]) => (
                                 <button
                                   key={drv}
@@ -551,8 +635,8 @@ export function DiagnoseView() {
                                   disabled={vmBusy}
                                   onClick={() => setVmDrive(drv)}
                                 >
-                                  <span>{drv.replace(/:$/, '')} 盘</span>
-                                  <em>剩 {freeGb.toFixed(0)} GB</em>
+                                  <span>{t(`${drv.replace(/:$/, '')} 盘`, `Drive ${drv.replace(/:$/, '')}:`)}</span>
+                                  <em>{t(`剩 ${freeGb.toFixed(0)} GB`, `${freeGb.toFixed(0)} GB free`)}</em>
                                 </button>
                               ))}
                             </div>
@@ -569,8 +653,11 @@ export function DiagnoseView() {
                                       onClick={() => void applyVmPreset('c_small_alt_auto')}
                                     >
                                       {vmBusy
-                                        ? '写入中…'
-                                        : `一键推荐：C 盘限 1~2 GB + ${(vmDrive || vmInfo.altDrives[0][0]).replace(/:$/, '')} 盘分担`}
+                                        ? t('写入中…', 'Applying…')
+                                        : t(
+                                            `一键推荐：C 盘限 1~2 GB + ${(vmDrive || vmInfo.altDrives[0][0]).replace(/:$/, '')} 盘分担`,
+                                            `Recommended: Cap C: at 1–2 GB + Offload to ${(vmDrive || vmInfo.altDrives[0][0]).replace(/:$/, '')}:`,
+                                          )}
                                     </LiquidButton>
                                     <LiquidButton
                                       variant="glass"
@@ -579,11 +666,20 @@ export function DiagnoseView() {
                                       onClick={() => void applyVmPreset('move_off_c')}
                                       title={
                                         vmInfo.pagefileOnOsVolume
-                                          ? '将 C 盘设为无分页文件并关闭系统强制保底（注意：若 C 盘开启了 BitLocker 而目标盘未加密，换出内存页将落在未加密分区，且不保存蓝屏转储）'
-                                          : '将 C 盘设为无分页文件（将不保存蓝屏转储）'
+                                          ? t(
+                                              '将 C 盘设为无分页文件并关闭系统强制保底（注意：若 C 盘开启了 BitLocker 而目标盘未加密，换出内存页将落在未加密分区，且不保存蓝屏转储）',
+                                              'Removes pagefile from C: completely (crash dumps disabled; check BitLocker if moving to an unencrypted drive)',
+                                            )
+                                          : t(
+                                              '将 C 盘设为无分页文件（将不保存蓝屏转储）',
+                                              'Removes pagefile from C: completely (BSOD crash dumps disabled)',
+                                            )
                                       }
                                     >
-                                      彻底迁离 C 盘（仅用 {(vmDrive || vmInfo.altDrives[0][0]).replace(/:$/, '')} 盘）
+                                      {t(
+                                        `彻底迁离 C 盘（仅用 ${(vmDrive || vmInfo.altDrives[0][0]).replace(/:$/, '')} 盘）`,
+                                        `Move Completely to ${(vmDrive || vmInfo.altDrives[0][0]).replace(/:$/, '')}:`,
+                                      )}
                                     </LiquidButton>
                                   </>
                                 ) : null}
@@ -594,7 +690,7 @@ export function DiagnoseView() {
                                     disabled={vmBusy}
                                     onClick={() => void applyVmPreset('auto')}
                                   >
-                                    恢复系统自动管理
+                                    {t('恢复系统自动管理', 'Restore Auto-Manage')}
                                   </LiquidButton>
                                 ) : null}
                               </>
@@ -605,7 +701,7 @@ export function DiagnoseView() {
                                 onClick={() => void relaunchAdmin()}
                               >
                                 <Icon name="shield" />
-                                以管理员重启后一键配置（避开系统老弹窗）
+                                {t('以管理员重启后一键配置（避开系统老弹窗）', 'Relaunch as Admin for One-Click Setup')}
                               </LiquidButton>
                             )}
                           </div>
@@ -615,14 +711,22 @@ export function DiagnoseView() {
                   ) : null}
                   {act.command ? (
                     <details className="diag-adv-details">
-                      <summary>进阶手动命令行操作（普通用户无需操作，点击展开）</summary>
+                      <summary>
+                        {t(
+                          '进阶手动命令行操作（普通用户无需操作，点击展开）',
+                          'Advanced manual command (optional — click to expand)',
+                        )}
+                      </summary>
                       <div className="diag-adv-body">
                         {act.command.toLowerCase().includes('powercfg') ? (
                           <div className="diag-cmd-warn">
-                            温馨提示：笔记本电脑建议保留休眠功能；关闭后合盖长时间放置可能增加耗电，且快速启动将一并停用。
+                            {t(
+                              '温馨提示：笔记本电脑建议保留休眠功能；关闭后合盖长时间放置可能增加耗电，且快速启动将一并停用。',
+                              'Tip: Keep hibernation enabled on laptops. Disabling it also turns off Fast Startup and may drain battery when sleeping.',
+                            )}
                           </div>
                         ) : null}
-                        {act.steps.length > 0 ? (
+                        {act.steps.length > 0 && !isEn ? (
                           <ol className="diag-steps">
                             {act.steps.map((s, idx) => (
                               <li key={idx}>{s}</li>
@@ -637,24 +741,24 @@ export function DiagnoseView() {
                             onClick={() => copyCommand(act.id, act.command)}
                           >
                             <Icon name={copiedId === act.id ? 'check' : 'copy'} />
-                            {copiedId === act.id ? '已复制' : '复制命令'}
+                            {copiedId === act.id ? t('已复制', 'Copied') : t('复制命令', 'Copy')}
                           </button>
                         </div>
-                        {act.commandHint ? (
+                        {act.commandHint && !isEn ? (
                           <div className="diag-cmd-hint">{act.commandHint}</div>
                         ) : null}
                       </div>
                     </details>
                   ) : (
                     <>
-                      {act.steps.length > 0 ? (
+                      {act.steps.length > 0 && !isEn ? (
                         <ol className="diag-steps">
                           {act.steps.map((s, idx) => (
                             <li key={idx}>{s}</li>
                           ))}
                         </ol>
                       ) : null}
-                      {act.commandHint ? (
+                      {act.commandHint && !isEn ? (
                         <div className="diag-cmd-hint">{act.commandHint}</div>
                       ) : null}
                     </>
@@ -666,7 +770,7 @@ export function DiagnoseView() {
                         size="sm"
                         onClick={() => runAction(act)}
                       >
-                        {act.actionLabel}
+                        {locAct.label}
                       </LiquidButton>
                       {aiConnected && act.id === 'act_chat_browser' && act.actionTarget ? (
                         <LiquidButton
@@ -677,21 +781,28 @@ export function DiagnoseView() {
                               act.actionTarget.toLowerCase().includes('edge\\user data') ||
                               act.actionTarget.toLowerCase().includes('chrome\\user data');
                             const prompt = isBrowser
-                              ? `请帮我检查「${act.actionTarget}」里哪些网页缓存可以放心删，用大白话精简告诉我结论，能删的直接放到左侧「AI 推荐」（绝不碰书签、密码和登录态）。`
-                              : `请帮我检查「${act.actionTarget}」里哪些缓存或旧更新包能删，用大白话精简告诉我哪些放心删、哪些别碰，能删的直接放到左侧「AI 推荐」。`;
+                              ? t(
+                                  `请帮我检查「${act.actionTarget}」里哪些网页缓存可以放心删，用大白话精简告诉我结论，能删的直接放到左侧「AI 推荐」（绝不碰书签、密码和登录态）。`,
+                                  `Inspect "${act.actionTarget}" and tell me in plain English which browser caches are safe to clear without touching bookmarks, passwords, or logins. Queue safe items into "AI Picks".`,
+                                )
+                              : t(
+                                  `请帮我检查「${act.actionTarget}」里哪些缓存或旧更新包能删，用大白话精简告诉我哪些放心删、哪些别碰，能删的直接放到左侧「AI 推荐」。`,
+                                  `Inspect "${act.actionTarget}" and tell me in plain English which caches or old updaters are safe to delete vs keep. Queue safe items into "AI Picks".`,
+                                );
                             sendChat(prompt);
                           }}
                         >
                           {act.actionTarget.toLowerCase().includes('edge\\user data') ||
                           act.actionTarget.toLowerCase().includes('chrome\\user data')
-                            ? '让 AI 查旧站点与子目录'
-                            : '让 AI 查缓存子目录'}
+                            ? t('让 AI 查旧站点与子目录', 'Ask AI to Inspect Profile')
+                            : t('让 AI 查缓存子目录', 'Ask AI to Inspect Caches')}
                         </LiquidButton>
                       ) : null}
                     </div>
                   ) : null}
                 </div>
-              ))}
+                );
+              })}
             </div>
           ) : null}
 
@@ -700,6 +811,7 @@ export function DiagnoseView() {
               {diagnose.groups.map((g, idx) => {
                 const isOpen = !!openGroups[g.id];
                 const color = palette[idx % palette.length];
+                const locG = locDiagnoseGroup(g, isEn);
                 const maxItem = g.items.reduce(
                   (m, it) => (it.hardlinkNote ? m : Math.max(m, it.bytes)),
                   0,
@@ -717,19 +829,19 @@ export function DiagnoseView() {
                       <span className="diag-dot" style={{ background: color }} aria-hidden="true" />
                       <div className="diag-group-copy">
                         <div className="diag-group-title">
-                          <b>{g.name}</b>
+                          <b>{locG.name}</b>
                           {g.recent30dBytes >= 150 * 1024 * 1024 ? (
                             <span className="diag-chip">
-                              近 30 天修改占用 {fmtBytes(g.recent30dBytes)}
+                              {t(`近 30 天修改占用 ${fmtBytes(g.recent30dBytes)}`, `30d modified ${fmtBytes(g.recent30dBytes)}`)}
                             </span>
                           ) : null}
                           {g.deltaBytes ? (
                             <span className={`diag-chip ${g.deltaBytes > 0 ? 'up' : 'down'}`}>
-                              较上次 {fmtSignedBytes(g.deltaBytes)}
+                              {t(`较上次 ${fmtSignedBytes(g.deltaBytes)}`, `Delta ${fmtSignedBytes(g.deltaBytes)}`)}
                             </span>
                           ) : null}
                         </div>
-                        <p>{g.summary}</p>
+                        <p>{locG.summary}</p>
                       </div>
                       <div className="diag-group-size">
                         <b>{g.sizeText}</b>
@@ -741,24 +853,29 @@ export function DiagnoseView() {
                     {isOpen ? (
                       <div className="diag-group-body">
                         {g.items.length === 0 ? (
-                          <div className="diag-empty-sub">该分类下暂未发现大于 25 MB 的条目。</div>
+                          <div className="diag-empty-sub">
+                            {t('该分类下暂未发现大于 25 MB 的条目。', 'No entries over 25 MB found in this category.')}
+                          </div>
                         ) : (
                           g.items.map((it) => {
                             const w =
                               !it.hardlinkNote && maxItem > 0
                                 ? Math.max(3, Math.min(100, (it.bytes / maxItem) * 100))
                                 : 0;
+                            const itemName = locDiagnoseEntryName(it, isEn);
                             return (
                               <div key={`${it.path}-${it.name}`} className="diag-item">
                                 <div className="diag-item-main">
                                   <div className="diag-item-top">
-                                    <span className="diag-item-name" title={it.name}>
-                                      {it.name}
+                                    <span className="diag-item-name" title={itemName}>
+                                      {itemName}
                                     </span>
-                                    {it.tag ? <span className="diag-tag">{it.tag}</span> : null}
+                                    {it.tag ? (
+                                      <span className="diag-tag">{locDiagnoseTag(it.tag, isEn)}</span>
+                                    ) : null}
                                     {it.recent30dBytes >= 100 * 1024 * 1024 ? (
                                       <span className="diag-chip">
-                                        近 30 天 +{fmtBytes(it.recent30dBytes)}
+                                        {t(`近 30 天 +${fmtBytes(it.recent30dBytes)}`, `30d +${fmtBytes(it.recent30dBytes)}`)}
                                       </span>
                                     ) : null}
                                     {it.deltaBytes ? (
@@ -777,7 +894,7 @@ export function DiagnoseView() {
                                       <i style={{ width: `${w.toFixed(1)}%`, background: color }} />
                                     </div>
                                   ) : null}
-                                  {it.note ? <div className="diag-item-note">{it.note}</div> : null}
+                                  {it.note && !isEn ? <div className="diag-item-note">{it.note}</div> : null}
                                 </div>
                                 <div className="diag-item-right">
                                   <span className="diag-item-val">{it.sizeText}</span>
@@ -788,7 +905,7 @@ export function DiagnoseView() {
                                         className="mini-glass"
                                         onClick={() => openPath(it.path)}
                                       >
-                                        打开
+                                        {t('打开', 'Open')}
                                       </button>
                                     ) : null}
                                     {!it.locked ? (
@@ -797,7 +914,7 @@ export function DiagnoseView() {
                                         className="mini-glass"
                                         onClick={() => askAboutEntry(it)}
                                       >
-                                        问 AI
+                                        {t('问 AI', 'Ask AI')}
                                       </button>
                                     ) : it.path.toLowerCase().includes('pagefile') ? (
                                       <button
@@ -810,7 +927,7 @@ export function DiagnoseView() {
                                             .catch((e) => toast_(String(e)))
                                         }
                                       >
-                                        去调整
+                                        {t('去调整', 'Adjust')}
                                       </button>
                                     ) : it.path.toLowerCase().includes('system volume') ? (
                                       <button
@@ -823,7 +940,7 @@ export function DiagnoseView() {
                                             .catch((e) => toast_(String(e)))
                                         }
                                       >
-                                        去查看
+                                        {t('去查看', 'Inspect')}
                                       </button>
                                     ) : null}
                                   </div>
@@ -841,9 +958,17 @@ export function DiagnoseView() {
               {diagnose.otherBytes > 0 ? (
                 <div className="glass-card diag-other-note">
                   <div>
-                    <b>其他系统文件与未展开目录：{fmtBytes(diagnose.otherBytes)}</b>
+                    <b>
+                      {t(
+                        `其他系统文件与未展开目录：${fmtBytes(diagnose.otherBytes)}`,
+                        `Other System Files & Minor Folders: ${fmtBytes(diagnose.otherBytes)}`,
+                      )}
+                    </b>
                     <p>
-                      包含 Windows 核心程序文件、休眠/还原点未开放读取部分、小于 25 MB 的零散目录以及系统卷元数据。如需逐项深挖，可让右侧 AI 助手协助检查。
+                      {t(
+                        '包含 Windows 核心程序文件、休眠/还原点未开放读取部分、小于 25 MB 的零散目录以及系统卷元数据。如需逐项深挖，可让右侧 AI 助手协助检查。',
+                        'Includes core Windows binaries, protected restore/hibernation segments, small folders under 25 MB, and volume metadata. Ask the AI Advisor on the right to inspect further.',
+                      )}
                     </p>
                   </div>
                 </div>
@@ -858,21 +983,40 @@ export function DiagnoseView() {
                   {hasSnapshotDiff ? (
                     effectiveGrowthMode === 'snapshot' && activeDiff ? (
                       <span>
-                        对比 <b>{activeDiff.baselineLabel}</b> 快照：C 盘已用空间{' '}
+                        {t('对比 ', 'Compared to ')}
+                        <b>{locDiagnoseBaselineLabel(activeDiff.baselineLabel, isEn)}</b>
+                        {t(' 快照：C 盘已用空间 ', ' snapshot: C: used space ')}
                         <b className={activeDiff.usedDeltaBytes > 0 ? 'txt-up' : 'txt-down'}>
                           {fmtSignedBytes(activeDiff.usedDeltaBytes)}
                         </b>
-                        （当时已用 {fmtBytes(activeDiff.baselineUsedBytes)}）。
+                        {t(
+                          `（当时已用 ${fmtBytes(activeDiff.baselineUsedBytes)}）。`,
+                          ` (was ${fmtBytes(activeDiff.baselineUsedBytes)}).`,
+                        )}
                       </span>
                     ) : (
                       <span>
-                        按文件最近修改时间统计，找出 <b>近 30 天修改文件占用最大</b> 的目录（已自动排除系统核心库与静态软件本体）。
+                        {t(
+                          '按文件最近修改时间统计，找出 ',
+                          'Ranked by file modification time — highlighting folders with the ',
+                        )}
+                        <b>{t('近 30 天修改文件占用最大', 'largest 30-day modified footprint')}</b>
+                        {t(
+                          ' 的目录（已自动排除系统核心库与静态软件本体）。',
+                          ' (excluding static system libraries).',
+                        )}
                       </span>
                     )
                   ) : (
                     <span>
-                      已将本次体检存为 <b>第 1 份基准快照</b>；过几天再来点「重新体检」，就能精确对比每个目录净涨了多少。下面先按{' '}
-                      <b>近 30 天修改文件占用</b> 定位当前最活跃的占用来源：
+                      {t('已将本次体检存为 ', 'Saved as ')}
+                      <b>{t('第 1 份基准快照', 'Baseline Snapshot #1')}</b>
+                      {t(
+                        '；过几天再来点「重新体检」，就能精确对比每个目录净涨了多少。下面先按 ',
+                        '. Re-analyze in a few days to see exact net growth per folder. Meanwhile, sorted by ',
+                      )}
+                      <b>{t('近 30 天修改文件占用', '30-day modified files')}</b>
+                      {t(' 定位当前最活跃的占用来源：', ':')}
                     </span>
                   )}
                 </div>
@@ -880,13 +1024,13 @@ export function DiagnoseView() {
                   <div className="diag-growth-ctrls">
                     <LiquidSegmented
                       theme={theme}
-                      width={216}
+                      width={isEn ? 236 : 216}
                       height={30}
                       value={effectiveGrowthMode}
                       onChange={setGrowthMode}
                       options={[
-                        { value: 'recent', label: '近 30 天修改占用' },
-                        { value: 'snapshot', label: '历史快照对比' },
+                        { value: 'recent', label: t('近 30 天修改占用', '30d Modified') },
+                        { value: 'snapshot', label: t('历史快照对比', 'Snapshot Diff') },
                       ]}
                     />
                     {effectiveGrowthMode === 'snapshot' && diagnose.vsFirst ? (
@@ -896,8 +1040,14 @@ export function DiagnoseView() {
                         onClick={() => setSnapBase((b) => (b === 'prev' ? 'first' : 'prev'))}
                       >
                         {snapBase === 'prev'
-                          ? `改对比最早（${diagnose.vsFirst.baselineLabel}）`
-                          : `改对比上次（${diagnose.vsPrev?.baselineLabel ?? ''}）`}
+                          ? t(
+                              `改对比最早（${diagnose.vsFirst.baselineLabel}）`,
+                              `Compare earliest (${locDiagnoseBaselineLabel(diagnose.vsFirst.baselineLabel, true)})`,
+                            )
+                          : t(
+                              `改对比上次（${diagnose.vsPrev?.baselineLabel ?? ''}）`,
+                              `Compare previous (${locDiagnoseBaselineLabel(diagnose.vsPrev?.baselineLabel ?? '', true)})`,
+                            )}
                       </button>
                     ) : null}
                   </div>
@@ -907,8 +1057,14 @@ export function DiagnoseView() {
               {diagnose.pagefileBytes >= 8 * 1073741824 ? (
                 <div className="diag-tip-strip">
                   <span>
-                    动态波动提示：虚拟内存文件 <b>C:\pagefile.sys</b> 当前占{' '}
-                    <b>{fmtBytes(diagnose.pagefileBytes)}</b>。即使你没下载任何文件，高负载时它也会临时涨大十几 GB，导致可用空间肉眼可见缩水。
+                    {t('动态波动提示：虚拟内存文件 ', 'Dynamic size tip: ')}
+                    <b>C:\pagefile.sys</b>
+                    {t(' 当前占 ', ' currently uses ')}
+                    <b>{fmtBytes(diagnose.pagefileBytes)}</b>
+                    {t(
+                      '。即使你没下载任何文件，高负载时它也会临时涨大十几 GB，导致可用空间肉眼可见缩水。',
+                      '. Under heavy RAM load it can expand by 10+ GB automatically, making free space shrink even without downloads.',
+                    )}
                   </span>
                   <button
                     type="button"
@@ -920,7 +1076,7 @@ export function DiagnoseView() {
                         .catch((e) => toast_(String(e)))
                     }
                   >
-                    去改放其他盘 →
+                    {t('去改放其他盘 →', 'Move to another drive →')}
                   </button>
                 </div>
               ) : null}
@@ -929,13 +1085,19 @@ export function DiagnoseView() {
                 <div className="empty-sheet glass-sheet">
                   <b>
                     {effectiveGrowthMode === 'snapshot'
-                      ? '相较基准快照，暂无明显净增目录'
-                      : '近 30 天内未发现大幅修改占用目录'}
+                      ? t('相较基准快照，暂无明显净增目录', 'No significant folder growth since baseline')
+                      : t('近 30 天内未发现大幅修改占用目录', 'No rapidly growing folders in the last 30 days')}
                   </b>
                   <p>
                     {effectiveGrowthMode === 'snapshot'
-                      ? '若总占用仍有波动，通常来自虚拟内存自动伸缩或刚产生的临时缓存。'
-                      : '你可以切回「空间去哪了」查看历史存量占用最大的目录。'}
+                      ? t(
+                          '若总占用仍有波动，通常来自虚拟内存自动伸缩或刚产生的临时缓存。',
+                          'Minor fluctuations usually come from dynamic pagefile sizing or fresh temp caches.',
+                        )
+                      : t(
+                          '你可以切回「空间去哪了」查看历史存量占用最大的目录。',
+                          'Switch to Breakdown to inspect existing large folders.',
+                        )}
                   </p>
                 </div>
               ) : (
@@ -959,7 +1121,7 @@ export function DiagnoseView() {
           {diagnose.caveats.length > 0 ? (
             <div className="view-footnote diag-caveats">
               {diagnose.caveats.map((c, i) => (
-                <div key={i}>• {c}</div>
+                <div key={i}>• {locDiagnoseCaveat(c, isEn)}</div>
               ))}
             </div>
           ) : null}

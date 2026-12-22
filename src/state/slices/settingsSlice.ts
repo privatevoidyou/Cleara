@@ -6,8 +6,13 @@ import {
   shouldAutoCollapseAiPanel,
   WELCOME_CHAT,
 } from '../../lib/aiSession';
+import {
+  normalizeLanguagePref,
+  setActiveLanguagePref,
+  tx,
+} from '../../lib/i18n';
 import { resolveActiveProvider } from '../../lib/provider';
-import { applySkinToRoot, normalizeTheme, SKIN_ORDER, SKINS } from '../../lib/skins';
+import { applySkinToRoot, getSkinDisplay, normalizeTheme, SKIN_ORDER } from '../../lib/skins';
 import type { DiskInfo, ScanResult } from '../../types';
 import {
   APP_FALLBACK_VERSION,
@@ -27,6 +32,7 @@ export type SettingsSliceActions = Pick<
   | 'showSettings'
   | 'saveSettings'
   | 'setTheme'
+  | 'setLanguage'
   | 'cycleTheme'
   | 'toast_'
   | 'clearToast'
@@ -48,6 +54,8 @@ export function createSettingsSlice(set: StoreSet, get: StoreGet): SettingsSlice
       ]);
       const theme = normalizeTheme(settings.theme);
       applySkinToRoot(theme);
+      const language = normalizeLanguagePref(settings.language);
+      setActiveLanguagePref(language);
       let restoredScan = get().scan;
       let restoredChecked = get().checked;
       let restoredChat = get().chat;
@@ -68,6 +76,7 @@ export function createSettingsSlice(set: StoreSet, get: StoreGet): SettingsSlice
           autoCheckUpdates: settings.autoCheckUpdates ?? true,
           lastUpdateCheckAt: settings.lastUpdateCheckAt ?? 0,
           theme,
+          language,
         },
         deepDeleteMode: settings.deleteMode === 'permanent' ? 'permanent' : 'recycle',
         theme,
@@ -81,7 +90,9 @@ export function createSettingsSlice(set: StoreSet, get: StoreGet): SettingsSlice
         chat: restoredChat,
       });
       if (appMeta.justUpdated) {
-        get().toast_(`已成功升级至 Cleara v${appMeta.version}`);
+        get().toast_(
+          tx(`已成功升级至 Cleara v${appMeta.version}`, `Updated to Cleara v${appMeta.version}`),
+        );
       }
     } catch (e) {
       api.log(`init failed: ${String(e)}`);
@@ -97,6 +108,7 @@ export function createSettingsSlice(set: StoreSet, get: StoreGet): SettingsSlice
           reasoningEffort: '',
           deleteMode: 'permanent',
           theme: 'frost-light',
+          language: 'auto',
           redactPaths: true,
           scanBigFiles: true,
           minimizeToTray: true,
@@ -109,7 +121,9 @@ export function createSettingsSlice(set: StoreSet, get: StoreGet): SettingsSlice
         deepDeleteMode: 'permanent',
         theme: 'frost-light',
       });
-      get().toast_('初始化配置失败，已使用默认设置');
+      get().toast_(
+        tx('初始化配置失败，已使用默认设置', 'Failed to load settings; using defaults'),
+      );
     }
     api
       .detectAgents()
@@ -138,7 +152,11 @@ export function createSettingsSlice(set: StoreSet, get: StoreGet): SettingsSlice
       await api.relaunchAsAdmin();
     } catch (e) {
       const msg = String(e);
-      get().toast_(msg.includes('开发模式') ? msg : '已取消管理员授权');
+      get().toast_(
+        msg.includes('开发模式')
+          ? msg
+          : tx('已取消管理员授权', 'Administrator elevation cancelled'),
+      );
     }
   },
 
@@ -165,11 +183,19 @@ export function createSettingsSlice(set: StoreSet, get: StoreGet): SettingsSlice
       if (res.hasUpdate) {
         get().toast_(
           silent
-            ? `发现新版本 ${res.tag}，点击右上角「新版 ${res.tag}」即可一键升级`
-            : `发现新版本 ${res.tag}（${res.sourceLabel}）`,
+            ? tx(
+                `发现新版本 ${res.tag}，点击右上角「新版 ${res.tag}」即可一键升级`,
+                `Update ${res.tag} available — click "${res.tag}" at top-right to upgrade`,
+              )
+            : tx(
+                `发现新版本 ${res.tag}（${res.sourceLabel}）`,
+                `Update ${res.tag} available`,
+              ),
         );
       } else if (!silent) {
-        get().toast_(`当前已是最新版本 v${res.currentVersion}`);
+        get().toast_(
+          tx(`当前已是最新版本 v${res.currentVersion}`, `You are up to date (v${res.currentVersion})`),
+        );
       }
       return res;
     } catch (e) {
@@ -238,7 +264,9 @@ export function createSettingsSlice(set: StoreSet, get: StoreGet): SettingsSlice
         (prev.baseUrl ?? '').trim().toLowerCase() !== (s.baseUrl ?? '').trim().toLowerCase());
     const saved = await api.saveSettings(s);
     const theme = normalizeTheme(saved.theme);
+    const language = normalizeLanguagePref(saved.language);
     applySkinToRoot(theme);
+    setActiveLanguagePref(language);
     const active = resolveActiveProvider(saved, get().agents);
     const shouldAutoOpen =
       active.connected &&
@@ -246,7 +274,7 @@ export function createSettingsSlice(set: StoreSet, get: StoreGet): SettingsSlice
       get().autoCollapsedChat &&
       get().chatCollapsed;
     set((st) => ({
-      settings: { ...saved, theme, customRules: saved.customRules ?? [] },
+      settings: { ...saved, theme, language, customRules: saved.customRules ?? [] },
       deepDeleteMode: saved.deleteMode === 'permanent' ? 'permanent' : 'recycle',
       theme,
       ...(shouldAutoOpen ? { chatCollapsed: false, autoCollapsedChat: false } : {}),
@@ -275,11 +303,31 @@ export function createSettingsSlice(set: StoreSet, get: StoreGet): SettingsSlice
     }
   },
 
+  async setLanguage(lang) {
+    const mySeq = ++rt.langSeq;
+    const norm = normalizeLanguagePref(lang);
+    setActiveLanguagePref(norm);
+    const s = get().settings;
+    if (s) {
+      set({ settings: { ...s, language: norm } });
+      try {
+        const fresh = await api.patchUiPrefs({ language: norm });
+        if (mySeq !== rt.langSeq) return;
+        const freshLang = normalizeLanguagePref(fresh.language);
+        setActiveLanguagePref(freshLang);
+        set({ settings: { ...fresh, theme: normalizeTheme(fresh.theme), language: freshLang } });
+      } catch {
+        /* ignore */
+      }
+    }
+  },
+
   async cycleTheme() {
     const cur = normalizeTheme(get().theme);
     const next = SKIN_ORDER[(SKIN_ORDER.indexOf(cur) + 1) % SKIN_ORDER.length];
     await get().setTheme(next);
-    get().toast_(`已切换皮肤：${SKINS[next].short}`);
+    const disp = getSkinDisplay(next);
+    get().toast_(tx(`已切换皮肤：${disp.short}`, `Theme switched: ${disp.short}`));
   },
 
   toast_(t, action) {

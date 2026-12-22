@@ -458,23 +458,37 @@ if ($DeployPages) {
     throw "Cloudflare Pages 线上 latest.json 在 48 秒内未收敛到 $Tag，请手动检查部署状态。"
   }
 
-  # 实测下载并校验真实 SHA-256（同时验证带版本号直链与固定别名直链，杜绝客户端热更新校验失败）
+  # 实测下载并校验真实 SHA-256（同时验证带版本号直链与固定别名直链，含边缘 POP 传播重试，杜绝客户端热更新校验失败）
   $verifyUrls = @(
     "$PagesOrigin/releases/latest/$portableName",
     "$PagesOrigin/releases/latest/Cleara-windows-x64-portable.exe"
   )
   foreach ($u in $verifyUrls) {
-    $tmpVerify = Join-Path $env:TEMP ("cleara-verify-" + [Guid]::NewGuid().ToString('N') + '.exe')
-    try {
-      $bustU = "${u}?t=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
-      Invoke-WebRequest -Uri $bustU -OutFile $tmpVerify -UseBasicParsing -TimeoutSec 120
-      $actualSha = (Get-FileHash -LiteralPath $tmpVerify -Algorithm SHA256).Hash.ToLowerInvariant()
-      if ($actualSha -ne $expected.portable.sha256) {
-        throw "线上文件 SHA-256 校验失败 ($u)：期望 $($expected.portable.sha256)，实际 $actualSha"
+    $shaOk = $false
+    $lastErr = ''
+    for ($attempt = 1; $attempt -le 6; $attempt++) {
+      $tmpVerify = Join-Path $env:TEMP ("cleara-verify-" + [Guid]::NewGuid().ToString('N') + '.exe')
+      try {
+        $bustU = "${u}?t=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())&r=$attempt"
+        Invoke-WebRequest -Uri $bustU -OutFile $tmpVerify -UseBasicParsing -TimeoutSec 120
+        $actualSha = (Get-FileHash -LiteralPath $tmpVerify -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actualSha -eq $expected.portable.sha256) {
+          $shaOk = $true
+          Write-Host "  [SHA OK] $u" -ForegroundColor Green
+          break
+        }
+        $lastErr = "线上文件 SHA-256 校验失败 ($u)：期望 $($expected.portable.sha256)，实际 $actualSha"
+        Write-Host ("  第 {0}/6 次校验未收敛，5 秒后重试：{1}" -f $attempt, $lastErr) -ForegroundColor DarkGray
+      } catch {
+        $lastErr = "下载校验失败 ($u)：$($_.Exception.Message)"
+        Write-Host ("  第 {0}/6 次下载失败，5 秒后重试：{1}" -f $attempt, $lastErr) -ForegroundColor DarkGray
+      } finally {
+        if (Test-Path -LiteralPath $tmpVerify) { Remove-Item -LiteralPath $tmpVerify -Force -ErrorAction SilentlyContinue }
       }
-      Write-Host "  [SHA OK] $u" -ForegroundColor Green
-    } finally {
-      if (Test-Path -LiteralPath $tmpVerify) { Remove-Item -LiteralPath $tmpVerify -Force -ErrorAction SilentlyContinue }
+      if ($attempt -lt 6) { Start-Sleep -Seconds 5 }
+    }
+    if (-not $shaOk) {
+      throw $lastErr
     }
   }
   Write-Host "[OK] Cloudflare Pages 线上已生效且双直链 SHA-256 全部通过：$Tag ($($expected.portable.sha256))" -ForegroundColor Green

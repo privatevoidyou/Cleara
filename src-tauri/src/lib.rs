@@ -607,8 +607,11 @@ fn save_settings(
         cleaned_rules.push(r);
     }
     s.custom_rules = cleaned_rules;
+    s.language = util::normalize_language(&s.language);
     let saved = settings::merge_and_save_from_ui(s)?;
     let _ = app.emit("theme-changed", &saved.theme);
+    let _ = app.emit("language-changed", &saved.language);
+    refresh_tray_locale(&app, &saved.language);
     // 保护配置变更后立即作废尚未执行的预览快照
     lock_or_recover(&state.frozen_plans).clear();
     Ok(saved)
@@ -619,13 +622,19 @@ fn save_settings(
 fn patch_ui_prefs(
     app: tauri::AppHandle,
     theme: Option<String>,
+    language: Option<String>,
     model: Option<String>,
     reasoning_effort: Option<String>,
 ) -> Result<Settings, String> {
     let theme_updated = theme.is_some();
-    let saved = settings::patch_ui_prefs(theme, model, reasoning_effort)?;
+    let lang_updated = language.is_some();
+    let saved = settings::patch_ui_prefs(theme, language, model, reasoning_effort)?;
     if theme_updated {
         let _ = app.emit("theme-changed", &saved.theme);
+    }
+    if lang_updated {
+        let _ = app.emit("language-changed", &saved.language);
+        refresh_tray_locale(&app, &saved.language);
     }
     Ok(saved)
 }
@@ -1334,6 +1343,61 @@ fn get_theme() -> String {
 }
 
 #[tauri::command]
+fn get_language() -> String {
+    settings::load().language
+}
+
+fn tray_tooltip_text(mem_pct: u32, is_en: bool) -> String {
+    if is_en {
+        format!("Cleara · RAM {}% (Left-click: Booster, Right-click: Menu)", mem_pct)
+    } else {
+        format!("Cleara · 内存 {}%（左键打开加速，右键菜单）", mem_pct)
+    }
+}
+
+fn build_tray_menu(
+    app: &tauri::AppHandle,
+    is_en: bool,
+) -> Option<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+    let (lbl_boost, lbl_trim, lbl_main, lbl_quit) = if is_en {
+        (
+            "Open Memory Booster",
+            "Quick Trim Background RAM",
+            "Open Cleara",
+            "Quit Cleara",
+        )
+    } else {
+        (
+            "打开内存加速",
+            "一键整理后台内存",
+            "打开 Cleara 主窗口",
+            "退出 Cleara",
+        )
+    };
+    let m_boost = MenuItem::with_id(app, "tray_booster", lbl_boost, true, None::<&str>).ok()?;
+    let m_trim = MenuItem::with_id(app, "tray_quick_trim", lbl_trim, true, None::<&str>).ok()?;
+    let m_main = MenuItem::with_id(app, "tray_main", lbl_main, true, None::<&str>).ok()?;
+    let m_sep = PredefinedMenuItem::separator(app).ok()?;
+    let m_quit = MenuItem::with_id(app, "tray_quit", lbl_quit, true, None::<&str>).ok()?;
+    Menu::with_items(app, &[&m_boost, &m_trim, &m_main, &m_sep, &m_quit]).ok()
+}
+
+fn refresh_tray_locale(app: &tauri::AppHandle, lang: &str) {
+    if !TRAY_READY.load(Ordering::Relaxed) {
+        return;
+    }
+    let is_en = util::is_english_ui(lang);
+    if let Some(tray) = app.tray_by_id("cleaner-tray") {
+        if let Some(menu) = build_tray_menu(app, is_en) {
+            let _ = tray.set_menu(Some(menu));
+        }
+        let pct = booster::mem_status().percent;
+        let _ = tray.set_tooltip(Some(tray_tooltip_text(pct, is_en)));
+    }
+}
+
+#[tauri::command]
 fn get_app_meta() -> AppMeta {
     AppMeta {
         version: updater::current_version().to_string(),
@@ -1704,7 +1768,6 @@ pub fn run() {
             last_update_check: Mutex::new(None),
         })
         .setup(move |app| {
-            use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
             use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
             use tauri::{Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
             if wake_event_raw != 0 && stop_event_raw != 0 {
@@ -1791,101 +1854,95 @@ pub fn run() {
             }
 
             // 安装系统托盘图标：左键呼出内存加速悬浮小窗，右键菜单支持快速整理、打开主界面与退出
-            let m_boost = MenuItem::with_id(app, "tray_booster", "打开内存加速", true, None::<&str>);
-            let m_trim = MenuItem::with_id(app, "tray_quick_trim", "一键整理后台内存", true, None::<&str>);
-            let m_main = MenuItem::with_id(app, "tray_main", "打开 Cleara 主窗口", true, None::<&str>);
-            let m_sep = PredefinedMenuItem::separator(app);
-            let m_quit = MenuItem::with_id(app, "tray_quit", "退出 Cleara", true, None::<&str>);
-            if let (Ok(m_boost), Ok(m_trim), Ok(m_main), Ok(m_sep), Ok(m_quit)) =
-                (m_boost, m_trim, m_main, m_sep, m_quit)
-            {
-                if let Ok(menu) = Menu::with_items(app, &[&m_boost, &m_trim, &m_main, &m_sep, &m_quit]) {
-                    let mem = booster::mem_status();
-                    let mut tb = TrayIconBuilder::with_id("cleaner-tray")
-                        .menu(&menu)
-                        .show_menu_on_left_click(false)
-                        .tooltip(format!(
-                            "Cleara · 内存 {}%（左键打开加速，右键菜单）",
-                            mem.percent
-                        ))
-                        .on_menu_event(|app, ev| match ev.id().as_ref() {
-                            "tray_booster" => toggle_booster_at(app, None),
-                            "tray_quick_trim" => {
-                                let lock = app
-                                    .try_state::<AppState>()
-                                    .map(|s| Arc::clone(&s.booster_lock));
-                                if let Some(lock) = lock {
-                                    if let Ok(guard) = lock.try_lock_owned() {
-                                        let h = app.clone();
-                                        tauri::async_runtime::spawn(async move {
-                                            let _g = guard;
-                                            if let Ok(rep) = tauri::async_runtime::spawn_blocking(|| {
-                                                booster::run_boost(Some(vec![]), true, false, false)
-                                            })
-                                            .await
-                                            {
-                                                if let Some(tray) = h.tray_by_id("cleaner-tray") {
-                                                    let _ = tray.set_tooltip(Some(format!(
+            let init_is_en = util::is_english_ui(&settings::load().language);
+            if let Some(menu) = build_tray_menu(app.handle(), init_is_en) {
+                let mem = booster::mem_status();
+                let mut tb = TrayIconBuilder::with_id("cleaner-tray")
+                    .menu(&menu)
+                    .show_menu_on_left_click(false)
+                    .tooltip(tray_tooltip_text(mem.percent, init_is_en))
+                    .on_menu_event(|app, ev| match ev.id().as_ref() {
+                        "tray_booster" => toggle_booster_at(app, None),
+                        "tray_quick_trim" => {
+                            let lock = app
+                                .try_state::<AppState>()
+                                .map(|s| Arc::clone(&s.booster_lock));
+                            if let Some(lock) = lock {
+                                if let Ok(guard) = lock.try_lock_owned() {
+                                    let h = app.clone();
+                                    tauri::async_runtime::spawn(async move {
+                                        let _g = guard;
+                                        if let Ok(rep) = tauri::async_runtime::spawn_blocking(|| {
+                                            booster::run_boost(Some(vec![]), true, false, false)
+                                        })
+                                        .await
+                                        {
+                                            if let Some(tray) = h.tray_by_id("cleaner-tray") {
+                                                let is_en_now =
+                                                    util::is_english_ui(&settings::load().language);
+                                                let _ = tray.set_tooltip(Some(if is_en_now {
+                                                    format!("Cleara · RAM {}% (Trimmed)", rep.after_percent)
+                                                } else {
+                                                    format!(
                                                         "Cleara · 内存 {}%（{}）",
                                                         rep.after_percent, rep.summary
-                                                    )));
-                                                }
-                                                let _ = h.emit("booster-changed", ());
+                                                    )
+                                                }));
                                             }
-                                        });
-                                    }
+                                            let _ = h.emit("booster-changed", ());
+                                        }
+                                    });
                                 }
                             }
-                            "tray_main" => show_main(app),
-                            "tray_quit" => {
-                                let _ = try_exit_safely(app);
-                            }
-                            _ => {}
-                        })
-                        .on_tray_icon_event(|tray, ev| {
-                            if let TrayIconEvent::Click {
-                                button: MouseButton::Left,
-                                button_state: MouseButtonState::Up,
-                                position,
-                                ..
-                            } = ev
-                            {
-                                toggle_booster_at(
-                                    tray.app_handle(),
-                                    Some((position.x.round() as i32, position.y.round() as i32)),
-                                );
-                            }
-                        });
-                    if let Some(icon) = app.default_window_icon().cloned() {
-                        tb = tb.icon(icon);
-                    }
-                    if tb.build(app).is_ok() {
-                        TRAY_READY.store(true, Ordering::Relaxed);
-                        log_line("tray icon installed");
-                        // 轻量后台定时刷新托盘悬停内存占比（仅占比变化时更新，避免托盘提示永远停在开机瞬间）
-                        let tray_app = app.handle().clone();
-                        let initial_pct = mem.percent;
-                        tauri::async_runtime::spawn(async move {
-                            let mut last_pct = initial_pct;
-                            let mut ticker =
-                                tokio::time::interval(std::time::Duration::from_secs(15));
-                            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                        }
+                        "tray_main" => show_main(app),
+                        "tray_quit" => {
+                            let _ = try_exit_safely(app);
+                        }
+                        _ => {}
+                    })
+                    .on_tray_icon_event(|tray, ev| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            position,
+                            ..
+                        } = ev
+                        {
+                            toggle_booster_at(
+                                tray.app_handle(),
+                                Some((position.x.round() as i32, position.y.round() as i32)),
+                            );
+                        }
+                    });
+                if let Some(icon) = app.default_window_icon().cloned() {
+                    tb = tb.icon(icon);
+                }
+                if tb.build(app).is_ok() {
+                    TRAY_READY.store(true, Ordering::Relaxed);
+                    log_line("tray icon installed");
+                    // 轻量后台定时刷新托盘悬停内存占比（仅占比变化时更新，避免托盘提示永远停在开机瞬间）
+                    let tray_app = app.handle().clone();
+                    let initial_pct = mem.percent;
+                    tauri::async_runtime::spawn(async move {
+                        let mut last_pct = initial_pct;
+                        let mut ticker =
+                            tokio::time::interval(std::time::Duration::from_secs(15));
+                        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                        ticker.tick().await;
+                        loop {
                             ticker.tick().await;
-                            loop {
-                                ticker.tick().await;
-                                let cur = booster::mem_status().percent;
-                                if cur != last_pct {
-                                    last_pct = cur;
-                                    if let Some(tray) = tray_app.tray_by_id("cleaner-tray") {
-                                        let _ = tray.set_tooltip(Some(format!(
-                                            "Cleara · 内存 {}%（左键打开加速，右键菜单）",
-                                            cur
-                                        )));
-                                    }
+                            let cur = booster::mem_status().percent;
+                            if cur != last_pct {
+                                last_pct = cur;
+                                if let Some(tray) = tray_app.tray_by_id("cleaner-tray") {
+                                    let is_en_now =
+                                        util::is_english_ui(&settings::load().language);
+                                    let _ = tray.set_tooltip(Some(tray_tooltip_text(cur, is_en_now)));
                                 }
                             }
-                        });
-                    }
+                        }
+                    });
                 }
             }
 
@@ -1912,6 +1969,7 @@ pub fn run() {
             probe_endpoint,
             get_settings,
             get_theme,
+            get_language,
             settings_path,
             save_settings,
             patch_ui_prefs,

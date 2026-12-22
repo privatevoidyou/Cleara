@@ -34,7 +34,7 @@ import type {
   UpdateProgress,
 } from '../types';
 import { fmtSize } from '../types';
-export const APP_FALLBACK_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.7.8';
+export const APP_FALLBACK_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.7.9';
 
 /** 区分「用户已运行过一键扫描」与「仅启动恢复了持久化 AI 推荐」 */
 export function hasQuickScanResult(scan: ScanResult | null): boolean {
@@ -191,6 +191,7 @@ export interface State {
   clearAgentProposals: () => void;
   saveSettings: (s: Settings) => Promise<Settings>;
   setTheme: (t: ThemeId) => Promise<void>;
+  setLanguage: (lang: NonNullable<Settings['language']>) => Promise<void>;
   cycleTheme: () => Promise<void>;
   refreshAgents: () => Promise<void>;
   refreshModels: () => Promise<void>;
@@ -385,6 +386,7 @@ export const rt = {
   cleanSeq: 0,
   modelsSeq: 0,
   themeSeq: 0,
+  langSeq: 0,
   modelPrefSeq: 0,
   effortPrefSeq: 0,
   chatSeq: 0,

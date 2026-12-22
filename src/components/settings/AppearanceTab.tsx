@@ -1,5 +1,6 @@
 import { useShallow } from 'zustand/react/shallow';
-import { SKIN_ORDER, SKINS } from '../../lib/skins';
+import { useI18n } from '../../lib/i18n';
+import { getSkinDisplay, SKIN_ORDER, SKINS } from '../../lib/skins';
 import { useStore } from '../../state/store';
 import { HoloFoilCard } from '../LiquidKit';
 import type { SettingsFormBridge } from './shared';
@@ -9,6 +10,7 @@ export function AppearanceTab({
   setForm,
   saveChainRef,
 }: Pick<SettingsFormBridge, 'formRef' | 'setForm' | 'saveChainRef'>) {
+  const { t, isEn } = useI18n();
   const { theme, setTheme } = useStore(
     useShallow((s) => ({ theme: s.theme, setTheme: s.setTheme })),
   );
@@ -17,14 +19,20 @@ export function AppearanceTab({
     <section className="ssec glass-sheet">
       <div className="ssec-head">
         <div>
-          <h4>材质皮肤</h4>
-          <p className="desc">点击即刻切换，覆盖主窗、弹窗与悬浮内存加速窗。</p>
+          <h4>{t('材质皮肤', 'Themes')}</h4>
+          <p className="desc">
+            {t(
+              '点击即刻切换，覆盖主窗、弹窗与悬浮内存加速窗。',
+              'Applies instantly to the main window, sheets, and tray RAM popover.',
+            )}
+          </p>
         </div>
-        <span className="ssec-meta">{SKIN_ORDER.length} 套主题</span>
+        <span className="ssec-meta">{t(`${SKIN_ORDER.length} 套主题`, `${SKIN_ORDER.length} themes`)}</span>
       </div>
       <div className="skin-grid">
         {SKIN_ORDER.map((id) => {
           const sk = SKINS[id];
+          const disp = getSkinDisplay(id, isEn);
           const active = theme === id;
           return (
             <HoloFoilCard
@@ -127,11 +135,11 @@ export function AppearanceTab({
               <div className="skin-meta">
                 <div className="skin-meta-top">
                   <b>
-                    {sk.code} · {sk.name}
+                    {sk.code} · {disp.name}
                   </b>
-                  {active ? <em>使用中</em> : null}
+                  {active ? <em>{t('使用中', 'Active')}</em> : null}
                 </div>
-                <span>{sk.desc}</span>
+                <span>{disp.desc}</span>
               </div>
             </HoloFoilCard>
           );

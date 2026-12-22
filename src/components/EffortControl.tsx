@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { levelPosition, magneticRatio, nearestIndex, ratioFromClientX } from '../lib/effort';
+import { useI18n } from '../lib/i18n';
 import { prefersReducedMotion, stepSpring, stretchFromVelocity } from '../lib/motion';
 import { Icon } from './Icons';
 
@@ -28,6 +29,30 @@ const EFFORT_HINT: Record<string, string> = {
   persistent: '无限深度模式 · 持久分析复杂任务',
 };
 
+export const EFFORT_LABEL_EN: Record<string, string> = {
+  none: 'Off',
+  minimal: 'Min',
+  low: 'Low',
+  medium: 'Med',
+  high: 'High',
+  xhigh: 'XHigh',
+  max: 'Max',
+  ultra: 'Ultra',
+  persistent: 'Max+',
+};
+
+const EFFORT_HINT_EN: Record<string, string> = {
+  none: 'Direct reply · Fastest speed',
+  minimal: 'Light reasoning · Quick reply',
+  low: 'Fast & nimble · Great for everyday questions',
+  medium: 'Balanced speed & depth · Recommended',
+  high: 'Deep multi-drive & directory analysis',
+  xhigh: 'Extended reasoning · Slower response',
+  max: 'Maximum depth for complex cleanup plans',
+  ultra: 'Full reasoning power · Higher quota use',
+  persistent: 'Persistent deep analysis mode',
+};
+
 interface Props {
   levels: string[];
   value: string;
@@ -37,6 +62,9 @@ interface Props {
 }
 
 export function EffortControl({ levels, value, defaultLevel = '', modelLabel, onChange }: Props) {
+  const { t, isEn } = useI18n();
+  const labelsMap = isEn ? EFFORT_LABEL_EN : EFFORT_LABEL;
+  const hintsMap = isEn ? EFFORT_HINT_EN : EFFORT_HINT;
   const [open, setOpen] = useState(false);
   const [rect, setRect] = useState<DOMRect | null>(null);
   // 仅在拖动跨过离散档位时触发一次轻量状态更新，避免 pointermove 逐像素触发 React 重渲染
@@ -79,14 +107,14 @@ export function EffortControl({ levels, value, defaultLevel = '', modelLabel, on
         ? trackLevels[trackIdx]
         : '';
 
-  const activeWord = activeKey ? (EFFORT_LABEL[activeKey] ?? activeKey) : '默认';
+  const activeWord = activeKey ? (labelsMap[activeKey] ?? activeKey) : t('默认', 'Default');
   const chipLabel = dragging
     ? activeWord
     : isCustom
       ? activeWord
       : defaultLevel && levels.includes(defaultLevel)
-        ? `默认·${EFFORT_LABEL[defaultLevel] ?? defaultLevel}`
-        : '默认';
+        ? t(`默认·${labelsMap[defaultLevel] ?? defaultLevel}`, `Auto·${labelsMap[defaultLevel] ?? defaultLevel}`)
+        : t('默认', 'Default');
 
   const settledRatio = isPersistentActive
     ? 1
@@ -246,7 +274,9 @@ export function EffortControl({ levels, value, defaultLevel = '', modelLabel, on
     }
   }
 
-  const tierSummary = hasPersistent ? `${n} 档 + ∞` : `${n} 档`;
+  const tierSummary = hasPersistent
+    ? t(`${n} 档 + ∞`, `${n} levels + ∞`)
+    : t(`${n} 档`, `${n} levels`);
 
   return (
     <>
@@ -255,7 +285,7 @@ export function EffortControl({ levels, value, defaultLevel = '', modelLabel, on
         ref={chip}
         className={`eff-chip ${open ? 'open' : ''} ${isCustom ? 'on' : ''} ${isCosmic ? 'cosmic' : ''}`}
         onClick={() => setOpen((o) => !o)}
-        title={`调整推理强度（当前模型支持 ${tierSummary}）`}
+        title={t(`调整推理强度（当前模型支持 ${tierSummary}）`, `Reasoning effort (${tierSummary})`)}
       >
         <span className={`eff-bars ${isCustom ? 'custom' : ''} ${isCosmic ? 'cosmic' : ''}`} aria-hidden="true">
           {Array.from({ length: barCount }).map((_, bi) => (
@@ -281,8 +311,8 @@ export function EffortControl({ levels, value, defaultLevel = '', modelLabel, on
                   type="button"
                   className="sci-corner-reset"
                   onClick={() => onChange('')}
-                  title="恢复模型默认推理强度"
-                  aria-label="恢复默认推理强度"
+                  title={t('恢复模型默认推理强度', 'Reset to model default')}
+                  aria-label={t('恢复默认推理强度', 'Reset to default')}
                 >
                   <Icon name="refresh" />
                 </button>
@@ -296,7 +326,9 @@ export function EffortControl({ levels, value, defaultLevel = '', modelLabel, on
                   </span>
                 </div>
                 <div className="sci-eff-hint">
-                  {activeKey ? (EFFORT_HINT[activeKey] ?? '拖动或点击刻度即刻生效') : '跟随模型默认思考深度'}
+                  {activeKey
+                    ? (hintsMap[activeKey] ?? t('拖动或点击刻度即刻生效', 'Drag or click to apply'))
+                    : t('跟随模型默认思考深度', 'Uses model default reasoning depth')}
                 </div>
               </div>
 
@@ -311,7 +343,7 @@ export function EffortControl({ levels, value, defaultLevel = '', modelLabel, on
                     aria-valuemax={Math.max(0, levels.length - 1)}
                     aria-valuenow={Math.max(0, globalIdx)}
                     aria-valuetext={activeWord}
-                    aria-label="推理强度"
+                    aria-label={t('推理强度', 'Reasoning effort')}
                     onPointerDown={(e) => {
                       e.currentTarget.setPointerCapture(e.pointerId);
                       draggingRef.current = true;
@@ -411,9 +443,13 @@ export function EffortControl({ levels, value, defaultLevel = '', modelLabel, on
                           className={`${isCur ? 'on' : ''} ${isCur && isCosmic ? 'cosmic' : ''} ${isDef ? 'def' : ''}`}
                           style={{ left: `${levelPosition(i, n)}%` }}
                           onClick={() => onChange(lv)}
-                          title={isDef ? `${EFFORT_LABEL[lv] ?? lv}（模型默认）` : (EFFORT_LABEL[lv] ?? lv)}
+                          title={
+                            isDef
+                              ? t(`${labelsMap[lv] ?? lv}（模型默认）`, `${labelsMap[lv] ?? lv} (Default)`)
+                              : (labelsMap[lv] ?? lv)
+                          }
                         >
-                          {EFFORT_LABEL[lv] ?? lv}
+                          {labelsMap[lv] ?? lv}
                         </button>
                       );
                     })}
@@ -425,9 +461,9 @@ export function EffortControl({ levels, value, defaultLevel = '', modelLabel, on
                     type="button"
                     className={`sci-side-btn inf ${isPersistentActive ? 'on' : ''}`}
                     onClick={() => onChange(isPersistentActive ? trackLevels[n - 1] : 'persistent')}
-                    title="持久深度推理模式（Persistent）"
+                    title={t('持久深度推理模式（Persistent）', 'Persistent deep reasoning')}
                     aria-pressed={isPersistentActive}
-                    aria-label="持久深度推理"
+                    aria-label={t('持久深度推理', 'Persistent reasoning')}
                   >
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                       <path d="M18.178 8c5.096 0 5.096 8 0 8-5.095 0-7.133-8-12.739-8-4.585 0-4.585 8 0 8 5.606 0 7.644-8 12.74-8z" />

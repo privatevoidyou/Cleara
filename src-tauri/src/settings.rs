@@ -196,6 +196,7 @@ pub fn merge_and_save_from_ui(mut incoming: Settings) -> Result<Settings, String
 /// 单锁原子更新界面/模型偏好，防止并发覆盖白名单或抹掉不可解密的 DPAPI 密文
 pub fn patch_ui_prefs(
     theme: Option<String>,
+    language: Option<String>,
     model: Option<String>,
     reasoning_effort: Option<String>,
 ) -> Result<Settings, String> {
@@ -203,6 +204,9 @@ pub fn patch_ui_prefs(
     let (mut st, preserved_dpapi) = load_strict_with_preserved_unlocked()?;
     if let Some(t) = theme {
         st.theme = t;
+    }
+    if let Some(l) = language {
+        st.language = crate::util::normalize_language(&l);
     }
     if let Some(m) = model {
         st.model = m;

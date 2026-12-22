@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { api } from '../api';
+import { tx } from '../lib/i18n';
 
 interface Props {
   children: ReactNode;
@@ -31,9 +32,12 @@ export class ErrorBoundary extends Component<Props, State> {
     return (
       <div className="err-boundary" role="alert">
         <div className="err-boundary-card glass-card">
-          <h3>界面遇到了一点意外</h3>
+          <h3>{tx('界面遇到了一点意外', 'Something went wrong')}</h3>
           <p>
-            不必担心，你的文件和系统数据没有受到任何影响。详细日志已自动记录，点击下方按钮即可恢复界面。
+            {tx(
+              '不必担心，你的文件和系统数据没有受到任何影响。详细日志已自动记录，点击下方按钮即可恢复界面。',
+              'Your files and system data are completely safe. The error has been logged; click below to recover.',
+            )}
           </p>
           <code>{msg}</code>
           <div className="err-boundary-acts">
@@ -44,21 +48,21 @@ export class ErrorBoundary extends Component<Props, State> {
                 navigator.clipboard?.writeText(msg).catch(() => {});
               }}
             >
-              复制报错
+              {tx('复制报错', 'Copy Error')}
             </button>
             <button
               type="button"
               className="mini-glass"
               onClick={() => this.setState({ error: null })}
             >
-              尝试恢复
+              {tx('尝试恢复', 'Try Recover')}
             </button>
             <button
               type="button"
               className="mini-danger"
               onClick={() => window.location.reload()}
             >
-              刷新界面
+              {tx('刷新界面', 'Reload')}
             </button>
           </div>
         </div>

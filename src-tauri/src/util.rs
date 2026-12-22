@@ -50,6 +50,7 @@ extern "system" {
     fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
     fn RemoveDirectoryW(path: *const u16) -> i32;
     fn GetDriveTypeW(root: *const u16) -> u32;
+    fn GetUserDefaultUILanguage() -> u16;
     fn QueryDosDeviceW(
         device_name: *const u16,
         target_path: *mut u16,
@@ -694,6 +695,27 @@ impl SyncRootMatcher {
 /// 判断是否位于 OneDrive / 常见云同步根目录下
 pub fn is_in_sync_root(path: &Path) -> bool {
     SyncRootMatcher::current().matches_strict(path)
+}
+
+/// 规范化语言设置值（仅允许 auto / zh-CN / en-US）
+pub fn normalize_language(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "en" | "en-us" | "en_us" | "english" => "en-US".into(),
+        "zh" | "zh-cn" | "zh_cn" | "zh-hans" | "chinese" => "zh-CN".into(),
+        _ => "auto".into(),
+    }
+}
+
+/// 根据设置与当前 Windows 系统 UI 语言判断界面是否应显示英文（主语言非中文即走英文）
+pub fn is_english_ui(lang: &str) -> bool {
+    match normalize_language(lang).as_str() {
+        "en-US" => true,
+        "zh-CN" => false,
+        _ => {
+            let lang_id = unsafe { GetUserDefaultUILanguage() };
+            (lang_id & 0x03FF) != 0x04
+        }
+    }
 }
 
 /// 按路径组件边界判断 `path` 是否等于或位于 `prefix` 之下（双方须为已小写反斜杠无尾斜杠路径）
@@ -1708,5 +1730,17 @@ mod tests {
         let decoded = decode_windows_bytes(&[0xB4, 0xED, 0xCE, 0xF3]);
         assert!(!decoded.is_empty());
         assert!(!decoded.contains('\u{FFFD}'));
+    }
+
+    #[test]
+    fn language_normalization_and_ui_detection() {
+        assert_eq!(normalize_language("en"), "en-US");
+        assert_eq!(normalize_language("EN_US"), "en-US");
+        assert_eq!(normalize_language("zh-Hans"), "zh-CN");
+        assert_eq!(normalize_language("ZH"), "zh-CN");
+        assert_eq!(normalize_language(""), "auto");
+        assert_eq!(normalize_language("ja-JP"), "auto");
+        assert!(is_english_ui("en-US"));
+        assert!(!is_english_ui("zh-CN"));
     }
 }

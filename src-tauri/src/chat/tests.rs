@@ -580,3 +580,12 @@ fn ai_risk_downgrades_git_repo_cache_vdisk_and_unknown_dirs_to_caution() {
     assert_eq!(out[0].risk, "caution");
     let _ = crate::util::safe_remove_dir_no_follow(&repo_dir);
 }
+
+#[test]
+fn system_prompt_respects_language_setting() {
+    let zh = super::system_prompt_for_lang("zh-CN");
+    let en = super::system_prompt_for_lang("en-US");
+    assert!(!zh.contains("UI LANGUAGE OVERRIDE"));
+    assert!(en.contains("UI LANGUAGE OVERRIDE"));
+    assert!(en.contains("plain English"));
+}

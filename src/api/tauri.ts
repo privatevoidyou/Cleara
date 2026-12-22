@@ -91,11 +91,18 @@ export const tauriApi = {
 
   getSettings: () => invoke<Settings>('get_settings'),
   getTheme: () => invoke<string>('get_theme'),
+  getLanguage: () => invoke<string>('get_language').catch(() => 'auto'),
   settingsPath: () => invoke<string>('settings_path'),
   saveSettings: (settings: Settings) => invoke<Settings>('save_settings', { s: settings }),
-  patchUiPrefs: (patch: { theme?: Settings['theme']; model?: string; reasoningEffort?: string }) =>
+  patchUiPrefs: (patch: {
+    theme?: Settings['theme'];
+    language?: Settings['language'];
+    model?: string;
+    reasoningEffort?: string;
+  }) =>
     invoke<Settings>('patch_ui_prefs', {
       theme: patch.theme ?? null,
+      language: patch.language ?? null,
       model: patch.model ?? null,
       reasoningEffort: patch.reasoningEffort ?? null,
     }),
@@ -202,6 +209,8 @@ export const tauriApi = {
     listen<BoosterConfig>('booster-config-changed', (e) => cb(e.payload)),
   onThemeChanged: (cb: (theme: string) => void) =>
     listen<string>('theme-changed', (e) => cb(e.payload)),
+  onLanguageChanged: (cb: (lang: string) => void) =>
+    listen<string>('language-changed', (e) => cb(e.payload)),
   onAppBusy: (cb: (msg: string) => void) =>
     listen<string>('app-busy', (e) => cb(e.payload)),
   onUpdateProgress: (cb: (p: UpdateProgress) => void) =>

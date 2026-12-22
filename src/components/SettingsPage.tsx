@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
+import { useI18n } from '../lib/i18n';
 import { prefersReducedMotion, stepSpring, stretchFromVelocity } from '../lib/motion';
 import { normalizeTheme } from '../lib/skins';
 import { useStore } from '../state/store';
@@ -9,15 +10,17 @@ import { AgentTab } from './settings/AgentTab';
 import { AppearanceTab } from './settings/AppearanceTab';
 import { CustomRulesTab, PrivacyTab, ScanWhitelistTab } from './settings/CleanSafetyTabs';
 import {
-  ALL_TABS,
   DEFAULTS,
+  getTabGroups,
   isLikelyValidUrl,
   isValidHttpsMirror,
-  TAB_GROUPS,
 } from './settings/shared';
 import { AboutTab, GeneralTab, HistoryTab } from './settings/SystemAboutTabs';
 
 export function SettingsPage() {
+  const { t, isEn } = useI18n();
+  const tabGroups = getTabGroups(isEn);
+  const allTabs = tabGroups.flatMap((g) => g.items);
   const {
     scene,
     settingsTab,
@@ -79,11 +82,14 @@ export function SettingsPage() {
         if (scope === 'other' || scope === 'ai') {
           sanitized.updateMirrorUrl = savedBase.updateMirrorUrl ?? '';
         } else {
-          const msg = '加速镜像地址格式无效，请输入完整的 https:// 域名（或留空）';
+          const msg = t(
+            '加速镜像地址格式无效，请输入完整的 https:// 域名（或留空）',
+            'Invalid mirror URL — enter a valid https:// origin or leave blank',
+          );
           setSaveState('error');
           setSaveErr(msg);
           if (!opts?.silentError) {
-            toast_(`保存失败：${msg}`);
+            toast_(t(`保存失败：${msg}`, `Save failed: ${msg}`));
           }
           return Promise.resolve(false);
         }
@@ -95,12 +101,12 @@ export function SettingsPage() {
           sanitized.baseUrl = savedBase.baseUrl;
         } else {
           const msg = sanitized.baseUrl.trim()
-            ? '请输入完整的 https:// 或本机 http://127.0.0.1 地址'
-            : '请填写完整的 AI 接口地址，或切回自动推荐模式';
+            ? t('请输入完整的 https:// 或本机 http://127.0.0.1 地址', 'Enter a valid https:// or local http://127.0.0.1 URL')
+            : t('请填写完整的 AI 接口地址，或切回自动推荐模式', 'Enter an API endpoint URL or switch back to Auto mode');
           setSaveState(opts?.silentError ? 'idle' : 'error');
           setSaveErr(sanitized.baseUrl.trim() || !opts?.silentError ? msg : null);
           if (!opts?.silentError) {
-            toast_(`未保存：${msg}`);
+            toast_(t(`未保存：${msg}`, `Not saved: ${msg}`));
           }
           return Promise.resolve(false);
         }
@@ -116,11 +122,14 @@ export function SettingsPage() {
         if (scope === 'other' || scope === 'mirror') {
           sanitized.baseUrl = savedBase.baseUrl;
         } else {
-          const msg = '本机网关地址格式有误，请输入完整地址或留空使用默认端口';
+          const msg = t(
+            '本机网关地址格式有误，请输入完整地址或留空使用默认端口',
+            'Invalid local gateway URL — enter a full URL or leave blank for default port',
+          );
           setSaveState(opts?.silentError ? 'idle' : 'error');
           setSaveErr(msg);
           if (!opts?.silentError) {
-            toast_(`未保存：${msg}`);
+            toast_(t(`未保存：${msg}`, `Not saved: ${msg}`));
           }
           return Promise.resolve(false);
         }
@@ -164,7 +173,7 @@ export function SettingsPage() {
             setSaveState('error');
             setSaveErr(msg);
             if (!opts?.silentError) {
-              toast_(`保存失败：${msg}`);
+              toast_(t(`保存失败：${msg}`, `Save failed: ${msg}`));
             }
           }
         }
@@ -172,7 +181,7 @@ export function SettingsPage() {
       saveChainRef.current = job;
       return job.then(() => outcome);
     },
-    [saveSettings, settings, toast_],
+    [saveSettings, settings, toast_, t],
   );
 
   const scheduleTextPersist = useCallback(
@@ -221,10 +230,10 @@ export function SettingsPage() {
       return;
     }
     if (saveState === 'error' || saveErr) {
-      toast_('未通过校验的修改未保存，已保留上次有效配置');
+      toast_(t('未通过校验的修改未保存，已保留上次有效配置', 'Invalid changes were discarded; previous settings kept'));
     }
     showSettings(false);
-  }, [flushPendingText, saveErr, saveState, showSettings, toast_]);
+  }, [flushPendingText, saveErr, saveState, showSettings, toast_, t]);
   const handleCloseRef = useRef(handleClose);
   handleCloseRef.current = handleClose;
 
@@ -342,7 +351,7 @@ export function SettingsPage() {
 
   if (!on) return null;
 
-  const activeTabInfo = ALL_TABS.find((t) => t.id === tab) ?? ALL_TABS[0];
+  const activeTabInfo = allTabs.find((x) => x.id === tab) ?? allTabs[0];
 
   return (
     <div className="modal-mask" onClick={handleClose}>
@@ -350,39 +359,39 @@ export function SettingsPage() {
         className="settings-frame popover-surface"
         role="dialog"
         aria-modal="true"
-        aria-label="设置"
+        aria-label={t('设置', 'Settings')}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="sbody">
           <aside className="stabs-wrap">
             <div className="stabs-brand">
-              <h2>设置</h2>
-              <span className="stabs-sub">修改即刻生效</span>
+              <h2>{t('设置', 'Settings')}</h2>
+              <span className="stabs-sub">{t('修改即刻生效', 'Auto-saved')}</span>
             </div>
 
             <div className="stabs" ref={tabsNavRef}>
               <span className="stabs-pill" ref={tabPillRef} aria-hidden="true" />
-              {TAB_GROUPS.map((grp) => (
+              {tabGroups.map((grp) => (
                 <div className="stabs-group" key={grp.cap}>
                   <div className="stabs-cap">{grp.cap}</div>
-                  {grp.items.map((t) => (
+                  {grp.items.map((tb) => (
                     <button
-                      key={t.id}
+                      key={tb.id}
                       ref={(el) => {
-                        tabBtnRefs.current[t.id] = el;
+                        tabBtnRefs.current[tb.id] = el;
                       }}
                       type="button"
-                      className={tab === t.id ? 'on' : ''}
+                      className={tab === tb.id ? 'on' : ''}
                       onClick={() => {
                         void flushPendingText();
                         setSaveErr(null);
-                        setTab(t.id);
+                        setTab(tb.id);
                       }}
                     >
-                      <Icon name={t.icon} />
-                      <span>{t.name}</span>
-                      {t.id === 'about' && updateInfo?.hasUpdate ? (
-                        <i className="stab-dot" aria-label="有新版本" />
+                      <Icon name={tb.icon} />
+                      <span>{tb.name}</span>
+                      {tb.id === 'about' && updateInfo?.hasUpdate ? (
+                        <i className="stab-dot" aria-label={t('有新版本', 'Update available')} />
                       ) : null}
                     </button>
                   ))}
@@ -400,23 +409,23 @@ export function SettingsPage() {
               <div className="shead-acts">
                 <span
                   className={`autosave-pill ${saveState}`}
-                  title={saveErr ?? '所有更改自动即时保存'}
+                  title={saveErr ?? t('所有更改自动即时保存', 'All changes save automatically')}
                 >
                   <i className="autosave-dot" />
                   {saveState === 'saving'
-                    ? '保存中…'
+                    ? t('保存中…', 'Saving…')
                     : saveState === 'saved'
-                      ? '已自动保存'
+                      ? t('已自动保存', 'Saved')
                       : saveState === 'error'
-                        ? '待修正'
-                        : '实时自动保存'}
+                        ? t('待修正', 'Check input')
+                        : t('实时自动保存', 'Auto-save')}
                 </span>
                 <button
                   type="button"
                   className="sclose-btn"
                   onClick={handleClose}
-                  title="关闭设置 (Esc)"
-                  aria-label="关闭设置"
+                  title={t('关闭设置 (Esc)', 'Close Settings (Esc)')}
+                  aria-label={t('关闭设置', 'Close Settings')}
                 >
                   <Icon name="close" />
                 </button>

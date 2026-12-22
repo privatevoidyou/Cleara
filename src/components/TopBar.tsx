@@ -1,11 +1,13 @@
 import { useShallow } from 'zustand/react/shallow';
 import { api } from '../api';
 import { useCountUp } from '../hooks';
+import { useI18n } from '../lib/i18n';
 import { hasQuickScanResult, itemCleanedMb, LOCKED_CATS, QUICK_CLEAN_CATS, useStore } from '../state/store';
 import { fmtBytes, fmtSize } from '../types';
 import { LiquidButton } from './LiquidKit';
 
 export function TopBar() {
+  const { t } = useI18n();
   const {
     cat,
     scan,
@@ -102,15 +104,20 @@ export function TopBar() {
     pct = progress.total > 0 ? (progress.done / progress.total) * 100 : 12;
   }
 
-  let kicker = isAgentView ? 'AI 推荐可释放空间' : '可安全释放空间';
+  let kicker = isAgentView
+    ? t('AI 推荐可释放空间', 'AI-Suggested Space')
+    : t('可安全释放空间', 'Reclaimable Space');
   let kickerCls = 'hero-kicker';
-  if (isIdle) kicker = '准备就绪';
-  else if (scanning) kicker = '正在全面扫描…';
-  else if (planning) kicker = '正在核对清理项…';
+  if (isIdle) kicker = t('准备就绪', 'Ready');
+  else if (scanning) kicker = t('正在全面扫描…', 'Scanning…');
+  else if (planning) kicker = t('正在核对清理项…', 'Verifying items…');
   else if (cleaning) {
-    kicker = cleanProgress?.phase === 'elevating' ? '等待管理员授权…' : '正在清理垃圾…';
+    kicker =
+      cleanProgress?.phase === 'elevating'
+        ? t('等待管理员授权…', 'Waiting for admin approval…')
+        : t('正在清理垃圾…', 'Cleaning…');
   } else if (isCleanDone) {
-    kicker = '清理完成';
+    kicker = t('清理完成', 'Clean Complete');
     kickerCls = 'hero-kicker done';
   }
 
@@ -126,7 +133,7 @@ export function TopBar() {
         <div className="hero-left">
           <div className={kickerCls}>{kicker}</div>
           {isIdle ? (
-            <div className="hero-title">等待开始扫描</div>
+            <div className="hero-title">{t('等待开始扫描', 'Ready to Scan')}</div>
           ) : scanning ? (
             <div className="hero-num">
               <b>{Math.round(pct)}</b>
@@ -140,46 +147,63 @@ export function TopBar() {
           )}
           <div className="hero-sub">
             {isIdle ? (
-              '3 秒快扫临时文件、回收站与常见网页缓存；跨盘清理微信/QQ 聊天记录与大文件请点左侧「深度清理」'
+              t(
+                '3 秒快扫临时文件、回收站与常见网页缓存；跨盘清理微信/QQ 聊天记录与大文件请点左侧「深度清理」',
+                '3-second scan for temp files, Recycle Bin, and browser caches; use Deep Clean for full-drive apps & large files.',
+              )
             ) : scanning ? (
               <>
-                正在检查：{progress.name || '准备中'}（{progress.done} / {progress.total}）
+                {t(
+                  `正在检查：${progress.name || '准备中'}（${progress.done} / ${progress.total}）`,
+                  `Checking (${progress.done} / ${progress.total})…`,
+                )}
               </>
             ) : planning ? (
               planProgress && planProgress.totalItems > 0 ? (
                 <>
-                  正在核对：{planProgress.itemName || '准备中'}（{planProgress.doneItems} /{' '}
-                  {planProgress.totalItems} 项
-                  {planProgress.files > 0
-                    ? ` · 已统计 ${planProgress.files.toLocaleString()} 个文件`
-                    : ''}
-                  ）
+                  {t(
+                    `正在核对：${planProgress.itemName || '准备中'}（${planProgress.doneItems} / ${planProgress.totalItems} 项${planProgress.files > 0 ? ` · 已统计 ${planProgress.files.toLocaleString()} 个文件` : ''}）`,
+                    `Verifying (${planProgress.doneItems} / ${planProgress.totalItems}${planProgress.files > 0 ? ` · ${planProgress.files.toLocaleString()} files` : ''})`,
+                  )}
                 </>
               ) : (
-                '正在核对所选清理路径与文件列表…'
+                t('正在核对所选清理路径与文件列表…', 'Verifying selected paths and file list…')
               )
             ) : cleaning ? (
               cleanProgress?.phase === 'elevating' ? (
-                '请在系统授权弹窗中点击「是」继续清理'
+                t('请在系统授权弹窗中点击「是」继续清理', 'Click "Yes" on the Windows prompt to continue')
               ) : (
                 <>
-                  正在清理：{cleanProgress?.itemName || '处理中'}
+                  {t(
+                    `正在清理：${cleanProgress?.itemName || '处理中'}`,
+                    `Cleaning: ${cleanProgress?.itemName || 'Working'}`,
+                  )}
                   {cleanProgress && cleanProgress.totalFiles > 0
-                    ? `（${Math.min(cleanProgress.doneFiles, cleanProgress.totalFiles).toLocaleString()} / ${cleanProgress.totalFiles.toLocaleString()}）`
+                    ? ` (${Math.min(cleanProgress.doneFiles, cleanProgress.totalFiles).toLocaleString()} / ${cleanProgress.totalFiles.toLocaleString()})`
                     : ''}
                 </>
               )
             ) : isCleanDone && lastClean && !hasAnyJunk ? (
               lastClean.deletedFiles > 0 ? (
                 <>
-                  {`${lastClean.deleteMode === 'recycle' ? '刚刚已移入回收站' : '刚刚已释放'} ${fmtBytes(lastClean.freedBytes)}（共处理 ${lastClean.deletedFiles.toLocaleString()} 个文件）${
+                  {`${
+                    lastClean.deleteMode === 'recycle'
+                      ? t('刚刚已移入回收站', 'Moved to Recycle Bin')
+                      : t('刚刚已释放', 'Freed')
+                  } ${fmtBytes(lastClean.freedBytes)} (${t(
+                    `共处理 ${lastClean.deletedFiles.toLocaleString()} 个文件`,
+                    `${lastClean.deletedFiles.toLocaleString()} files`,
+                  )})${
                     lastClean.deleteMode !== 'recycle' &&
                     lastClean.cFreeBeforeGb !== undefined &&
                     lastClean.cFreeAfterGb !== undefined &&
                     lastClean.cFreeAfterGb - lastClean.cFreeBeforeGb >= 0.05
-                      ? ` · C 盘可用 ${lastClean.cFreeBeforeGb} GB → ${lastClean.cFreeAfterGb} GB`
+                      ? t(
+                          ` · C 盘可用 ${lastClean.cFreeBeforeGb} GB → ${lastClean.cFreeAfterGb} GB`,
+                          ` · C: free ${lastClean.cFreeBeforeGb} GB → ${lastClean.cFreeAfterGb} GB`,
+                        )
                       : ''
-                  } · 明细可在「设置 → 清理记录」查看`}
+                  }${t(' · 明细可在「设置 → 清理记录」查看', ' · Details in Settings → History')}`}
                   {lastClean.deleteMode === 'recycle' ? (
                     <>
                       {' · '}
@@ -187,27 +211,38 @@ export function TopBar() {
                         type="button"
                         className="inline-link"
                         onClick={() =>
-                          api.openRecycleBin().catch((err) => toast_(`打开回收站失败：${String(err)}`))
+                          api
+                            .openRecycleBin()
+                            .catch((err) =>
+                              toast_(t(`打开回收站失败：${String(err)}`, `Failed to open Recycle Bin: ${String(err)}`)),
+                            )
                         }
                       >
-                        打开回收站还原 →
+                        {t('打开回收站还原 →', 'Open Recycle Bin →')}
                       </button>
                     </>
                   ) : null}
                 </>
               ) : (
-                '可安全清理的垃圾已全部清空'
+                t('可安全清理的垃圾已全部清空', 'All safe junk items have been cleaned')
               )
             ) : scan ? (
               <>
                 {lastClean && lastClean.deletedFiles > 0 ? (
                   <>
-                    {`${lastClean.deleteMode === 'recycle' ? '刚刚已移入回收站' : '刚刚已释放'} ${fmtBytes(lastClean.freedBytes)}${
+                    {`${
+                      lastClean.deleteMode === 'recycle'
+                        ? t('刚刚已移入回收站', 'Moved to Recycle Bin')
+                        : t('刚刚已释放', 'Freed')
+                    } ${fmtBytes(lastClean.freedBytes)}${
                       lastClean.deleteMode !== 'recycle' &&
                       lastClean.cFreeBeforeGb !== undefined &&
                       lastClean.cFreeAfterGb !== undefined &&
                       lastClean.cFreeAfterGb - lastClean.cFreeBeforeGb >= 0.05
-                        ? `（C 盘可用 ${lastClean.cFreeBeforeGb} → ${lastClean.cFreeAfterGb} GB）`
+                        ? t(
+                            `（C 盘可用 ${lastClean.cFreeBeforeGb} → ${lastClean.cFreeAfterGb} GB）`,
+                            ` (C: free ${lastClean.cFreeBeforeGb} → ${lastClean.cFreeAfterGb} GB)`,
+                          )
                         : ''
                     }`}
                     {lastClean.deleteMode === 'recycle' ? (
@@ -217,10 +252,14 @@ export function TopBar() {
                           type="button"
                           className="inline-link"
                           onClick={() =>
-                            api.openRecycleBin().catch((err) => toast_(`打开回收站失败：${String(err)}`))
+                            api
+                              .openRecycleBin()
+                              .catch((err) =>
+                                toast_(t(`打开回收站失败：${String(err)}`, `Failed to open Recycle Bin: ${String(err)}`)),
+                              )
                           }
                         >
-                          打开回收站还原
+                          {t('打开回收站还原', 'Open Recycle Bin')}
                         </button>
                       </>
                     ) : null}
@@ -228,16 +267,27 @@ export function TopBar() {
                   </>
                 ) : null}
                 {count > 0
-                  ? `已勾选 ${count} 项（本页共 ${allEditable.length} 项 · ${fmtSize(scopeTotalMb)}）`
+                  ? t(
+                      `已勾选 ${count} 项（本页共 ${allEditable.length} 项 · ${fmtSize(scopeTotalMb)}）`,
+                      `${count} of ${allEditable.length} selected (${fmtSize(scopeTotalMb)} total)`,
+                    )
                   : hasAnyJunk
                     ? isAgentView
-                      ? `共 ${allEditable.length} 条 AI 建议（合计 ${fmtSize(scopeTotalMb)}），勾选需要清理的项目`
-                      : `共发现 ${fmtSize(scopeTotalMb)}，勾选需要清理的项目`
+                      ? t(
+                          `共 ${allEditable.length} 条 AI 建议（合计 ${fmtSize(scopeTotalMb)}），勾选需要清理的项目`,
+                          `${allEditable.length} AI suggestions (${fmtSize(scopeTotalMb)}) — select items to clean`,
+                        )
+                      : t(
+                          `共发现 ${fmtSize(scopeTotalMb)}，勾选需要清理的项目`,
+                          `Found ${fmtSize(scopeTotalMb)} — select items to clean`,
+                        )
                     : isAgentView
-                      ? '当前暂无 AI 推荐项'
-                      : '未发现需要清理的垃圾文件'}
-                {bigSelCount > 0 ? ` · 含 ${bigSelCount} 个大文件` : ''}
-                {count > 0 ? ` · ${permanent ? '直接清理释放空间' : '移入回收站'}` : ''}
+                      ? t('当前暂无 AI 推荐项', 'No AI suggestions yet')
+                      : t('未发现需要清理的垃圾文件', 'No junk files found')}
+                {bigSelCount > 0 ? t(` · 含 ${bigSelCount} 个大文件`, ` · ${bigSelCount} large files`) : ''}
+                {count > 0
+                  ? ` · ${permanent ? t('直接清理释放空间', 'Permanent delete') : t('移入回收站', 'Move to Recycle Bin')}`
+                  : ''}
               </>
             ) : null}
           </div>
@@ -246,7 +296,7 @@ export function TopBar() {
         <div className="hero-acts">
           {planning ? (
             <LiquidButton variant="glass" size="md" onClick={cancelPlan}>
-              取消核对
+              {t('取消核对', 'Cancel')}
             </LiquidButton>
           ) : null}
           {cleaning ? (
@@ -256,26 +306,26 @@ export function TopBar() {
               disabled={cleanCancelling}
               onClick={cancelClean}
             >
-              {cleanCancelling ? '正在停止…' : '停止清理'}
+              {cleanCancelling ? t('正在停止…', 'Stopping…') : t('停止清理', 'Stop Clean')}
             </LiquidButton>
           ) : null}
           {!isIdle && !scanning && !cleaning && !planning && hasDefaultItem ? (
             <LiquidButton variant="glass" size="md" onClick={resetDefault}>
-              恢复默认
+              {t('恢复默认', 'Defaults')}
             </LiquidButton>
           ) : null}
           {!isAgentView && !showScanAsPrimary && !scanning && !cleaning && !planning ? (
             <LiquidButton variant="glass" size="md" onClick={() => startScan()}>
-              重新扫描
+              {t('重新扫描', 'Rescan')}
             </LiquidButton>
           ) : null}
           {scanning ? (
             <LiquidButton variant="primary" size="md" disabled>
-              扫描中…
+              {t('扫描中…', 'Scanning…')}
             </LiquidButton>
           ) : showScanAsPrimary ? (
             <LiquidButton variant="primary" size="md" sheen onClick={() => startScan()}>
-              {isIdle ? '开始扫描' : '重新扫描'}
+              {isIdle ? t('开始扫描', 'Start Scan') : t('重新扫描', 'Rescan')}
             </LiquidButton>
           ) : (
             <LiquidButton
@@ -286,12 +336,12 @@ export function TopBar() {
               disabled={!count || planning || cleaning}
             >
               {planning
-                ? '核对中…'
+                ? t('核对中…', 'Verifying…')
                 : cleaning
-                  ? '清理中…'
+                  ? t('清理中…', 'Cleaning…')
                   : isAgentView
-                    ? '清理所选'
-                    : '一键清理'}
+                    ? t('清理所选', 'Clean Selected')
+                    : t('一键清理', 'Clean Now')}
             </LiquidButton>
           )}
         </div>

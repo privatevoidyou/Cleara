@@ -9,6 +9,7 @@ import {
   writeExplicitChatCollapsedPref,
 } from '../../lib/aiSession';
 import { providerSupportsImages, resolveActiveProvider } from '../../lib/provider';
+import { tx } from '../../lib/i18n';
 import { normalizeTheme } from '../../lib/skins';
 import type { ChatEntry, ChatMsg, ScanResult } from '../../types';
 import {
@@ -89,10 +90,16 @@ export function createChatSlice(set: StoreSet, get: StoreGet): ChatSliceActions 
     if (!activeProv.connected) {
       get().toast_(
         activeProv.id === 'offline'
-          ? '当前已设为纯离线模式；如需 AI 问答请前往「设置 → AI 助手」开启'
-          : '尚未连接 AI 助手（不影响全部本地清理）；可前往配置国产云模型或本机 AI',
+          ? tx(
+              '当前已设为纯离线模式；如需 AI 问答请前往「设置 → AI 助手」开启',
+              'AI is in Offline mode; enable it in Settings → AI Advisor if needed.',
+            )
+          : tx(
+              '尚未连接 AI 助手（不影响全部本地清理）；可前往配置国产云模型或本机 AI',
+              'AI Advisor is not connected yet (all local cleaning works offline). Configure a local CLI or cloud API in Settings.',
+            ),
         {
-          label: '去配置 AI',
+          label: tx('去配置 AI', 'Configure AI'),
           onClick: () => get().showSettings(true, 'agent'),
         },
       );
@@ -102,7 +109,10 @@ export function createChatSlice(set: StoreSet, get: StoreGet): ChatSliceActions 
     const t =
       text.trim() ||
       (imgs.length > 0
-        ? '请分析这些截图里哪些目录或网站数据可以安全清理，核实真实路径后帮我加入左侧「AI 推荐」。'
+        ? tx(
+            '请分析这些截图里哪些目录或网站数据可以安全清理，核实真实路径后帮我加入左侧「AI 推荐」。',
+            'Analyze these screenshots to see which folders or site data are safe to clean, verify real paths on disk, and add them to AI Picks.',
+          )
         : '');
     if ((!t && imgs.length === 0) || get().sending) return;
 
@@ -145,7 +155,7 @@ export function createChatSlice(set: StoreSet, get: StoreGet): ChatSliceActions 
       sending: true,
       activeChatReqId: reqId,
       activeTool: null,
-      activeStatus: '正在连接 AI 助手…',
+      activeStatus: tx('正在连接 AI 助手…', 'Connecting to AI Advisor…'),
     });
 
     try {
@@ -251,8 +261,14 @@ export function createChatSlice(set: StoreSet, get: StoreGet): ChatSliceActions 
       if (proposals.length > 0) {
         get().toast_(
           newlyAddedProposals > 0
-            ? `已加入 ${newlyAddedProposals} 条到左侧「AI 推荐」（默认未勾选，点击查看）`
-            : `已更新左侧「AI 推荐」中的 ${proposals.length} 条建议（默认未勾选）`,
+            ? tx(
+                `已加入 ${newlyAddedProposals} 条到左侧「AI 推荐」（默认未勾选，点击查看）`,
+                `Added ${newlyAddedProposals} suggestion${newlyAddedProposals > 1 ? 's' : ''} to AI Picks (unchecked — click to review)`,
+              )
+            : tx(
+                `已更新左侧「AI 推荐」中的 ${proposals.length} 条建议（默认未勾选）`,
+                `Updated ${proposals.length} item${proposals.length > 1 ? 's' : ''} in AI Picks (unchecked)`,
+              ),
         );
       }
     } catch (e) {
@@ -266,11 +282,11 @@ export function createChatSlice(set: StoreSet, get: StoreGet): ChatSliceActions 
                 ...m,
                 content: cancelled
                   ? m.content
-                    ? `${m.content}\n\n（已停止生成）`
-                    : '已停止生成。'
+                    ? `${m.content}\n\n${tx('（已停止生成）', '(Generation stopped)')}`
+                    : tx('已停止生成。', 'Generation stopped.')
                   : m.content
-                    ? `${m.content}\n\n（生成中断：${errText}）`
-                    : `出错了：${errText}`,
+                    ? `${m.content}\n\n${tx(`（生成中断：${errText}）`, `(Interrupted: ${errText})`)}`
+                    : tx(`出错了：${errText}`, `Error: ${errText}`),
                 error: !cancelled,
                 streaming: false,
               }
@@ -299,7 +315,7 @@ export function createChatSlice(set: StoreSet, get: StoreGet): ChatSliceActions 
       activeChatReqId: null,
       extractingMsgId: null,
     });
-    get().toast_('对话记录已清空');
+    get().toast_(tx('对话记录已清空', 'Chat history cleared'));
   },
 
   async extractProposalsForMessage(msgId) {
@@ -355,7 +371,7 @@ export function createChatSlice(set: StoreSet, get: StoreGet): ChatSliceActions 
       get().toast_(res.message);
     } catch (e) {
       if (myExtractSeq !== rt.extractSeq) return;
-      const errText = `提取失败：${String(e)}`;
+      const errText = tx(`提取失败：${String(e)}`, `Extraction failed: ${String(e)}`);
       set((st) => ({
         extractingMsgId: null,
         chat: st.chat.map((m) => (m.id === msgId ? { ...m, extractNote: errText } : m)),
@@ -381,7 +397,7 @@ export function createChatSlice(set: StoreSet, get: StoreGet): ChatSliceActions 
       chat: st.chat.map((m) => (m.proposals?.length ? { ...m, proposals: undefined } : m)),
     }));
     void api.saveAiChatHistory(toPersistedChatMessages(get().chat));
-    get().toast_('已清空 AI 推荐列表');
+    get().toast_(tx('已清空 AI 推荐列表', 'Cleared AI Picks'));
   },
 
   async refreshAgents() {
@@ -451,11 +467,16 @@ export function createChatSlice(set: StoreSet, get: StoreGet): ChatSliceActions 
       if (mySeq !== rt.modelPrefSeq) return;
       set({ settings: { ...fresh, theme: normalizeTheme(fresh.theme) } });
       const m = resolved.models.find((x) => x.id === cleanId);
-      get().toast_(`已切换模型：${m ? m.label : cleanId || '自动选择'}`);
+      get().toast_(
+        tx(
+          `已切换模型：${m ? m.label : cleanId || '自动选择'}`,
+          `Model switched: ${m ? m.label : cleanId || 'Auto'}`,
+        ),
+      );
     } catch (e) {
       if (mySeq === rt.modelPrefSeq) {
         set({ settings: prevSettings });
-        get().toast_(`切换模型失败：${String(e)}`);
+        get().toast_(tx(`切换模型失败：${String(e)}`, `Failed to switch model: ${String(e)}`));
       }
     }
   },
@@ -491,7 +512,7 @@ export function createChatSlice(set: StoreSet, get: StoreGet): ChatSliceActions 
     } catch (e) {
       if (mySeq === rt.effortPrefSeq) {
         set({ settings: prevSettings });
-        get().toast_(`保存思考深度失败：${String(e)}`);
+        get().toast_(tx(`保存思考深度失败：${String(e)}`, `Failed to save reasoning level: ${String(e)}`));
       }
     }
   },

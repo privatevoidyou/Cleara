@@ -8,6 +8,8 @@ import {
   sanitizeEffortForLevels,
   type CloudPreset,
 } from '../../lib/aiModels';
+import { useI18n } from '../../lib/i18n';
+import { locAgentDetail, locCloudPreset } from '../../lib/localizeData';
 import { applyPointerGlow } from '../../lib/motion';
 import {
   CCSWITCH_URL,
@@ -34,6 +36,7 @@ export function AgentTab({
   SettingsFormBridge,
   'form' | 'formRef' | 'persistNow' | 'scheduleTextPersist' | 'flushPendingText'
 >) {
+  const { t, isEn } = useI18n();
   const { settings, agents, models, refreshAgents, toast_ } = useStore(
     useShallow((s) => ({
       settings: s.settings,
@@ -55,7 +58,7 @@ export function AgentTab({
     setRefreshingAgents(true);
     try {
       await refreshAgents();
-      toast_('已重新探测本机 AI 工具与模型档位');
+      toast_(t('已重新探测本机 AI 工具与模型档位', 'Refreshed local AI tools & models'));
     } finally {
       setRefreshingAgents(false);
     }
@@ -98,14 +101,20 @@ export function AgentTab({
           text:
             r.models.length === 0 && r.error
               ? r.error
-              : `连接成功 · 共 ${r.models.length} 个模型，其中 ${withTools} 个支持工具调用`,
+              : t(
+                  `连接成功 · 共 ${r.models.length} 个模型，其中 ${withTools} 个支持工具调用`,
+                  `Connected · ${r.models.length} models (${withTools} with tool calls)`,
+                ),
         });
       } else {
         setProbedModels([]);
-        setProbe({ ok: false, text: r.error || `连接失败（HTTP ${r.status}）` });
+        setProbe({
+          ok: false,
+          text: r.error || t(`连接失败（HTTP ${r.status}）`, `Connection failed (HTTP ${r.status})`),
+        });
       }
     } catch (e) {
-      setProbe({ ok: false, text: `测试失败：${String(e)}` });
+      setProbe({ ok: false, text: t(`测试失败：${String(e)}`, `Test failed: ${String(e)}`) });
     } finally {
       setTesting(false);
     }
@@ -192,7 +201,12 @@ export function AgentTab({
       apiKey: hostChanged ? '' : cur.apiKey,
       clearApiKey: hostChanged && cur.hasApiKey ? true : cur.clearApiKey,
     });
-    toast_(`已切换至「${preset.name}」，贴入 API Key 后自动生效`);
+    toast_(
+      t(
+        `已切换至「${preset.name}」，贴入 API Key 后自动生效`,
+        `Switched to ${locCloudPreset(preset, true).name} — paste your API key to activate`,
+      ),
+    );
   };
 
   const showModelRow =
@@ -205,6 +219,7 @@ export function AgentTab({
       formActive.id === 'opencode');
 
   const currentAgentObj = agents.find((a) => a.id === formActive.id);
+  const activePresetLoc = activePreset ? locCloudPreset(activePreset, isEn) : null;
 
   return (
     <>
@@ -216,26 +231,38 @@ export function AgentTab({
               <div className="ai-hero-title">
                 <b>
                   {form.mode === 'offline'
-                    ? 'AI 助手已关闭（纯离线）'
+                    ? t('AI 助手已关闭（纯离线）', 'AI Advisor Disabled (Offline)')
                     : formActive.connected
                       ? formActive.label
-                      : '暂未连接可用 AI'}
+                      : t('暂未连接可用 AI', 'No AI Connected')}
                 </b>
                 {form.mode === 'auto' && formActive.connected ? (
-                  <span className="ai-hero-pill">自动接管</span>
+                  <span className="ai-hero-pill">{t('自动接管', 'Auto')}</span>
                 ) : null}
                 {currentAgentObj && (currentAgentObj.catalog?.length ?? 0) > 0 ? (
                   <span className="ai-hero-pill subtle">
-                    已同步 {currentAgentObj.catalog?.length} 个本机模型
+                    {t(
+                      `已同步 ${currentAgentObj.catalog?.length} 个本机模型`,
+                      `${currentAgentObj.catalog?.length} local models synced`,
+                    )}
                   </span>
                 ) : null}
               </div>
               <p className="ai-hero-sub">
                 {form.mode === 'offline'
-                  ? '全部本地扫描、深度清理、软件卸载与内存加速 100% 照常可用'
+                  ? t(
+                      '全部本地扫描、深度清理、软件卸载与内存加速 100% 照常可用',
+                      'All local scanning, Deep Clean, Uninstaller, and Memory Booster features work 100% offline.',
+                    )
                   : formActive.connected
-                    ? '只读顾问模式 · 已自动读取本机配置与各模型真实推理强度档位'
-                    : '请在下方选择本机已就绪工具，或一键启用豆包 / DeepSeek / 硅基流动等云端模型'}
+                    ? t(
+                        '只读顾问模式 · 已自动读取本机配置与各模型真实推理强度档位',
+                        'Read-only advisor · Local config and reasoning effort tiers synced automatically.',
+                      )
+                    : t(
+                        '请在下方选择本机已就绪工具，或一键启用豆包 / DeepSeek / 硅基流动等云端模型',
+                        'Pick a local AI tool below, or configure an OpenAI-compatible cloud API preset.',
+                      )}
               </p>
             </div>
           </div>
@@ -246,13 +273,13 @@ export function AgentTab({
             onClick={() => void handleRefreshAgents()}
           >
             <Icon name="refresh" />
-            {refreshingAgents ? '探测中…' : '刷新检测'}
+            {refreshingAgents ? t('探测中…', 'Detecting…') : t('刷新检测', 'Re-detect')}
           </LiquidButton>
         </div>
 
         {showModelRow ? (
           <div className="ai-hero-controls">
-            <div className="ai-ctrl-lbl">当前模型与推理强度</div>
+            <div className="ai-ctrl-lbl">{t('当前模型与推理强度', 'Model & Reasoning Effort')}</div>
             <div className="modelrow wide">
               <ModelPicker
                 value={controls.canonicalModelId}
@@ -273,8 +300,8 @@ export function AgentTab({
                   onChange={pickEffort}
                 />
               ) : (
-                <span className="eff-na-tag" title="当前模型无多档推理强度配置">
-                  固定推理
+                <span className="eff-na-tag" title={t('当前模型无多档推理强度配置', 'Fixed reasoning effort for this model')}>
+                  {t('固定推理', 'Fixed Effort')}
                 </span>
               )}
             </div>
@@ -285,13 +312,16 @@ export function AgentTab({
       <section className="ssec glass-sheet">
         <div className="ssec-head">
           <div>
-            <h4>本机 AI 工具与本地网关</h4>
+            <h4>{t('本机 AI 工具与本地网关', 'Local AI Tools & Gateways')}</h4>
             <p className="desc">
-              点击即刻切换并自动保存；只读沙箱调用，绝不修改或删除你电脑中的任何文件。
+              {t(
+                '点击即刻切换并自动保存；只读沙箱调用，绝不修改或删除你电脑中的任何文件。',
+                'Click to switch and auto-save. Runs strictly read-only — never edits or deletes any file on your PC.',
+              )}
             </p>
           </div>
           <span className="ssec-meta">
-            已就绪 {readyAgents.length} / {agents.length}
+            {t(`已就绪 ${readyAgents.length} / ${agents.length}`, `${readyAgents.length} / ${agents.length} ready`)}
           </span>
         </div>
 
@@ -304,13 +334,19 @@ export function AgentTab({
           >
             <div className="t">
               <i />
-              <span>自动选择（推荐）</span>
-              {form.mode === 'auto' ? <em>使用中</em> : null}
+              <span>{t('自动选择（推荐）', 'Auto Select (Recommended)')}</span>
+              {form.mode === 'auto' ? <em>{t('使用中', 'Active')}</em> : null}
             </div>
             <div className="d">
               {autoTarget.connected
-                ? `自动接管：${autoTarget.label} · 优先复用本机已登录 AI 工具，其次本地网关与已配云模型`
-                : '暂未检测到本机 AI 工具或运行中的本地网关，可在下方点选国产大模型一键预设'}
+                ? t(
+                    `自动接管：${autoTarget.label} · 优先复用本机已登录 AI 工具，其次本地网关与已配云模型`,
+                    `Active: ${autoTarget.label} · Reuses local AI tools first, then local gateways and cloud API`,
+                  )
+                : t(
+                    '暂未检测到本机 AI 工具或运行中的本地网关，可在下方点选国产大模型一键预设',
+                    'No local AI tool or gateway detected. Pick a cloud API preset below to connect.',
+                  )}
             </div>
           </button>
 
@@ -327,9 +363,9 @@ export function AgentTab({
                 <div className="t">
                   <i />
                   <span>{a.name}</span>
-                  {selected ? <em>使用中</em> : null}
+                  {selected ? <em>{t('使用中', 'Active')}</em> : null}
                 </div>
-                <div className="d">{a.detail}</div>
+                <div className="d">{locAgentDetail(a, isEn)}</div>
               </button>
             );
           })}
@@ -342,10 +378,15 @@ export function AgentTab({
           >
             <div className="t">
               <i />
-              <span>关闭 AI 助手（纯离线）</span>
-              {form.mode === 'offline' ? <em>使用中</em> : null}
+              <span>{t('关闭 AI 助手（纯离线）', 'Disable AI Advisor (Offline)')}</span>
+              {form.mode === 'offline' ? <em>{t('使用中', 'Active')}</em> : null}
             </div>
-            <div className="d">不连接任何 AI，扫描、深度清理、软件卸载与内存加速 100% 照常可用</div>
+            <div className="d">
+              {t(
+                '不连接任何 AI，扫描、深度清理、软件卸载与内存加速 100% 照常可用',
+                'No AI connection. Scanning, Deep Clean, Uninstaller & Memory Booster work 100% locally.',
+              )}
+            </div>
           </button>
         </div>
 
@@ -356,7 +397,12 @@ export function AgentTab({
               className="unavail-toggle"
               onClick={() => setShowUnavailable((v) => !v)}
             >
-              <span>未检测到或未启动的本机工具与网关（{offlineAgents.length}）</span>
+              <span>
+                {t(
+                  `未检测到或未启动的本机工具与网关（${offlineAgents.length}）`,
+                  `Not detected or not running (${offlineAgents.length})`,
+                )}
+              </span>
               <Icon name="chev" className={showUnavailable ? 'rot-up' : ''} />
             </button>
             {showUnavailable ? (
@@ -373,9 +419,9 @@ export function AgentTab({
                       <div className="t">
                         <i />
                         <span>{a.name}</span>
-                        {selected ? <em>已选</em> : null}
+                        {selected ? <em>{t('已选', 'Selected')}</em> : null}
                       </div>
-                      <div className="d">{a.detail}</div>
+                      <div className="d">{locAgentDetail(a, isEn)}</div>
                     </button>
                   );
                 })}
@@ -394,27 +440,39 @@ export function AgentTab({
             <div>
               <h4>
                 {form.mode === 'magpie'
-                  ? 'Magpie 本地网关 · 连接设置'
+                  ? t('Magpie 本地网关 · 连接设置', 'Magpie Local Gateway · Connection')
                   : form.mode === 'ccswitch'
-                    ? 'CC Switch 本地代理 · 连接设置'
+                    ? t('CC Switch 本地代理 · 连接设置', 'CC Switch Local Proxy · Connection')
                     : form.mode === 'ollama'
-                      ? 'Ollama 本地模型 · 连接设置'
-                      : 'LM Studio 本地模型 · 连接设置'}
+                      ? t('Ollama 本地模型 · 连接设置', 'Ollama Local Models · Connection')
+                      : t('LM Studio 本地模型 · 连接设置', 'LM Studio Local Server · Connection')}
               </h4>
               <p className="desc">
                 {form.mode === 'magpie'
-                  ? '已自动读取本机 Magpie 监听端口；留空令牌默认使用 magpie。'
+                  ? t(
+                      '已自动读取本机 Magpie 监听端口；留空令牌默认使用 magpie。',
+                      'Auto-detected Magpie port. Leave token blank to use default "magpie".',
+                    )
                   : form.mode === 'ccswitch'
-                    ? '已自动读取 CC Switch 本地代理端口；留空令牌默认由代理自动接管。'
+                    ? t(
+                        '已自动读取 CC Switch 本地代理端口；留空令牌默认由代理自动接管。',
+                        'Auto-detected CC Switch port. Leave token blank to let the proxy manage auth.',
+                      )
                     : form.mode === 'ollama'
-                      ? '默认连接 http://127.0.0.1:11434/v1；如修改过端口可在此自定义并测试。'
-                      : '默认连接 http://127.0.0.1:1234/v1；请先在 LM Studio 中开启 Local Server。'}
+                      ? t(
+                          '默认连接 http://127.0.0.1:11434/v1；如修改过端口可在此自定义并测试。',
+                          'Connects to http://127.0.0.1:11434/v1 by default; customize and test below.',
+                        )
+                      : t(
+                          '默认连接 http://127.0.0.1:1234/v1；请先在 LM Studio 中开启 Local Server。',
+                          'Connects to http://127.0.0.1:1234/v1 by default; enable Local Server in LM Studio first.',
+                        )}
               </p>
             </div>
           </div>
           <div className="field-grid2">
             <div className="field">
-              <label>本机网关地址（Base URL）</label>
+              <label>{t('本机网关地址（Base URL）', 'Local Base URL')}</label>
               <input
                 className="finp"
                 value={form.baseUrl}
@@ -435,8 +493,13 @@ export function AgentTab({
             </div>
             {form.mode === 'magpie' || form.mode === 'ccswitch' ? (
               <div className="field">
-                <label title="使用 Windows 当前系统账户加密保存，不以明文落盘">
-                  访问令牌（可选 · 本机账户加密保存）
+                <label
+                  title={t(
+                    '使用 Windows 当前系统账户加密保存，不以明文落盘',
+                    'Encrypted with your Windows user account — never stored in plaintext',
+                  )}
+                >
+                  {t('访问令牌（可选 · 本机账户加密保存）', 'Access Token (Optional · Encrypted)')}
                 </label>
                 <div className="api-key-row">
                   <input
@@ -453,10 +516,13 @@ export function AgentTab({
                     onBlur={() => void flushPendingText()}
                     placeholder={
                       form.hasApiKey && !form.clearApiKey
-                        ? `已加密保存（${form.apiKeyHint || '受账户保护'}）`
+                        ? t(
+                            `已加密保存（${form.apiKeyHint || '受账户保护'}）`,
+                            `Saved securely (${form.apiKeyHint || 'account encrypted'})`,
+                          )
                         : form.mode === 'magpie'
-                          ? '留空默认用 magpie'
-                          : '留空默认用 PROXY_MANAGED'
+                          ? t('留空默认用 magpie', 'Leave blank for default "magpie"')
+                          : t('留空默认用 PROXY_MANAGED', 'Leave blank for PROXY_MANAGED')
                     }
                   />
                   {form.hasApiKey && !form.clearApiKey ? (
@@ -465,10 +531,10 @@ export function AgentTab({
                       size="sm"
                       onClick={() => {
                         void persistNow({ ...formRef.current, apiKey: '', clearApiKey: true });
-                        toast_('已清除访问令牌');
+                        toast_(t('已清除访问令牌', 'Access token cleared'));
                       }}
                     >
-                      清除
+                      {t('清除', 'Clear')}
                     </LiquidButton>
                   ) : null}
                 </div>
@@ -478,12 +544,12 @@ export function AgentTab({
           <div className="probe">
             <LiquidButton variant="glass" size="sm" onClick={() => void test()} disabled={testing}>
               <Icon name="plug" />
-              {testing ? '测试中…' : '测试连接并刷新模型'}
+              {testing ? t('测试中…', 'Testing…') : t('测试连接并刷新模型', 'Test & Fetch Models')}
             </LiquidButton>
             {probe ? (
               <span className={probe.ok ? 'ok' : 'bad'}>{probe.text}</span>
             ) : (
-              <span>可即时拉取该本地服务全部可用模型</span>
+              <span>{t('可即时拉取该本地服务全部可用模型', 'Fetch available models from this local service')}</span>
             )}
           </div>
         </section>
@@ -492,15 +558,19 @@ export function AgentTab({
       <section className="ssec glass-sheet">
         <div className="ssec-head">
           <div>
-            <h4>国产与主流云端模型</h4>
+            <h4>{t('国产与主流云端模型', 'Cloud API Presets')}</h4>
             <p className="desc">
-              一键填入兼容 OpenAI 格式的官方接口与推荐模型，贴入 API Key 自动加密保存。
+              {t(
+                '一键填入兼容 OpenAI 格式的官方接口与推荐模型，贴入 API Key 自动加密保存。',
+                'Pre-fills official OpenAI-compatible endpoints and recommended models. Keys are encrypted locally.',
+              )}
             </p>
           </div>
         </div>
         <div className="preset-grid compact">
           {CLOUD_PRESETS.map((p) => {
             const selected = form.mode === 'custom' && activePreset?.id === p.id;
+            const loc = locCloudPreset(p, isEn);
             return (
               <button
                 key={p.id}
@@ -510,10 +580,10 @@ export function AgentTab({
                 onPointerMove={(e) => applyPointerGlow(e.currentTarget, e.clientX, e.clientY)}
               >
                 <div className="preset-top">
-                  <b>{p.name}</b>
-                  {p.badge ? <em>{p.badge}</em> : null}
+                  <b>{loc.name}</b>
+                  {loc.badge ? <em>{loc.badge}</em> : null}
                 </div>
-                <span>{p.desc}</span>
+                <span>{loc.desc}</span>
               </button>
             );
           })}
@@ -523,11 +593,18 @@ export function AgentTab({
           <div className="cloud-cfg-box">
             <div className="preset-cfg-head">
               <div>
-                <b>{activePreset ? `${activePreset.name} · 接口配置` : '自定义 OpenAI 兼容接口'}</b>
+                <b>
+                  {activePresetLoc
+                    ? t(`${activePresetLoc.name} · 接口配置`, `${activePresetLoc.name} · Endpoint`)
+                    : t('自定义 OpenAI 兼容接口', 'Custom OpenAI-Compatible Endpoint')}
+                </b>
                 <p className="desc" style={{ marginBottom: 0 }}>
-                  {activePreset
-                    ? activePreset.modelHint
-                    : '远程地址需使用 HTTPS，本机代理支持 http://127.0.0.1。'}
+                  {activePresetLoc
+                    ? activePresetLoc.modelHint
+                    : t(
+                        '远程地址需使用 HTTPS，本机代理支持 http://127.0.0.1。',
+                        'Remote hosts must use HTTPS; local proxies support http://127.0.0.1.',
+                      )}
                 </p>
               </div>
               {activePreset?.keyUrl ? (
@@ -539,14 +616,14 @@ export function AgentTab({
                   }
                 >
                   <Icon name="external" />
-                  获取 API Key
+                  {t('获取 API Key', 'Get API Key')}
                 </LiquidButton>
               ) : null}
             </div>
 
             <div className="field-grid2">
               <div className="field">
-                <label>接口地址（Base URL）</label>
+                <label>{t('接口地址（Base URL）', 'Base URL')}</label>
                 <input
                   className="finp"
                   value={form.baseUrl}
@@ -580,7 +657,12 @@ export function AgentTab({
                         },
                         { scope: 'ai' },
                       );
-                      toast_('接口域名已变更，已自动清空旧 API Key 以防误发');
+                      toast_(
+                        t(
+                          '接口域名已变更，已自动清空旧 API Key 以防误发',
+                          'Host changed — cleared old API key for safety',
+                        ),
+                      );
                     } else {
                       void flushPendingText();
                     }
@@ -589,8 +671,13 @@ export function AgentTab({
                 />
               </div>
               <div className="field">
-                <label title="使用 Windows 当前系统账户加密保存，绝不以明文存储">
-                  API Key（本机账户加密保存）
+                <label
+                  title={t(
+                    '使用 Windows 当前系统账户加密保存，绝不以明文存储',
+                    'Encrypted with your Windows account — never stored in plaintext',
+                  )}
+                >
+                  {t('API Key（本机账户加密保存）', 'API Key (Encrypted Locally)')}
                 </label>
                 <div className="api-key-row">
                   <input
@@ -607,8 +694,11 @@ export function AgentTab({
                     onBlur={() => void flushPendingText()}
                     placeholder={
                       form.hasApiKey && !form.clearApiKey
-                        ? `已加密保存（${form.apiKeyHint || '受账户保护'}）`
-                        : '粘贴 API Key，输入后自动保存'
+                        ? t(
+                            `已加密保存（${form.apiKeyHint || '受账户保护'}）`,
+                            `Saved securely (${form.apiKeyHint || 'account encrypted'})`,
+                          )
+                        : t('粘贴 API Key，输入后自动保存', 'Paste API key — auto-saves')
                     }
                   />
                   {form.hasApiKey && !form.clearApiKey ? (
@@ -617,10 +707,10 @@ export function AgentTab({
                       size="sm"
                       onClick={() => {
                         void persistNow({ ...formRef.current, apiKey: '', clearApiKey: true });
-                        toast_('已清除 API Key');
+                        toast_(t('已清除 API Key', 'API key cleared'));
                       }}
                     >
-                      清除
+                      {t('清除', 'Clear')}
                     </LiquidButton>
                   ) : null}
                 </div>
@@ -630,15 +720,21 @@ export function AgentTab({
             <div className="probe">
               <LiquidButton variant="glass" size="sm" onClick={() => void test()} disabled={testing}>
                 <Icon name="plug" />
-                {testing ? '测试中…' : '测试连接并拉取模型'}
+                {testing ? t('测试中…', 'Testing…') : t('测试连接并拉取模型', 'Test & Fetch Models')}
               </LiquidButton>
               {probe ? (
                 <span className={probe.ok ? 'ok' : 'bad'}>{probe.text}</span>
               ) : (
                 <span>
                   {activePreset?.id === 'doubao'
-                    ? '豆包火山方舟可在上方模型框直接输入接入点 ID（ep-...）'
-                    : '填入 API Key 后点击即可校验连接并拉取模型列表'}
+                    ? t(
+                        '豆包火山方舟可在上方模型框直接输入接入点 ID（ep-...）',
+                        'For Volcengine Ark, you can type an endpoint ID (ep-...) in the model box above',
+                      )
+                    : t(
+                        '填入 API Key 后点击即可校验连接并拉取模型列表',
+                        'Paste your API key and click to verify and list models',
+                      )}
                 </span>
               )}
             </div>

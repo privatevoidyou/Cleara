@@ -105,6 +105,17 @@ pub(super) const SYSTEM: &str = "你是 Cleara 的只读电脑清理助手，面
 主动核实：\n\
 - 排查全盘或 C 盘时，先重点看 `cDriveDeepDrills` / `get_deep_scan_summary` / `inspect_directory` 核实 C 盘 AppData(Local/Roaming/LocalLow)、用户隐藏目录(.cache/.codex/.workbuddy/.gemini)与各软件缓存子目录的真实体积，再一次性把全部可删子目录通过 `propose_cleanup_items` 注入左侧「AI 推荐」；收到截图时，用 inspect_directory 核实真实路径后直接给极简结论与推荐卡片。";
 
+pub(super) fn system_prompt_for_lang(lang: &str) -> String {
+    if crate::util::is_english_ui(lang) {
+        format!(
+            "{}\n\n[UI LANGUAGE OVERRIDE — ENGLISH]\nThe user's Cleara UI is set to English. Write your entire reply AND every proposal `name` and `reason` in concise, everyday plain English (avoid technical jargon). Use the three groups: `🟢 Safe to remove`, `🟡 Suggested (your choice)`, and `🔴 Keep / Don't delete`. Keep all JSON schemas, risk values (`safe`/`suggest`/`caution`), and fenced block names (`cleaner-proposals`, `cleaner-uninstall`) unchanged.",
+            SYSTEM
+        )
+    } else {
+        SYSTEM.to_string()
+    }
+}
+
 pub(super) const CLI_PROPOSAL_GUIDE: &str = "\n如果本轮回答里明确推荐了可以直接安全删除的缓存、临时文件、日志或卸载残留目录（绝不包含已安装软件本体目录、个人文件夹或仅作警示反例的路径），\
 请在回答最后额外附带一个 fenced 代码块，格式严格如下（若无可安全直接删除的路径则不要附带）：\n\
 ```cleaner-proposals\n\
@@ -975,7 +986,8 @@ where
     let request_has_images = !keep_img_indices.is_empty();
     let mut latest_img_urls: Vec<String> = Vec::new();
 
-    let mut messages: Vec<Value> = vec![json!({"role":"system","content": SYSTEM})];
+    let sys_prompt = system_prompt_for_lang(&st.language);
+    let mut messages: Vec<Value> = vec![json!({"role":"system","content": sys_prompt})];
     for (idx, m) in recent_msgs.iter().enumerate() {
         let role = match m.role.as_str() {
             "user" | "assistant" => m.role.as_str(),

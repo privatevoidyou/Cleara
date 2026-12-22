@@ -2,11 +2,14 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useEffect, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { isTauriRuntime } from '../api';
+import { useI18n } from '../lib/i18n';
+import { locToolName, locUpdateSource } from '../lib/localizeData';
 import { useStore } from '../state/store';
 import { fmtBytes, fmtSize } from '../types';
 import { BrandMark, Icon } from './Icons';
 
 export function TitleBar() {
+  const { t, isEn } = useI18n();
   const {
     scan,
     scanning,
@@ -89,70 +92,82 @@ export function TitleBar() {
 
   let statusText = lastClean
     ? lastClean.failedCount && lastClean.failedCount > 0
-      ? `部分清理完成 · 失败 ${lastClean.failedCount} 个`
+      ? t(
+          `部分清理完成 · 失败 ${lastClean.failedCount} 个`,
+          `Partially cleaned · ${lastClean.failedCount} failed`,
+        )
       : lastClean.deletedFiles > 0
         ? lastClean.deleteMode === 'recycle'
-          ? `清理完成 · 已移入回收站 ${fmtBytes(lastClean.freedBytes)}`
-          : `清理完成 · 已释放 ${fmtBytes(lastClean.freedBytes)}`
+          ? t(
+              `清理完成 · 已移入回收站 ${fmtBytes(lastClean.freedBytes)}`,
+              `Cleaned · Moved ${fmtBytes(lastClean.freedBytes)} to Recycle Bin`,
+            )
+          : t(
+              `清理完成 · 已释放 ${fmtBytes(lastClean.freedBytes)}`,
+              `Cleaned · Freed ${fmtBytes(lastClean.freedBytes)}`,
+            )
         : (lastClean.skippedCount ?? 0) > 0
-          ? '目标文件被占用 · 已安全跳过'
-          : '清理完成 · 电脑很干净'
+          ? t('目标文件被占用 · 已安全跳过', 'Target files in use · Safely skipped')
+          : t('清理完成 · 电脑很干净', 'Cleaned · Your PC is clean')
     : scan
       ? scan.totalMb > 0
-        ? `扫描完成 · 共发现 ${fmtSize(scan.totalMb)} 可清理`
-        : '扫描完成 · 电脑很干净'
-      : '准备就绪 · 点击开始扫描';
+        ? t(
+            `扫描完成 · 共发现 ${fmtSize(scan.totalMb)} 可清理`,
+            `Scan done · ${fmtSize(scan.totalMb)} found`,
+          )
+        : t('扫描完成 · 电脑很干净', 'Scan done · Your PC is clean')
+      : t('准备就绪 · 点击开始扫描', 'Ready · Click Scan to start');
   let statusTone: 'idle' | 'busy' | 'notice' = 'idle';
   let clickable = false;
 
   if (cleaning && cleanProgress) {
     statusTone = 'busy';
     if (cleanProgress.phase === 'elevating') {
-      statusText = '等待管理员授权…';
+      statusText = t('等待管理员授权…', 'Waiting for admin approval…');
     } else {
       const pct =
         cleanProgress.totalFiles > 0
           ? Math.min(100, Math.round((cleanProgress.doneFiles / cleanProgress.totalFiles) * 100))
           : 0;
-      statusText = `正在清理 · ${cleanProgress.itemName || '处理中'}${cleanProgress.totalFiles > 0 ? ` (${pct}%)` : ''}`;
+      statusText = t(
+        `正在清理 · ${cleanProgress.itemName || '处理中'}${cleanProgress.totalFiles > 0 ? ` (${pct}%)` : ''}`,
+        `Cleaning · ${cleanProgress.itemName || 'Working'}${cleanProgress.totalFiles > 0 ? ` (${pct}%)` : ''}`,
+      );
     }
   } else if (planning) {
     statusTone = 'busy';
     statusText =
       planProgress && planProgress.totalItems > 0
-        ? `正在核对 · ${planProgress.doneItems}/${planProgress.totalItems} ${planProgress.itemName || ''}`.trim()
-        : '正在核对清理项…';
+        ? t(
+            `正在核对 · ${planProgress.doneItems}/${planProgress.totalItems} ${planProgress.itemName || ''}`,
+            `Verifying · ${planProgress.doneItems}/${planProgress.totalItems} ${planProgress.itemName || ''}`,
+          ).trim()
+        : t('正在核对清理项…', 'Verifying selected items…');
   } else if (scanning) {
     statusTone = 'busy';
-    statusText = `正在扫描 · ${progress.done} / ${progress.total} ${progress.name || ''}`.trim();
+    statusText = t(
+      `正在扫描 · ${progress.done} / ${progress.total} ${progress.name || ''}`,
+      `Scanning · ${progress.done} / ${progress.total}`,
+    ).trim();
   } else if (diagnosing) {
     statusTone = 'busy';
     statusText = diagnoseProgress?.total
-      ? `正在体检 C 盘 · ${diagnoseProgress.done} / ${diagnoseProgress.total} ${diagnoseProgress.name || ''}`.trim()
-      : '正在体检 C 盘空间…';
+      ? t(
+          `正在体检 C 盘 · ${diagnoseProgress.done} / ${diagnoseProgress.total} ${diagnoseProgress.name || ''}`,
+          `Checking C: drive · ${diagnoseProgress.done} / ${diagnoseProgress.total}`,
+        ).trim()
+      : t('正在体检 C 盘空间…', 'Checking C: drive health…');
   } else if (sending) {
-    const toolLabel: Record<string, string> = {
-      get_deep_scan_summary: '全盘深度雷达',
-      get_scan_summary: '扫描结果',
-      inspect_directory: '目录占用',
-      get_item_detail: '条目详情',
-      list_installed_apps: '已装软件',
-      disk_usage: '磁盘空间',
-      list_startup_items: '开机启动项',
-      propose_cleanup_items: '整理建议',
-      propose_uninstall_apps: '核对卸载入口',
-      cli_snapshot: '全盘雷达快照',
-      antigravity_cli: 'Antigravity 分析',
-      codex_cli: 'Codex 分析',
-      claude_cli: 'Claude 分析',
-      opencode_cli: 'OpenCode 分析',
-      workbuddy_cli: 'WorkBuddy 分析',
-    };
     statusTone = 'busy';
-    statusText = activeTool ? `AI 正在查看${toolLabel[activeTool] ?? '信息'}…` : 'AI 正在思考回复…';
+    statusText = activeTool
+      ? t(`AI 正在查看${locToolName(activeTool, false)}…`, `AI checking ${locToolName(activeTool, true)}…`)
+      : t('AI 正在思考回复…', 'AI is thinking…');
   } else if (unreadProposals > 0) {
     statusTone = 'notice';
-    statusText = `收到 ${unreadProposals} 条新清理建议（未勾选）· 点击查看`;
+    statusText = t(
+      `收到 ${unreadProposals} 条新清理建议（未勾选）· 点击查看`,
+      `${unreadProposals} new AI suggestion${unreadProposals > 1 ? 's' : ''} (unchecked) · Review`,
+    );
     clickable = true;
   }
 
@@ -162,13 +177,16 @@ export function TitleBar() {
         <BrandMark size={18} />
         <span className="tb-name">Cleara</span>
         {!isTauriRuntime() ? (
-          <span className="tb-preview">预览数据</span>
+          <span className="tb-preview">{t('预览数据', 'Preview')}</span>
         ) : isElevated ? (
           <span
             className="tb-admin"
-            title="当前已按需启用管理员权限；文件清理引擎仍硬封死 Windows 系统与个人文档"
+            title={t(
+              '当前已按需启用管理员权限；文件清理引擎仍硬封死 Windows 系统与个人文档',
+              'Running as Administrator on demand; deletion engine still hard-locks Windows OS & personal folders',
+            )}
           >
-            管理员
+            {t('管理员', 'Admin')}
           </span>
         ) : null}
       </div>
@@ -179,7 +197,7 @@ export function TitleBar() {
         onClick={() => {
           if (clickable) setCat('agent');
         }}
-        title={clickable ? '跳转到 AI 推荐列表' : statusText}
+        title={clickable ? t('跳转到 AI 推荐列表', 'Go to AI Picks') : statusText}
       >
         <i className="tb-dot" />
         <span>{statusText}</span>
@@ -191,18 +209,25 @@ export function TitleBar() {
             type="button"
             className="tb-upd-pill"
             onClick={() => showSettings(true, 'about')}
-            title={`发现新版本 ${updateInfo.tag}（${updateInfo.sourceLabel}），点击查看并一键升级`}
+            title={t(
+              `发现新版本 ${updateInfo.tag}（${updateInfo.sourceLabel}），点击查看并一键升级`,
+              `Update ${updateInfo.tag} (${locUpdateSource(updateInfo.sourceLabel, isEn)}) available — click to upgrade`,
+            )}
           >
             <i className="tb-upd-dot" />
-            <span>新版 {updateInfo.tag}</span>
+            <span>{t(`新版 ${updateInfo.tag}`, `New ${updateInfo.tag}`)}</span>
           </button>
         ) : null}
         <button
           type="button"
           className={`tb-tool tb-ai-toggle ${!chatCollapsed ? 'active' : ''} ${chatCollapsed && unreadProposals > 0 ? 'has-dot' : ''}`}
           onClick={() => toggleChatCollapsed()}
-          title={chatCollapsed ? '展开 AI 清理顾问 (Ctrl+J)' : '收起 AI 清理顾问 (Ctrl+J)'}
-          aria-label={chatCollapsed ? '展开 AI 清理顾问' : '收起 AI 清理顾问'}
+          title={
+            chatCollapsed
+              ? t('展开 AI 清理顾问 (Ctrl+J)', 'Show AI Advisor (Ctrl+J)')
+              : t('收起 AI 清理顾问 (Ctrl+J)', 'Hide AI Advisor (Ctrl+J)')
+          }
+          aria-label={chatCollapsed ? t('展开 AI 清理顾问', 'Show AI Advisor') : t('收起 AI 清理顾问', 'Hide AI Advisor')}
           aria-pressed={!chatCollapsed}
         >
           <Icon name="panelRight" />
@@ -211,8 +236,8 @@ export function TitleBar() {
           type="button"
           className="tb-tool"
           onClick={() => cycleTheme()}
-          title="切换毛玻璃主题"
-          aria-label="切换毛玻璃主题"
+          title={t('切换毛玻璃主题', 'Switch theme')}
+          aria-label={t('切换毛玻璃主题', 'Switch theme')}
         >
           <Icon name="palette" />
         </button>
@@ -220,8 +245,12 @@ export function TitleBar() {
           type="button"
           className={`tb-tool ${updateInfo?.hasUpdate ? 'has-dot' : ''}`}
           onClick={() => showSettings(true, updateInfo?.hasUpdate ? 'about' : 'appearance')}
-          title={updateInfo?.hasUpdate ? `设置 · 发现新版本 ${updateInfo.tag}` : '设置'}
-          aria-label="打开设置"
+          title={
+            updateInfo?.hasUpdate
+              ? t(`设置 · 发现新版本 ${updateInfo.tag}`, `Settings · Update ${updateInfo.tag}`)
+              : t('设置', 'Settings')
+          }
+          aria-label={t('打开设置', 'Open settings')}
         >
           <Icon name="gear" />
         </button>
@@ -229,7 +258,7 @@ export function TitleBar() {
         <button
           type="button"
           className="tb-win"
-          aria-label="最小化"
+          aria-label={t('最小化', 'Minimize')}
           onClick={() => {
             if (isTauriRuntime()) getCurrentWindow().minimize().catch(() => {});
           }}
@@ -241,7 +270,7 @@ export function TitleBar() {
         <button
           type="button"
           className="tb-win"
-          aria-label={maximized ? '还原窗口' : '最大化'}
+          aria-label={maximized ? t('还原窗口', 'Restore') : t('最大化', 'Maximize')}
           onClick={() => {
             if (isTauriRuntime()) {
               getCurrentWindow()
@@ -264,7 +293,7 @@ export function TitleBar() {
         <button
           type="button"
           className="tb-win close"
-          aria-label="关闭窗口"
+          aria-label={t('关闭窗口', 'Close')}
           onClick={() => {
             if (isTauriRuntime()) getCurrentWindow().close().catch(() => {});
           }}

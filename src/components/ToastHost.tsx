@@ -1,13 +1,15 @@
 import { createPortal } from 'react-dom';
+import { useI18n } from '../lib/i18n';
 import { useStore } from '../state/store';
 
 function resolveToastTone(msg: string): 'ok' | 'warn' | 'bad' {
-  if (/(失败|错误|异常|无法|拒绝|无权)/.test(msg)) return 'bad';
-  if (/(不存在|未找到|未连接|跳过|请先|忙碌|稍候)/.test(msg)) return 'warn';
+  if (/(失败|错误|异常|无法|拒绝|无权|failed|error|denied|cannot)/i.test(msg)) return 'bad';
+  if (/(不存在|未找到|未连接|跳过|请先|忙碌|稍候|not connected|skipped|busy|offline|cancelled)/i.test(msg)) return 'warn';
   return 'ok';
 }
 
 export function ToastHost() {
+  const { t } = useI18n();
   const toast = useStore((s) => s.toast);
   const unreadProposals = useStore((s) => s.unreadProposals);
   const setCat = useStore((s) => s.setCat);
@@ -16,7 +18,7 @@ export function ToastHost() {
   if (!toast || typeof document === 'undefined') return null;
   const msg = toast.message;
   const hasAction = !!toast.action;
-  const clickable = !hasAction && unreadProposals > 0 && msg.includes('AI 推荐');
+  const clickable = !hasAction && unreadProposals > 0 && (msg.includes('AI 推荐') || msg.includes('AI Picks'));
   const tone = resolveToastTone(msg);
 
   return createPortal(
@@ -29,7 +31,7 @@ export function ToastHost() {
           }
           clearToast();
         }}
-        title={clickable ? '点击跳转到左侧 AI 推荐' : '点击关闭提示'}
+        title={clickable ? t('点击跳转到左侧 AI 推荐', 'Click to open AI Picks') : t('点击关闭提示', 'Click to dismiss')}
       >
         <i className={`toast-dot tone-${tone}`} aria-hidden="true" />
         <span>{msg}</span>

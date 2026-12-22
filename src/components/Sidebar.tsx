@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { api, isTauriRuntime } from '../api';
+import { useI18n } from '../lib/i18n';
 import { applyPointerGlow, prefersReducedMotion, stepSpring, stretchFromVelocity } from '../lib/motion';
 import { itemCleanedMb, useStore } from '../state/store';
 import { fmtSize, type Category, type CleanItemStat, type NavSection } from '../types';
@@ -25,6 +26,7 @@ function quickCleanMeta(
   byId: Map<string, Category>,
   doneSet: Set<string> | null,
   stats: Record<string, CleanItemStat>,
+  isEn: boolean,
 ): string {
   const liveMb = (items: Category['items']) =>
     items.reduce((s, i) => {
@@ -40,10 +42,11 @@ function quickCleanMeta(
   const lnkCount = lnkItems
     .filter((i) => !doneSet || !doneSet.has(i.id))
     .reduce((s, i) => s + i.files, 0);
-  return lnkCount > 0 ? `${lnkCount} 项` : '';
+  return lnkCount > 0 ? (isEn ? `${lnkCount}` : `${lnkCount} 项`) : '';
 }
 
 export function Sidebar() {
+  const { t, isEn } = useI18n();
   const {
     scan,
     deepScan,
@@ -89,19 +92,19 @@ export function Sidebar() {
   const byId = new Map((scan?.categories ?? []).map((c) => [c.id, c]));
   const doneSet = cleaning ? new Set(cleanDoneIds) : null;
 
-  const deepMeta = deepScan ? compactMb(deepScan.totalCleanableMb) : '全盘';
-  const quickMeta = scan ? quickCleanMeta(byId, doneSet, cleanItemStats) : '';
+  const deepMeta = deepScan ? compactMb(deepScan.totalCleanableMb) : t('全盘', 'All');
+  const quickMeta = scan ? quickCleanMeta(byId, doneSet, cleanItemStats, isEn) : '';
 
   const cleanGroup: NavEntry[] = [
-    { id: 'sys', name: '一键清理', icon: 'sys', meta: quickMeta },
-    { id: 'deep', name: '深度清理', icon: 'harddrive', meta: deepMeta },
+    { id: 'sys', name: t('一键清理', 'Quick Clean'), icon: 'sys', meta: quickMeta },
+    { id: 'deep', name: t('深度清理', 'Deep Clean'), icon: 'harddrive', meta: deepMeta },
   ];
   const agentCat = byId.get('agent');
   const hasAgentCat = !!(agentCat && agentCat.items.length > 0);
   if (hasAgentCat && agentCat) {
     cleanGroup.push({
       id: 'agent',
-      name: 'AI 推荐',
+      name: t('AI 推荐', 'AI Picks'),
       icon: 'spark',
       meta: '',
       badge: unreadProposals || agentCat.items.length,
@@ -109,10 +112,10 @@ export function Sidebar() {
   }
 
   const toolsGroup: NavEntry[] = [
-    { id: 'booster', name: '内存加速', icon: 'bolt', meta: mem ? `${mem.percent}%` : '' },
-    { id: 'apps', name: '软件卸载', icon: 'move', meta: '' },
-    { id: 'diagnose', name: 'C 盘体检', icon: 'pulse', meta: '' },
-    { id: 'startup', name: '开机启动', icon: 'startup', meta: '' },
+    { id: 'booster', name: t('内存加速', 'RAM Booster'), icon: 'bolt', meta: mem ? `${mem.percent}%` : '' },
+    { id: 'apps', name: t('软件卸载', 'Uninstaller'), icon: 'move', meta: '' },
+    { id: 'diagnose', name: t('C 盘体检', 'C: Health'), icon: 'pulse', meta: '' },
+    { id: 'startup', name: t('开机启动', 'Startup'), icon: 'startup', meta: '' },
   ];
 
   // 侧边栏液态弹簧激活胶囊（随切换速度微拉伸，贴合当前选中导航项）
@@ -199,11 +202,11 @@ export function Sidebar() {
   const cPct = cDisk && cDisk.totalGb > 0 ? Math.min(100, (cDisk.usedGb / cDisk.totalGb) * 100) : 0;
 
   return (
-    <nav className="side" aria-label="主导航">
+    <nav className="side" aria-label={t('主导航', 'Main navigation')}>
       <div className="side-scroll" ref={scrollRef}>
         <span className="side-pill" ref={pillRef} aria-hidden="true" />
-        {renderGroup('空间清理', cleanGroup)}
-        {renderGroup('常用工具', toolsGroup)}
+        {renderGroup(t('空间清理', 'Cleanup'), cleanGroup)}
+        {renderGroup(t('常用工具', 'Utilities'), toolsGroup)}
       </div>
 
       <div className="side-dock">
@@ -213,17 +216,23 @@ export function Sidebar() {
             className="disk-card glow-card"
             onClick={() => setCat('diagnose')}
             onPointerMove={(e) => applyPointerGlow(e.currentTarget, e.clientX, e.clientY)}
-            title="打开 C 盘空间体检，查看空间去向与恢复建议"
+            title={t(
+              '打开 C 盘空间体检，查看空间去向与恢复建议',
+              'Open C: Drive Health to see space usage and cleanup advice',
+            )}
           >
             <div className="disk-card-row">
-              <span>本地磁盘 ({cDisk.drive})</span>
+              <span>{t(`本地磁盘 (${cDisk.drive})`, `Local Disk (${cDisk.drive})`)}</span>
               <b>{cPct.toFixed(0)}%</b>
             </div>
             <div className="meter">
               <i className={cPct > 85 ? 'warn' : ''} style={{ width: `${cPct.toFixed(1)}%` }} />
             </div>
             <div className="disk-card-sub">
-              可用 {cDisk.freeGb} GB · 共 {cDisk.totalGb} GB
+              {t(
+                `可用 ${cDisk.freeGb} GB · 共 ${cDisk.totalGb} GB`,
+                `${cDisk.freeGb} GB free of ${cDisk.totalGb} GB`,
+              )}
             </div>
           </button>
         ) : null}
@@ -234,10 +243,13 @@ export function Sidebar() {
               className="disk-card mem-card glow-card"
               onClick={() => setCat('booster')}
               onPointerMove={(e) => applyPointerGlow(e.currentTarget, e.clientX, e.clientY)}
-              title="打开内存加速，温和关闭占用应用并整理后台内存"
+              title={t(
+                '打开内存加速，温和关闭占用应用并整理后台内存',
+                'Open RAM Booster to trim idle memory and manage ports',
+              )}
             >
               <div className="disk-card-row">
-                <span>系统内存</span>
+                <span>{t('系统内存', 'Memory')}</span>
                 <b>{mem.percent}%</b>
               </div>
               <div className="meter">
@@ -249,8 +261,8 @@ export function Sidebar() {
                 type="button"
                 className="mem-pop-btn"
                 onClick={() => api.toggleBoosterPopup()}
-                title="呼出托盘内存加速悬浮小窗"
-                aria-label="呼出悬浮加速小窗"
+                title={t('呼出托盘内存加速悬浮小窗', 'Toggle tray RAM booster popover')}
+                aria-label={t('呼出悬浮加速小窗', 'Toggle RAM booster popover')}
               >
                 <Icon name="popup" />
               </button>

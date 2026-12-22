@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { api } from '../api';
+import { useI18n } from '../lib/i18n';
+import { locResidualKind } from '../lib/localizeData';
 import { resolveActiveProvider, useStore } from '../state/store';
 import { fmtBytes, type AppInfo, type AppResidualDir } from '../types';
 import { Icon } from './Icons';
@@ -17,6 +19,7 @@ export function AppResidualCard({
   onReloadApps: () => void;
   onDismiss: () => void;
 }) {
+  const { t, isEn } = useI18n();
   const { settings, agents, sendChat, toast_, refreshDisks, loadCleanStats } = useStore(
     useShallow((s) => ({
       settings: s.settings,
@@ -47,12 +50,11 @@ export function AppResidualCard({
       setChecked(nextChecked);
       setPhase(list.length > 0 ? 'found' : 'clean');
     } catch (e) {
-      toast_(`扫描残留目录失败：${String(e)}`);
+      toast_(t(`扫描残留目录失败：${String(e)}`, `Residual scan failed: ${String(e)}`));
       setPhase('waiting');
     }
-  }, [app.location, app.name, app.publisher, toast_]);
+  }, [app.location, app.name, app.publisher, toast_, t]);
 
-  // 当用户换到目标软件，重置扫描状态
   useEffect(() => {
     autoScannedRef.current = false;
     setPhase('waiting');
@@ -61,7 +63,6 @@ export function AppResidualCard({
     setDoneMsg('');
   }, [app.id]);
 
-  // 监测已安装软件列表：一旦该软件已从系统卸载列表中消失，自动静默追扫磁盘残留
   useEffect(() => {
     if (autoScannedRef.current) return;
     const stillInstalled = apps.some((a) => a.id === app.id);
@@ -83,23 +84,30 @@ export function AppResidualCard({
         deleteMode,
         app.name,
       );
-      setDoneMsg(res.message);
+      const msg = isEn
+        ? res.deletedFiles > 0
+          ? `${res.deleteMode === 'recycle' ? 'Moved to Recycle Bin' : 'Freed'} ${fmtBytes(res.freedBytes)} (${res.deletedFiles.toLocaleString()} files)`
+          : 'Leftover folders cleaned'
+        : res.message;
+      setDoneMsg(msg);
       setPhase('done');
       void refreshDisks();
       void loadCleanStats();
       toast_(
-        res.message,
+        msg,
         res.deleteMode === 'recycle' && res.deletedFiles > 0
           ? {
-              label: '打开回收站',
+              label: t('打开回收站', 'Open Recycle Bin'),
               onClick: () => {
-                api.openRecycleBin().catch((err) => toast_(`打开失败：${String(err)}`));
+                api
+                  .openRecycleBin()
+                  .catch((err) => toast_(t(`打开失败：${String(err)}`, `Failed to open: ${String(err)}`)));
               },
             }
           : undefined,
       );
     } catch (e) {
-      toast_(`清理残留失败：${String(e)}`);
+      toast_(t(`清理残留失败：${String(e)}`, `Failed to clean leftovers: ${String(e)}`));
     } finally {
       setCleaning(false);
     }
@@ -111,24 +119,36 @@ export function AppResidualCard({
         <div className="residual-copy">
           <b>
             {phase === 'scanning'
-              ? `正在检查「${app.name}」的磁盘残留目录…`
+              ? t(`正在检查「${app.name}」的磁盘残留目录…`, `Scanning leftover folders for "${app.name}"…`)
               : phase === 'found'
-                ? `发现「${app.name}」遗留了 ${residuals.length} 个残留目录`
+                ? t(
+                    `发现「${app.name}」遗留了 ${residuals.length} 个残留目录`,
+                    `Found ${residuals.length} leftover folder${residuals.length > 1 ? 's' : ''} for "${app.name}"`,
+                  )
                 : phase === 'clean'
-                  ? `「${app.name}」卸载得很干净，没有发现磁盘残留`
+                  ? t(`「${app.name}」卸载得很干净，没有发现磁盘残留`, `"${app.name}" uninstalled cleanly — no leftover folders found`)
                   : phase === 'done'
-                    ? `已完成「${app.name}」的残留清理`
-                    : `已启动「${app.name}」官方卸载向导`}
+                    ? t(`已完成「${app.name}」的残留清理`, `Finished cleaning leftovers for "${app.name}"`)
+                    : t(`已启动「${app.name}」官方卸载向导`, `Launched official uninstaller for "${app.name}"`)}
           </b>
           <span>
             {phase === 'waiting'
-              ? '卸载向导走完后，切回这里会自动追扫残留文件夹，也可以现在手动点一下「卸载完了，扫残留」。'
+              ? t(
+                  '卸载向导走完后，切回这里会自动追扫残留文件夹，也可以现在手动点一下「卸载完了，扫残留」。',
+                  'After the uninstaller finishes, return here to auto-scan leftover folders — or click "Scan Leftovers" below.',
+                )
               : phase === 'scanning'
-                ? '仅精准核对原安装目录及同名软件缓存目录，绝不波及其他仍在使用的软件…'
+                ? t(
+                    '仅精准核对原安装目录及同名软件缓存目录，绝不波及其他仍在使用的软件…',
+                    'Checking exact install & app-specific cache folders while excluding active apps…',
+                  )
                 : phase === 'found'
-                  ? '已确认当前没有其他在用软件占用这些目录；默认移入回收站，随时可反悔还原。'
+                  ? t(
+                      '已确认当前没有其他在用软件占用这些目录；默认移入回收站，随时可反悔还原。',
+                      'Verified no active app uses these folders; moves to Recycle Bin by default so you can restore anytime.',
+                    )
                   : phase === 'clean'
-                    ? '原安装目录与常见软件缓存目录均已清空，无需额外处理。'
+                    ? t('原安装目录与常见软件缓存目录均已清空，无需额外处理。', 'Original install and cache folders are already empty.')
                     : doneMsg}
           </span>
         </div>
@@ -145,15 +165,15 @@ export function AppResidualCard({
                 }}
               >
                 <Icon name="search" />
-                卸载完了，扫残留
+                {t('卸载完了，扫残留', 'Scan Leftovers')}
               </LiquidButton>
               <LiquidButton variant="glass" size="sm" onClick={onReloadApps}>
-                刷新列表
+                {t('刷新列表', 'Refresh')}
               </LiquidButton>
             </>
           ) : phase === 'found' ? (
             <LiquidButton variant="glass" size="sm" onClick={() => void runScan()} disabled={cleaning}>
-              重新检查
+              {t('重新检查', 'Rescan')}
             </LiquidButton>
           ) : null}
 
@@ -163,19 +183,22 @@ export function AppResidualCard({
               className="mini-glass"
               onClick={() =>
                 sendChat(
-                  `我刚卸载了「${app.name}」（厂商：${app.publisher || '未知'}），请帮我再查一下 C 盘还有没有隐藏的残留缓存目录，安全可删的放到左侧「AI 推荐」。`,
+                  t(
+                    `我刚卸载了「${app.name}」（厂商：${app.publisher || '未知'}），请帮我再查一下 C 盘还有没有隐藏的残留缓存目录，安全可删的放到左侧「AI 推荐」。`,
+                    `I just uninstalled "${app.name}" (publisher: ${app.publisher || 'unknown'}). Check my C: drive for any hidden leftover cache folders and add safe ones to AI Picks.`,
+                  ),
                 )
               }
             >
-              让 AI 复查
+              {t('让 AI 复查', 'Ask AI')}
             </button>
           ) : null}
 
           <button
             type="button"
             className="boost-clr"
-            aria-label="收起提示"
-            title="收起提示"
+            aria-label={t('收起提示', 'Dismiss')}
+            title={t('收起提示', 'Dismiss')}
             onClick={onDismiss}
           >
             <Icon name="close" />
@@ -194,7 +217,7 @@ export function AppResidualCard({
                     type="button"
                     className="cb-hit"
                     disabled={cleaning}
-                    aria-label={`勾选 ${r.path}`}
+                    aria-label={t(`勾选 ${r.path}`, `Select ${r.path}`)}
                     aria-pressed={on}
                     onClick={() => setChecked((prev) => ({ ...prev, [r.id]: !prev[r.id] }))}
                   >
@@ -204,9 +227,11 @@ export function AppResidualCard({
                   </button>
                   <div className="residual-meta">
                     <div className="residual-title">
-                      <span className="pill-warn">{r.kindLabel}</span>
+                      <span className="pill-warn">{locResidualKind(r, isEn)}</span>
                       <b>{r.sizeText}</b>
-                      {r.files > 0 ? <em>{r.files.toLocaleString()} 个文件</em> : null}
+                      {r.files > 0 ? (
+                        <em>{t(`${r.files.toLocaleString()} 个文件`, `${r.files.toLocaleString()} files`)}</em>
+                      ) : null}
                     </div>
                     <code className="residual-path">{r.path}</code>
                   </div>
@@ -214,9 +239,9 @@ export function AppResidualCard({
                     type="button"
                     className="mini-glass"
                     onClick={() => api.openInExplorer(r.path).catch((e) => toast_(String(e)))}
-                    title="在资源管理器中核对内容"
+                    title={t('在资源管理器中核对内容', 'Inspect folder in Explorer')}
                   >
-                    打开
+                    {t('打开', 'Open')}
                   </button>
                 </div>
               );
@@ -231,7 +256,12 @@ export function AppResidualCard({
                 disabled={cleaning}
                 onChange={(e) => setDeleteMode(e.target.checked ? 'permanent' : 'recycle')}
               />
-              <span>改为彻底删除（不经过回收站，直接腾出空间）</span>
+              <span>
+                {t(
+                  '改为彻底删除（不经过回收站，直接腾出空间）',
+                  'Delete permanently (skip Recycle Bin)',
+                )}
+              </span>
             </label>
             <LiquidButton
               variant="primary"
@@ -241,10 +271,16 @@ export function AppResidualCard({
             >
               <Icon name="trash" />
               {cleaning
-                ? '正在清理残留…'
+                ? t('正在清理残留…', 'Cleaning…')
                 : deleteMode === 'recycle'
-                  ? `移入回收站清理${selectedBytes > 0 ? `（${fmtBytes(selectedBytes)}）` : ''}`
-                  : `彻底清理所选${selectedBytes > 0 ? `（${fmtBytes(selectedBytes)}）` : ''}`}
+                  ? t(
+                      `移入回收站清理${selectedBytes > 0 ? `（${fmtBytes(selectedBytes)}）` : ''}`,
+                      `Move to Bin${selectedBytes > 0 ? ` (${fmtBytes(selectedBytes)})` : ''}`,
+                    )
+                  : t(
+                      `彻底清理所选${selectedBytes > 0 ? `（${fmtBytes(selectedBytes)}）` : ''}`,
+                      `Delete Permanently${selectedBytes > 0 ? ` (${fmtBytes(selectedBytes)})` : ''}`,
+                    )}
             </LiquidButton>
           </div>
         </div>

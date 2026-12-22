@@ -57,6 +57,7 @@ let previewSettings: Settings = {
   scanBigFiles: true,
   customRules: [],
   theme: 'frost-light',
+  language: 'auto',
   minimizeToTray: true,
 };
 let previewAutostart = false;
@@ -665,6 +666,7 @@ export const mockApi: CleanerApi = {
 
   getSettings: () => Promise.resolve({ ...previewSettings }),
   getTheme: () => Promise.resolve(previewSettings.theme),
+  getLanguage: () => Promise.resolve(previewSettings.language ?? 'auto'),
   settingsPath: () => Promise.resolve('C:\\Users\\User\\AppData\\Roaming\\cleaner\\settings.json'),
   saveSettings: (s: Settings) => {
     const hasKey = s.clearApiKey ? false : Boolean(s.apiKey.trim() || previewSettings.hasApiKey);
@@ -1139,6 +1141,7 @@ export const mockApi: CleanerApi = {
     });
   },
   onThemeChanged: () => Promise.resolve(() => {}),
+  onLanguageChanged: () => Promise.resolve(() => {}),
   onAppBusy: () => Promise.resolve(() => {}),
   onUpdateProgress: (cb) => {
     previewUpdateListeners.add(cb);

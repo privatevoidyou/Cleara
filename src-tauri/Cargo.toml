@@ -1,6 +1,6 @@
 [package]
 name = "cleara"
-version = "0.7.8"
+version = "0.7.9"
 description = "Clean, ad-free Windows disk cleaner, C-drive diagnostics, app uninstaller, and resident memory & port booster"
 license = "MIT"
 edition = "2021"

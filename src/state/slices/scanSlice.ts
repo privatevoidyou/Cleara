@@ -1,5 +1,7 @@
 import { api } from '../../api';
 import { LOCKED_CATS, recalcScanTotals } from '../../lib/aiSession';
+import { tx } from '../../lib/i18n';
+import { locDeepItemName } from '../../lib/localizeData';
 import { fmtSize, type DiskInfo, type NavSection, type ScanItem } from '../../types';
 import {
   defaultChecked,
@@ -67,7 +69,7 @@ export function createScanSlice(set: StoreSet, get: StoreGet): ScanSliceActions 
       lastClean: null,
       error: null,
       cat: TOOL_CATS.has(curCat) ? curCat : 'sys',
-      progress: { done: 0, total: 1, name: '准备中' },
+      progress: { done: 0, total: 1, name: tx('准备中', 'Preparing') },
     });
     try {
       const scan = await api.scanAll();
@@ -110,7 +112,7 @@ export function createScanSlice(set: StoreSet, get: StoreGet): ScanSliceActions 
     set({
       deepScanning: true,
       deepError: null,
-      deepProgress: { done: 0, total: 1, name: '准备扫描全盘应用缓存…' },
+      deepProgress: { done: 0, total: 1, name: tx('准备扫描全盘应用缓存…', 'Preparing full-drive deep scan…') },
     });
     try {
       const res = await api.scanDeep();
@@ -159,7 +161,12 @@ export function createScanSlice(set: StoreSet, get: StoreGet): ScanSliceActions 
     } else {
       nextUnlocked[id] = true;
       set({ deepUnlocked: nextUnlocked });
-      get().toast_(`已临时解锁「${it.name}」，确认无误后可手动勾选清理`);
+      get().toast_(
+        tx(
+          `已临时解锁「${it.name}」，确认无误后可手动勾选清理`,
+          `Unlocked "${locDeepItemName(it)}" — review carefully before selecting`,
+        ),
+      );
     }
   },
 
@@ -191,11 +198,19 @@ export function createScanSlice(set: StoreSet, get: StoreGet): ScanSliceActions 
       }
     }
     set({ deepChecked: next });
-    const scopeLabel = normScope ? `${normScope.replace(/:$/, '')} 盘` : '全部';
+    const scopeLabel = normScope
+      ? tx(`${normScope.replace(/:$/, '')} 盘`, `Drive ${normScope}`)
+      : tx('全部', 'All drives');
     get().toast_(
       cnt > 0
-        ? `已一键勾选 ${scopeLabel} ${cnt} 项安全与建议缓存（约 ${fmtSize(totalMb)}，未勾聊天记录、网页离线数据与大文件）`
-        : `${scopeLabel}当前没有可勾选的纯软件缓存`,
+        ? tx(
+            `已一键勾选 ${scopeLabel} ${cnt} 项安全与建议缓存（约 ${fmtSize(totalMb)}，未勾聊天记录、网页离线数据与大文件）`,
+            `Selected ${cnt} safe/suggested caches on ${scopeLabel} (${fmtSize(totalMb)}; chat, web data & large files untouched)`,
+          )
+        : tx(
+            `${scopeLabel}当前没有可勾选的纯软件缓存`,
+            `No pure app caches available on ${scopeLabel}`,
+          ),
     );
   },
 
@@ -218,8 +233,14 @@ export function createScanSlice(set: StoreSet, get: StoreGet): ScanSliceActions 
     set({ checked: next });
     get().toast_(
       cnt > 0
-        ? `已勾选 ${cnt} 项放心/建议清理项（约 ${fmtSize(totalMb)}，谨慎项仍留给你单独核对）`
-        : '当前 AI 推荐均为需谨慎核对项，请逐项确认后勾选',
+        ? tx(
+            `已勾选 ${cnt} 项放心/建议清理项（约 ${fmtSize(totalMb)}，谨慎项仍留给你单独核对）`,
+            `Selected ${cnt} safe/suggested items (${fmtSize(totalMb)}; caution items left for manual review)`,
+          )
+        : tx(
+            '当前 AI 推荐均为需谨慎核对项，请逐项确认后勾选',
+            'All AI suggestions require manual review — check each item individually',
+          ),
     );
   },
 
@@ -288,7 +309,12 @@ export function createScanSlice(set: StoreSet, get: StoreGet): ScanSliceActions 
       }
     }
     set({ checked: next });
-    get().toast_('已恢复默认推荐勾选（不影响聊天记录与重要文件）');
+    get().toast_(
+      tx(
+        '已恢复默认推荐勾选（不影响聊天记录与重要文件）',
+        'Restored default safe selections (chat & personal files untouched)',
+      ),
+    );
   },
 
   syncUninstallLeftovers(remaining) {
@@ -328,7 +354,7 @@ export function createScanSlice(set: StoreSet, get: StoreGet): ScanSliceActions 
     set({
       diagnosing: true,
       diagnoseError: null,
-      diagnoseProgress: { done: 0, total: 10, name: '准备体检 C 盘…' },
+      diagnoseProgress: { done: 0, total: 10, name: tx('准备体检 C 盘…', 'Preparing C: drive check…') },
     });
     try {
       const res = await api.diagnoseCDrive();
@@ -338,7 +364,7 @@ export function createScanSlice(set: StoreSet, get: StoreGet): ScanSliceActions 
       const msg = String(e);
       api.log(`diagnose failed: ${msg}`);
       set({ diagnosing: false, diagnoseProgress: null, diagnoseError: msg });
-      get().toast_(`C 盘体检失败：${msg}`);
+      get().toast_(tx(`C 盘体检失败：${msg}`, `C: drive check failed: ${msg}`));
     }
   },
   };

@@ -1,4 +1,6 @@
 export type Risk = 'safe' | 'suggest' | 'caution' | 'ban';
+export type LanguagePref = 'auto' | 'zh-CN' | 'en-US';
+export type ResolvedLang = 'zh-CN' | 'en-US';
 export type ThemeId =
   | 'frost-light'
   | 'smoked-dark'
@@ -269,6 +271,7 @@ export interface Settings {
   scanBigFiles: boolean;
   customRules: CustomRule[];
   theme: ThemeId;
+  language?: LanguagePref;
   minimizeToTray?: boolean;
   updateMirrorUrl?: string;
   autoCheckUpdates?: boolean;

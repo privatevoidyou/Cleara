@@ -10,6 +10,7 @@ import { SettingsPage } from './components/SettingsPage';
 import { Sidebar } from './components/Sidebar';
 import { TitleBar } from './components/TitleBar';
 import { ToastHost } from './components/ToastHost';
+import { normalizeLanguagePref, setActiveLanguagePref, useI18n } from './lib/i18n';
 import { prefersReducedMotion } from './lib/motion';
 import { applySkinToRoot, normalizeTheme } from './lib/skins';
 import { useStore } from './state/store';
@@ -70,6 +71,14 @@ function BoosterPopupApp() {
       })
       .catch(() => applySkinToRoot('frost-light'));
     let unsub: (() => void) | undefined;
+    let unsubLang: (() => void) | undefined;
+    api
+      .getLanguage()
+      .then((raw) => {
+        if (!alive) return;
+        setActiveLanguagePref(normalizeLanguagePref(raw));
+      })
+      .catch(() => {});
     api
       .onThemeChanged((raw) => {
         if (!alive) return;
@@ -85,9 +94,23 @@ function BoosterPopupApp() {
         }
       })
       .catch(() => {});
+    api
+      .onLanguageChanged((raw) => {
+        if (!alive) return;
+        setActiveLanguagePref(normalizeLanguagePref(raw));
+      })
+      .then((fn) => {
+        if (!alive) {
+          fn();
+        } else {
+          unsubLang = fn;
+        }
+      })
+      .catch(() => {});
     return () => {
       alive = false;
       unsub?.();
+      unsubLang?.();
     };
   }, []);
 
@@ -115,6 +138,7 @@ export default function App() {
 }
 
 function MainApp() {
+  const { t } = useI18n();
   const init = useStore((s) => s.init);
   const theme = useStore((s) => s.theme);
   const hasOverlay = useStore((s) => s.scene === 'settings' || s.sheet);
@@ -233,6 +257,16 @@ function MainApp() {
         }
       }),
     );
+    sub(
+      api.onLanguageChanged((raw) => {
+        const nextLang = normalizeLanguagePref(raw);
+        setActiveLanguagePref(nextLang);
+        const st = useStore.getState().settings;
+        if (st && st.language !== nextLang) {
+          useStore.setState({ settings: { ...st, language: nextLang } });
+        }
+      }),
+    );
     sub(api.onAppBusy((msg) => useStore.getState().toast_(msg)));
     sub(api.onUpdateProgress((p) => useStore.setState({ updateProg: p })));
     const initTimer = window.setTimeout(() => {
@@ -277,14 +311,14 @@ function MainApp() {
               type="button"
               className={`chat-reopen-pill ${chatCollapsed ? 'show' : ''}`}
               onClick={() => setChatCollapsed(false)}
-              title="展开右侧 AI 清理顾问 (Ctrl+J)"
+              title={t('展开右侧 AI 清理顾问 (Ctrl+J)', 'Show AI Advisor (Ctrl+J)')}
               aria-hidden={!chatCollapsed}
               tabIndex={chatCollapsed ? 0 : -1}
             >
               <Icon name="spark" />
-              <span className="chat-reopen-txt">AI 顾问</span>
+              <span className="chat-reopen-txt">{t('AI 顾问', 'AI Advisor')}</span>
               {sending ? (
-                <span className="chat-reopen-badge live">分析中</span>
+                <span className="chat-reopen-badge live">{t('分析中', 'Thinking')}</span>
               ) : unreadProposals > 0 ? (
                 <span className="chat-reopen-badge">+{unreadProposals}</span>
               ) : null}
