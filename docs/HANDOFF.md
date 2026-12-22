@@ -63,7 +63,7 @@
 | `src-tauri/src/updater.rs` & `settings.rs` & `journal.rs` & `util.rs` | 多源并发自动更新（GitHub + Cloudflare + CNB 白名单 + 64 位 SHA-256 校验 + 热替换失败回滚）；`SETTINGS_LOCK` 单锁原子持久化（含 `language` / `theme` / 原子加白名单与撤销 / 本机账户加密 API Key）；`util.rs` 提供 `GetUserDefaultUILanguage` / `normalize_language` / `is_english_ui`；`journal.rs` 独立持久维护 `clean_stats.json` 累计释放统计。 |
 | `src/lib/{i18n,localizeData,provider,skins,aiModels,aiSession,risk}.ts` | 前端核心纯逻辑层：`i18n.ts` 基于 `useSyncExternalStore` 实现零依赖响应式多语言（主窗口 + 托盘悬浮窗同步监听 `language-changed` 事件免重启秒切）；`localizeData.ts` 对后端扫描/深度/启动项/C 盘体检/内存加速/卸载残留/云模型预设提供即时客户端本地化；`src/lib` 关键逻辑由 `scripts/test-core.ts` 与 `scripts/test-effort.ts` 覆盖单测。 |
 | `src/state/{store,storeShared,slices/*}.ts` & `src/styles/*.css` & `src/components/settings/*` | 前端全部三大巨石文件已完成架构拆解：`app.css` 拆为 8 个同层叠顺序域样式表；`store.ts` 拆为 `storeShared.ts` + `scan/clean/chat/settings` 4 个 Zustand 切片；`SettingsPage.tsx` 拆为 `settings/` 5 个模块（含通用页语言切换与关于页可展开赞赏卡片）。 |
-| `README.md` / `README_EN.md` / `website/*` / `{docs,src,website}/assets/sponsor-*.jpg` | 开源门面、双语官网与赞赏资产：GitHub 中英双语 README（`docs/assets/`）、官网 `website/`（顶部 `中文 / EN` 切换 + 互动演示双语 + 赞赏区 + `website/assets/`）、客户端内置轻量化 480px 赞赏码（`src/assets/`，共约 90 KB）。 |
+| `README.md` / `README_EN.md` / `website/*` / `{docs,src}/assets/sponsor-*.jpg` | 开源门面、双语官网与赞赏资产：GitHub 中英双语 README（`docs/assets/` 保留赞赏码）、官网 `website/`（顶部 `中文 / EN` 切换 + 互动演示双语，**不放赞赏码**）、客户端关于页内置轻量化 480px 赞赏码（`src/assets/`，共约 90 KB，默认折叠）。 |
 
 ---
 
