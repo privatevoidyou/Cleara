@@ -1,8 +1,8 @@
 # Cleara 项目接手与运维指南（Handoff）
 
 > 更新日期：2026-12-22  
-> 当前已发版版本：**`v0.7.6`**（已推送 `origin/main` + 标签 `v0.7.6`，并已部署至 Cloudflare Pages `https://cleara-app.pages.dev` 供客户端热更新）  
-> 配套路线图：[`docs/ROADMAP.md`](./ROADMAP.md) · 发版命令速查：[`docs/DEPLOY_CLOUDFLARE_GITHUB.md`](./DEPLOY_CLOUDFLARE_GITHUB.md)
+> 当前已发版版本：**`v0.7.7`**（已推送 `origin/main` + 标签 `v0.7.7`，并已部署至 Cloudflare Pages `https://cleara-app.pages.dev` 供客户端热更新）  
+> 配套路线图：[`docs/ROADMAP.md`](./ROADMAP.md) · 发版命令速查：[`docs/DEPLOY_CLOUDFLARE_GITHUB.md`](./DEPLOY_CLOUDFLARE_GITHUB.md) · 一键发版脚本：[`scripts/release.ps1`](../scripts/release.ps1)
 
 这份文档用于任意新会话或新协作者**零上下文直接接手 Cleara 的开发、安全底线、多版本优化路线与远端热更发布**。
 
@@ -41,9 +41,9 @@
 - **工作目录**：`f:\computer_cleaner`
 - **技术栈**：Tauri 2 + Rust (`src-tauri/`) + React 19 + TypeScript + Vite (`src/`)，默认零管理员权限（`asInvoker`），单文件绿色便携版约 **12.4 MB**。
 - **线上三源架构**：
-  - **官网与当前热更主源（Cloudflare Pages）**：`https://cleara-app.pages.dev`（项目名 `cleara-app`，Account ID `9e3a06857bfe06fd9992d9913c809967`）→ **当前线上版本 `v0.7.6`**（`13,418,496` 字节，SHA-256 `89f095228f19df12b68e117a050daab81e7f93dcbc9779f076764fa6f95fd33a`）。
-  - **GitHub 开源主仓**：`https://github.com/privatevoidyou/Cleara`（远程名 `origin`，`main` 与 `v0.7.6` 已同步；GitHub Releases 附件停留在 `v0.7.0`，官网备用链指向 `/releases/latest` 避免 404）。
-  - **腾讯 CNB 镜像**：`https://cnb.cool/mitumao/Cleara`（远程名 `cnb`，停留在 `v0.7.0`；`website/app.js` 仅当 `latest.json` 显式带 `portable.cnbUrl` 时才切 CNB；`scripts/publish-cnb.ps1` 已改为先匿名校验 MZ 再改 `website/` 并通过 `GIT_CONFIG_*` 环境变量传凭据）。
+  - **官网与当前热更主源（Cloudflare Pages）**：`https://cleara-app.pages.dev`（项目名 `cleara-app`，Account ID `9e3a06857bfe06fd9992d9913c809967`）→ **当前线上版本 `v0.7.7`**（`13,419,520` 字节，SHA-256 `5667af79bedb8b4275caa2c3b4afa07644f1f19b27312ebe3444580d3c3d0f2a`）。
+  - **GitHub 开源主仓**：`https://github.com/privatevoidyou/Cleara`（远程名 `origin`，`main` 与 `v0.7.7` 已同步；若配置 `$env:GITHUB_TOKEN` 可由 `scripts/release.ps1 -PublishGitHub` 一键补齐 GitHub Releases 附件，免装 `gh` CLI）。
+  - **腾讯 CNB 镜像**：`https://cnb.cool/mitumao/Cleara`（远程名 `cnb`；配置 `$env:CNB_TOKEN` 后可由 `scripts/release.ps1 -PublishCnb` 一键同步 CNB 代码、Release 与 `latest.json` `cnbUrl`）。
 
 ### 关键代码索引
 
@@ -51,61 +51,54 @@
 | :--- | :--- |
 | `src-tauri/src/exec.rs` | 逐文件句柄级安全删除引擎（同句柄 `FileIdentity` 二次核验防 TOCTOU）、OS/凭据/浏览器核心/密码库硬红线、`FOFX_RECYCLEONDELETE` 防静默永久删、独占句柄探测精准区分 `recycle_limit` 与 `in_use`、实时 `cancel` 中止、`prune_empty_dirs_after_delete` 内核级 `RemoveDirectoryW` 清理严格为空的叶子目录壳。 |
 | `src-tauri/src/job.rs` | 不可变冻结清理计划（`PlanId` + `FrozenFile` + `prune_bounds`）、多线程并发核验与取消、冻结文件反推高影响警示（`high_risk_item_ids`，彻底堵住父目录套壳漏报 `.vhdx`/聊天库/AI 记忆/模型缓存）、就地切换删除模式、执行中可随时 `cancel_clean` 急停。 |
-| `src-tauri/src/scan.rs` & `deep.rs` & `mass_rules.rs` | 一键清理 + 全盘四层深度清理（`recompute_deep_summaries`）；`mass_rules.rs` 独立承载国民大众软件全覆盖规则（iPhone/华为/小米手机备份红叹号警示、NVIDIA/AMD 旧驱动解压包、剪映/CapCut/必剪/达芬奇、WPS/Office/Teams/TIM、豆包/元宝/Kimi、Spotify/酷我/芒果 TV/直播、米哈游/鸣潮/战网/加速器、输入法与远程日志、UWP 商店缓存）及两级厂商目录 + `EBWebView`（WebView2）通用嗅探；已排除 `pnpm\store`、`uv\cache` 与 Spotify 离线歌单自动勾选。 |
-| `src-tauri/src/chat.rs` & `agents.rs` & `ai_session.rs` | 只读 AI 顾问（零写工具）；5 家本机 CLI 严格只读 + 禁 MCP 沙箱 + `KillOnCloseJob` 子进程树清理 + GBK/UTF-8 混合解码 + 80ms 实时取消；`propose_items` 对 `.cache`/`.ollama`/`.vhdx`/`.git` 仓库及未知非缓存目录强制降级 `caution`；`ai_session.rs` 独立原子持久化最近 40 条对话与当前有效 `proposals`，重启恢复时强制复检 `agent_path_allowed`、存在性、白名单与风险等级。 |
-| `src-tauri/src/booster.rs` | 托盘与主界面内存/端口加速；统一任务管理器口径的 **Private Working Set**（对齐 64 位 `NtQuerySystemInformation`）、1:1 互斥父子进程归组（隔离多产品大厂与共享工具目录）、跨全部 Windows 虚拟桌面 `WM_CLOSE` 且不强杀残留弹窗程序、整理后 120fps 弹簧滚落 `-MB` 差值胶囊与退潮残影；托盘悬停内存% 每 15 秒轻量刷新。 |
+| `src-tauri/src/scan.rs` & `deep/{mod,specs,discovery,tests}.rs` & `mass_rules.rs` | 一键清理 + 全盘四层深度清理（`deep/` 已按规则表 `specs`、通用嗅探与大文件 `discovery`、遍历引擎 `mod` 解耦）；`mass_rules.rs` 独立承载国民大众软件全覆盖规则（iPhone/华为/小米手机备份红叹号警示、NVIDIA/AMD 旧驱动解压包、剪映/CapCut/必剪/达芬奇、WPS/Office/Teams/TIM、豆包/元宝/Kimi、Spotify/酷我/芒果 TV/直播、米哈游/鸣潮/战网/加速器、输入法与远程日志、UWP 商店缓存）及两级厂商目录 + `EBWebView`（WebView2）通用嗅探；已排除 `pnpm\store`、`uv\cache` 与 Spotify 离线歌单自动勾选。 |
+| `src-tauri/src/chat/{mod,safety,tools,parse,cli,tests}.rs` & `agents.rs` & `ai_session.rs` | 只读 AI 顾问（零写工具）；`chat/` 已按安全守卫 `safety`、只读工具 `tools`、SSE/CLI 解析 `parse`、本机 CLI 沙箱与 `KillOnCloseJob` 管控 `cli`、主编排 `mod` 解耦；`propose_items` 对 `.cache`/`.ollama`/`.vhdx`/`.git` 仓库及未知非缓存目录强制降级 `caution`；`ai_session.rs` 独立原子持久化最近 40 条对话与当前有效 `proposals`，重启恢复时强制复检 `agent_path_allowed`、存在性、白名单与风险等级。 |
+| `src-tauri/src/booster/{mod,ffi,pe_icon,config,process,actions,tests}.rs` | 托盘与主界面内存/端口加速；已按 Win32/NT FFI 与保护表 `ffi`、PE 描述与原生图标 PNG 编码 `pe_icon`、配置读写 `config`、进程/窗口/端口枚举归组 `process`、瘦身与温和关闭动作 `actions` 解耦；统一任务管理器口径的 **Private Working Set**、1:1 互斥父子进程归组、跨全部虚拟桌面 `WM_CLOSE` 且不强杀残留弹窗程序、托盘悬停内存% 每 15 秒轻量刷新。 |
 | `src-tauri/src/updater.rs` | 多源自动更新（GitHub + Cloudflare + CNB 白名单）、同版本优先国内镜像、禁重定向探测 + 强制校验已缓存更新清单参数、64 位 SHA-256 校验、原地热替换失败自动 `old_bak -> cur_exe` 回滚。 |
 | `src-tauri/src/settings.rs` & `journal.rs` & `util.rs` | `SETTINGS_LOCK` 单锁原子持久化（含 `add_whitelist_paths`/`remove_whitelist_paths` 原子加白名单与撤销）、配置损坏 fail-closed、本机账户加密 API Key 且保留不可解密密文防误清空；`journal.rs` 同步维护独立 `clean_stats.json` 累计释放统计（日志裁剪/清空不丢总量）；UTF-8 字符边界安全脱敏、过滤 `subst` 虚拟盘、OneDrive 同步根 `canonical_key` 兜底。 |
 | `src-tauri/src/startup.rs` & `leftovers.rs` & `win.rs` & `diagnose.rs` | 启动项 `StartupApproved` 同步开关 + 50+ 大众软件中文名 + 失效残留单条/批量彻底清除（含离线移动盘防误删与核心项保护）；`leftovers.rs` 严格核验并清理已卸载软件孤儿注册表安装记录；官方卸载区分静默卸载与交互向导；C 盘体检区分禁用分页文件与自动托管并支持快照对比。 |
-| `src/lib/*` & `src/state/store.ts` & `src/components/*` | 前端核心纯逻辑已开始模块化拆出（`src/lib/risk.ts` 高影响/白名单单一事实源、`src/lib/provider.ts` 提供商顺位、`src/lib/aiSession.ts` 会话持久化与首次自动折叠、`ItemContextMenu.tsx` 通用右键菜单、`src/styles/v075.css` 独立样式表）；`vite.config.ts` 自动注入 `__APP_VERSION__` 消除硬编码漂移；`ConfirmSheet` 全量展开与单条 `×` 移出重算；结果/记录直达「打开回收站还原」与累计释放统计。 |
+| `src/state/{store,storeShared,slices/*}.ts` & `src/styles/{app,layout,clean,chat,settings,diagnose,booster,deep,motion}.css` & `src/components/settings/*` | 前端全部三大巨石文件已完成架构拆解：`app.css` 拆为 8 个同层叠顺序域样式表（入口仅 9 行）；`store.ts`（118 行）拆为 `storeShared.ts` + `scan/clean/chat/settings` 4 个 Zustand 切片；`SettingsPage.tsx`（474 行）拆为 `settings/{shared,AppearanceTab,AgentTab,CleanSafetyTabs,SystemAboutTabs}`，状态内聚按需加载；`vite.config.ts` 自动注入 `__APP_VERSION__`。 |
 
 ---
 
-## 3. 已完成里程碑速览（`v0.7.2` → `v0.7.6`）
+## 3. 已完成里程碑速览（`v0.7.2` → `v0.7.7`）
 
 - **`v0.7.2` (`c60c538`)**：核心安全承诺对齐（全局默认 `permanent` + 确认窗秒切回收站 + 聊天库/AI 记忆/模型权重/虚拟磁盘红叹号分层）、内存加速 1A（Private Working Set 真实统计 + 120fps 弹簧行内 `-MB` 差值）、AI 面板 3A（磁吸拖拽折叠 + `Ctrl+J` + 边缘呼出把手）。
 - **`v0.7.3` (`6d80902`)**：全代码库 4 路双重自检两批修复（30+ 项前后端/系统/安全/AI CLI 沙箱/官网防 404 修复）、修复深度清理超长应用标签挤压文件名与右侧徽章重叠问题、同步 [README.md](file:///f:/computer_cleaner/README.md) 与官网文案。
 - **`v0.7.4` (`5d18ebf`)**：信任与安全止血版——6 大安全机制全部落地并新增 4 组回归单测。
 - **`v0.7.5` (`ca63ee6`)**：顺手度质变版——AI 对话/推荐本地持久化（`ai_session.rs`）、行内/右键一键白名单+撤销、确认窗全量展开与单条移出重算、无本机 AI 首次自动折叠、回收站后悔药与独立累计释放统计（`clean_stats.json`）、托盘悬停刷新与黑话清理。
-- **`v0.7.6`**：国民大众全覆盖与卸载残留清理版——新增 `leftovers.rs` / `mass_rules.rs` / `LeftoversPanel.tsx`，实现开机启动失效残留彻底清除与一键关闭建议项、一键清理孤儿卸载记录安全移除、国民级大众软件（手机整机备份红叹号警示、旧显卡驱动解压包、影音剪辑、国民 AI/办公、游戏加速器、输入法、UWP 商店缓存）全收录及两级厂商/`EBWebView` 通用嗅探升级（当前全量验证：**100 Rust tests passed, 0 failed, 1 ignored, 0 compiler warnings**；前端 `tsc -b && vite build` + 双套核心单测全部通过）。
+- **`v0.7.6` (`307bf14`)**：国民大众全覆盖与卸载残留清理版——新增 `leftovers.rs` / `mass_rules.rs` / `LeftoversPanel.tsx`，实现开机启动失效残留彻底清除与一键关闭建议项、一键清理孤儿卸载记录安全移除、国民级大众软件全收录及两级厂商/`EBWebView` 通用嗅探升级。
+- **`v0.7.7`**：底层架构模块化拆解与一键发版脚本版——完成 Rust 三大巨石模块（`chat/` 6 文件、`booster/` 7 文件、`deep/` 4 文件）与前端三大巨石文件（`app.css` → 8 域样式表、`store.ts` → `storeShared` + 4 切片、`SettingsPage.tsx` → `settings/` 5 模块）全量拆分，零回归通过 **100 Rust tests (0 warnings)** + 全量前端构建与单测；新增 `scripts/release.ps1` 统一审计 9 处版本与 Cloudflare / GitHub / CNB 三源同步。
 
 ---
 
-## 4. 下一步演进计划（架构重构专场 + `v0.8.0`）
+## 4. 下一步演进计划（`v0.7.8` 大众体验闭环 + 自检 → 申请代码签名 → `v0.8.0`）
 
-详细清单同步维护在 [`docs/ROADMAP.md`](./ROADMAP.md)。用户已明确提出：
-- **架构纪律**：新增逻辑坚持各司其职、模块化拆分；后续可单开一次专门对话，集中拆解已膨胀的巨石单文件（`src-tauri/src/chat.rs` 5.1k 行、`booster.rs` 3.4k 行、`deep.rs` 2.7k 行、`src/styles/app.css` 7.4k 行、`store.ts` 2.3k 行、`SettingsPage.tsx` 2.1k 行）并补齐发布自动化脚本。
-- **下一功能大版本：`v0.8.0` — 日常留存与生态签名版**
-
-> 注：涉及首页结构重构、托盘动态图标/快捷呼出、卸载残留扫描等较大 UI 改动，开工前**务必先按约定在 artifact 目录出可交互 HTML 原型给用户确认**！
-
-1. **统一「首页 / 快速清理 / 全盘深度清理」定位**：解决“一键清理 734 MB vs 深度清理 33 GB”的第一眼割裂，打造打开即有掌控感的首屏仪表盘或统一纯缓存引擎。
-2. **托盘内存与端口小窗高频日常化**：动态绘制实时内存占用%托盘图标（绿/橙/红状态）、可选全局快捷键（如 `Ctrl+Alt+M` 呼出小窗）、顶部搜索框支持跨软件/端口号（如 `3000`/`5173`/`8080`）直接搜出并一键结束占用端口。
-3. **卸载后自动扫残留 → 交由 AI 顾问判断**：官方卸载完成后自动扫描原 `InstallLocation` / `AppData` / `ProgramData` 关联残留目录，推入清单或直接交给只读 AI 评估可删性。
-4. **C 盘“谁在悄悄吃空间”静默周对比**：利用现有 `diagnose.rs` 快照机制，在启动/清理后静默留存轻量快照，自动呈现近 7 天/30 天新增占用 Top 目录。
-5. **开源代码签名（SignPath.io）**：面向 MIT 开源项目申请免费 Authenticode 代码签名证书，接入 GitHub Actions 自动签名，彻底消除新用户下载触发 Windows SmartScreen 蓝屏拦截。
+详细清单同步维护在 [`docs/ROADMAP.md`](./ROADMAP.md)。用户已拍板推进顺序：
+1. **下一版 `v0.7.8` — 大众体验闭环与「零 AI」端到端自检**：
+   - **卸载后自动追扫磁盘残留目录**：官方卸载完成后精确扫描原安装目录与白名单安全的关联缓存残留，交用户核对移入回收站。
+   - **打通「一键清理 vs 深度清理」心智割裂**：一键清理完成后若深度清理仍有显著可释放大头或 C 盘吃紧，给出克制的一句话直达引导。
+   - **面向小白的「下载目录过期/重复安装包 + 开机项关了会怎样」人话说明**：直接瞄准普通人 C 盘爆炸和不敢关启动项两大痛点。
+   - **「零 AI / 未提权」全链路自检**：以完全不懂电脑、未装 CLI/Ollama 的普通用户视角全链路排查，确保独立闭环好用、无黑话、无死胡同。
+2. **一轮回归自检通过后 → 启动 SignPath.io 免费开源代码签名申请**，为 `v0.8.0` 对外推广消除 Windows SmartScreen 蓝屏拦截墙。
+3. **下一功能大版本：`v0.8.0` — 日常留存与生态签名版**（涉及较大 UI 改动前务必先在 artifact 目录出可交互 HTML 原型供用户确认）。
 
 ---
 
-## 5. 常用验证与远端热更发版命令
+## 5. 常用验证与一键发版命令（`scripts/release.ps1`）
 
 ```powershell
-# 1. 全量本地验证（每次改完必跑，保证 0 报错 0 警告）
-node --check website/app.js; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; npm.cmd run build; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; npm.cmd test; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; Set-Location src-tauri; cargo test -- --test-threads=1; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; Set-Location ..
+# 1. 一键审计本地 9 处版本号与 Cloudflare / GitHub / CNB 三源线上状态
+powershell -ExecutionPolicy Bypass -File scripts/release.ps1 -AuditOnly
 
-# 2. 编译单文件 Release 便携版
-npm.cmd run tauri build -- --no-bundle
+# 2. 同步版本号 + 全量前后端测试 + 编译打包 release-assets/ & website/releases/latest/
+powershell -ExecutionPolicy Bypass -File scripts/release.ps1 -Version 0.7.8 -BumpVersion -NotesFile release-notes.txt
 
-# 3. 同步版本号需检查这 7 处（store.ts 已由 vite.config.ts 自动注入 package.json 版本）：
-#    package.json / package-lock.json / src-tauri/Cargo.toml / src-tauri/tauri.conf.json
-#    website/index.html / website/download-config.js / website/app.js
+# 3. 推送 Git（⚠️ 严禁 git add -A，保持 promo/ 不进 Git，严禁提交 .github/workflows/）
+git add -u; git status -sb
 
-# 4. 生成 release-assets/ 与 website/releases/latest/ 并推送 GitHub + 部署 Cloudflare Pages（详见 docs/DEPLOY_CLOUDFLARE_GITHUB.md）
-#    ⚠️ 注意用 git add -u（不要把未跟踪的 promo/ 提交进去），严禁提交 .github/workflows/
-npx.cmd wrangler pages deploy website --project-name cleara-app --branch main --commit-dirty=true
-
-# 5. 部署后核验线上热更接口
-Invoke-RestMethod -Uri 'https://cleara-app.pages.dev/releases/latest/latest.json'
+# 4. 一键部署 Cloudflare Pages（若配置 $env:GITHUB_TOKEN / $env:CNB_TOKEN 可同时加 -PublishGitHub -PublishCnb 三源对齐）
+powershell -ExecutionPolicy Bypass -File scripts/release.ps1 -Version 0.7.8 -SkipChecks -SkipBuild -DeployPages
 ```
 
 ---
@@ -114,4 +107,4 @@ Invoke-RestMethod -Uri 'https://cleara-app.pages.dev/releases/latest/latest.json
 
 新窗口里直接发这一句即可无缝接力：
 
-> 请先阅读 `docs/HANDOFF.md` 和 `docs/ROADMAP.md` 接手上下文。当前已是 `v0.7.6`，我们接下来继续做 **0.8 之前的精品收口（架构模块化拆分 + 全链路大众视角自检 + 卸载后磁盘残留扫描）**，完成后推远端和 Cloudflare Pages 让我热更。
+> 请先阅读 `docs/HANDOFF.md` 和 `docs/ROADMAP.md` 接手上下文。当前已完成 `v0.7.7` 底层架构拆分与一键发版脚本，我们接下来做 **`v0.7.8` 大众体验闭环（卸载后磁盘残留追扫、一键/深度清理温和串联、下载目录重复安装包与开机项人话说明）+ 零 AI 普通用户全链路自检**，完成后推远端和 Cloudflare Pages 让我热更。

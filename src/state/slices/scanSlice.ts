@@ -1,0 +1,345 @@
+import { api } from '../../api';
+import { LOCKED_CATS, recalcScanTotals } from '../../lib/aiSession';
+import { fmtSize, type DiskInfo, type NavSection, type ScanItem } from '../../types';
+import {
+  defaultChecked,
+  normalizeNavCat,
+  QUICK_CLEAN_CATS,
+  rt,
+  TOOL_CATS,
+  type State,
+  type StoreGet,
+  type StoreSet,
+} from '../storeShared';
+
+export type ScanSliceActions = Pick<
+  State,
+  | 'refreshDisks'
+  | 'refreshApps'
+  | 'refreshMem'
+  | 'runDiagnose'
+  | 'startScan'
+  | 'startDeepScan'
+  | 'toggleDeep'
+  | 'toggleDeepUnlock'
+  | 'toggleAllDeepVisible'
+  | 'selectDeepSafeOnly'
+  | 'selectAgentSafeOnly'
+  | 'clearDeepChecked'
+  | 'setDeepAgeDays'
+  | 'setDeepDeleteMode'
+  | 'setCat'
+  | 'toggle'
+  | 'toggleAllInCat'
+  | 'toggleOpen'
+  | 'resetDefault'
+  | 'syncUninstallLeftovers'
+>;
+
+export function createScanSlice(set: StoreSet, get: StoreGet): ScanSliceActions {
+  return {
+  async refreshDisks() {
+    try {
+      set({ disks: await api.disks() });
+    } catch {
+      /* ignore */
+    }
+  },
+
+  async refreshApps() {
+    try {
+      const [apps, disks] = await Promise.all([api.listInstalledApps(), api.disks()]);
+      set({ apps, disks });
+    } catch {
+      /* ignore */
+    }
+  },
+
+  async startScan() {
+    if (get().cleaning || get().planning) return;
+    const myScanSeq = ++rt.scanSeq;
+    const myAgentGen = rt.agentGen;
+    const prevAgentCat = get().scan?.categories.find((c) => c.id === 'agent');
+    const curCat = get().cat;
+    set({
+      scene: 'scan',
+      scanning: true,
+      lastClean: null,
+      error: null,
+      cat: TOOL_CATS.has(curCat) ? curCat : 'sys',
+      progress: { done: 0, total: 1, name: '准备中' },
+    });
+    try {
+      const scan = await api.scanAll();
+      if (myScanSeq !== rt.scanSeq) return;
+      if (myAgentGen === rt.agentGen && prevAgentCat && prevAgentCat.items.length > 0) {
+        const idx = scan.categories.findIndex((c) => c.group === 2);
+        scan.categories =
+          idx >= 0
+            ? [...scan.categories.slice(0, idx), prevAgentCat, ...scan.categories.slice(idx)]
+            : [...scan.categories, prevAgentCat];
+      }
+      const finalScan = recalcScanTotals(scan);
+      const nowCat = get().cat;
+      const nextCat: NavSection = TOOL_CATS.has(nowCat) ? nowCat : 'sys';
+      const curScene = get().scene;
+      set({
+        scan: finalScan,
+        scanning: false,
+        scene: curScene === 'settings' ? 'settings' : 'result',
+        checked: defaultChecked(finalScan),
+        open: {},
+        cat: nextCat,
+      });
+      void get().refreshDisks();
+    } catch (e) {
+      if (myScanSeq !== rt.scanSeq) return;
+      api.log(`scan failed: ${String(e)}`);
+      const curScene = get().scene;
+      set({
+        scanning: false,
+        error: String(e),
+        scene: curScene === 'settings' ? 'settings' : get().scan ? 'result' : 'idle',
+      });
+    }
+  },
+
+  async startDeepScan() {
+    if (get().cleaning || get().planning || get().deepScanning) return;
+    const mySeq = ++rt.deepScanSeq;
+    set({
+      deepScanning: true,
+      deepError: null,
+      deepProgress: { done: 0, total: 1, name: '准备扫描全盘应用缓存…' },
+    });
+    try {
+      const res = await api.scanDeep();
+      if (mySeq !== rt.deepScanSeq) return;
+      // 默认仅预选 100% 安全的纯运行缓存；聊天媒体、大文件与旧安装包默认绝不勾选
+      const initChecked: Record<string, boolean> = {};
+      for (const it of res.items) {
+        if (!it.readOnly && it.kind === 'cache' && it.risk === 'safe') {
+          initChecked[it.id] = true;
+        }
+      }
+      set({
+        deepScan: res,
+        deepScanning: false,
+        deepChecked: initChecked,
+        deepUnlocked: {},
+        deepError: null,
+      });
+      void get().refreshDisks();
+    } catch (e) {
+      if (mySeq !== rt.deepScanSeq) return;
+      api.log(`deep scan failed: ${String(e)}`);
+      set({ deepScanning: false, deepError: String(e) });
+    }
+  },
+
+  toggleDeep(id) {
+    const it = get().deepScan?.items.find((x) => x.id === id);
+    if (!it) return;
+    if (it.readOnly && !get().deepUnlocked[id]) return;
+    const next = { ...get().deepChecked };
+    if (next[id]) delete next[id];
+    else next[id] = true;
+    set({ deepChecked: next });
+  },
+
+  toggleDeepUnlock(id) {
+    const it = get().deepScan?.items.find((x) => x.id === id);
+    if (!it || !it.readOnly) return;
+    const nextUnlocked = { ...get().deepUnlocked };
+    const nextChecked = { ...get().deepChecked };
+    if (nextUnlocked[id]) {
+      delete nextUnlocked[id];
+      delete nextChecked[id];
+      set({ deepUnlocked: nextUnlocked, deepChecked: nextChecked });
+    } else {
+      nextUnlocked[id] = true;
+      set({ deepUnlocked: nextUnlocked });
+      get().toast_(`已临时解锁「${it.name}」，确认无误后可手动勾选清理`);
+    }
+  },
+
+  toggleAllDeepVisible(ids, on) {
+    const map = new Map((get().deepScan?.items ?? []).map((x) => [x.id, x]));
+    const next = { ...get().deepChecked };
+    for (const id of ids) {
+      const it = map.get(id);
+      if (!it || it.readOnly) continue;
+      if (on) next[id] = true;
+      else delete next[id];
+    }
+    set({ deepChecked: next });
+  },
+
+  selectDeepSafeOnly(scopeDrive?: string) {
+    const ds = get().deepScan;
+    if (!ds) return;
+    const normScope = scopeDrive && scopeDrive !== 'ALL' ? scopeDrive.toUpperCase() : null;
+    const next: Record<string, boolean> = {};
+    let cnt = 0;
+    let totalMb = 0;
+    for (const it of ds.items) {
+      if (normScope && it.drive.toUpperCase() !== normScope) continue;
+      if (!it.readOnly && it.kind === 'cache' && (it.risk === 'safe' || it.risk === 'suggest')) {
+        next[it.id] = true;
+        cnt += 1;
+        totalMb += it.mb;
+      }
+    }
+    set({ deepChecked: next });
+    const scopeLabel = normScope ? `${normScope.replace(/:$/, '')} 盘` : '全部';
+    get().toast_(
+      cnt > 0
+        ? `已一键勾选 ${scopeLabel} ${cnt} 项安全与建议缓存（约 ${fmtSize(totalMb)}，未勾聊天记录、网页离线数据与大文件）`
+        : `${scopeLabel}当前没有可勾选的纯软件缓存`,
+    );
+  },
+
+  selectAgentSafeOnly() {
+    const agentCat = get().scan?.categories.find((c) => c.id === 'agent');
+    if (!agentCat) return;
+    const next = { ...get().checked };
+    let cnt = 0;
+    let totalMb = 0;
+    for (const it of agentCat.items) {
+      if (it.pending) continue;
+      if (it.risk === 'safe' || it.risk === 'suggest') {
+        next[it.id] = true;
+        cnt += 1;
+        totalMb += it.mb;
+      } else {
+        delete next[it.id];
+      }
+    }
+    set({ checked: next });
+    get().toast_(
+      cnt > 0
+        ? `已勾选 ${cnt} 项放心/建议清理项（约 ${fmtSize(totalMb)}，谨慎项仍留给你单独核对）`
+        : '当前 AI 推荐均为需谨慎核对项，请逐项确认后勾选',
+    );
+  },
+
+  clearDeepChecked() {
+    set({ deepChecked: {} });
+  },
+
+  setDeepAgeDays(days) {
+    set({ deepAgeDays: days });
+  },
+
+  setDeepDeleteMode(mode) {
+    set({ deepDeleteMode: mode });
+  },
+
+  setCat(c) {
+    const target = normalizeNavCat(c);
+    if (get().cleaning) {
+      rt.userPickedCatDuringClean = true;
+      window.clearTimeout(rt.catFollowTimer);
+    }
+    if (target === get().cat) return;
+    set({
+      cat: target,
+      unreadProposals: target === 'agent' ? 0 : get().unreadProposals,
+    });
+  },
+
+  toggle(id) {
+    const checked = { ...get().checked };
+    if (checked[id]) delete checked[id];
+    else checked[id] = true;
+    set({ checked });
+  },
+
+  toggleAllInCat(catId, on) {
+    if (LOCKED_CATS.has(catId)) return;
+    const cat = get().scan?.categories.find((c) => c.id === catId);
+    if (!cat) return;
+    const checked = { ...get().checked };
+    for (const item of cat.items) {
+      if (item.pending) continue;
+      if (on) checked[item.id] = true;
+      else delete checked[item.id];
+    }
+    set({ checked });
+  },
+
+  toggleOpen(id) {
+    const open = { ...get().open };
+    if (open[id]) delete open[id];
+    else open[id] = true;
+    set({ open });
+  },
+
+  resetDefault() {
+    const scan = get().scan;
+    const next = { ...get().checked };
+    if (scan) {
+      for (const c of scan.categories) {
+        if (!QUICK_CLEAN_CATS.has(c.id)) continue;
+        for (const i of c.items) {
+          if (i.defaultOn && !i.pending) next[i.id] = true;
+          else delete next[i.id];
+        }
+      }
+    }
+    set({ checked: next });
+    get().toast_('已恢复默认推荐勾选（不影响聊天记录与重要文件）');
+  },
+
+  syncUninstallLeftovers(remaining) {
+    const cur = get().scan;
+    if (!cur) return;
+    const nextCats = cur.categories.map((c) => {
+      if (c.id !== 'reg') return c;
+      if (remaining.length === 0) return { ...c, items: [] };
+      const samples = remaining.slice(0, 12).map((x) => `${x.name} → ${x.location}`);
+      const nextItems = c.items.map((it) =>
+        it.id === 'reg_leftover'
+          ? {
+              ...it,
+              files: remaining.length,
+              tot: `${remaining.length} 项`,
+              path: samples[0] ?? it.path,
+              samples,
+            }
+          : it,
+      );
+      return { ...c, items: nextItems };
+    });
+    set({ scan: { ...cur, categories: nextCats } });
+  },
+
+  async refreshMem() {
+    try {
+      const mem = await api.boosterMem();
+      set({ mem });
+    } catch {
+      /* ignore */
+    }
+  },
+
+  async runDiagnose() {
+    if (get().diagnosing) return;
+    set({
+      diagnosing: true,
+      diagnoseError: null,
+      diagnoseProgress: { done: 0, total: 10, name: '准备体检 C 盘…' },
+    });
+    try {
+      const res = await api.diagnoseCDrive();
+      set({ diagnose: res, diagnosing: false, diagnoseProgress: null, diagnoseError: null });
+      void get().refreshDisks();
+    } catch (e) {
+      const msg = String(e);
+      api.log(`diagnose failed: ${msg}`);
+      set({ diagnosing: false, diagnoseProgress: null, diagnoseError: msg });
+      get().toast_(`C 盘体检失败：${msg}`);
+    }
+  },
+  };
+}
