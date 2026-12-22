@@ -299,8 +299,10 @@ if (-not $SkipBuild) {
   Get-ChildItem -LiteralPath $assetsDir -Filter 'Cleara-v*-windows-x64-portable.exe' -ErrorAction SilentlyContinue | Remove-Item -Force
   Get-ChildItem -LiteralPath $webLatestDir -Filter 'Cleara-v*-windows-x64-portable.exe' -ErrorAction SilentlyContinue | Remove-Item -Force
 
+  $fixedPortableName = 'Cleara-windows-x64-portable.exe'
   Copy-Item -LiteralPath $builtExe -Destination $portableAsset -Force
   Copy-Item -LiteralPath $builtExe -Destination (Join-Path $webLatestDir $portableName) -Force
+  Copy-Item -LiteralPath $builtExe -Destination (Join-Path $webLatestDir $fixedPortableName) -Force
 
   $bytes = (Get-Item -LiteralPath $portableAsset).Length
   $sha256 = (Get-FileHash -LiteralPath $portableAsset -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -331,7 +333,22 @@ if (-not $SkipBuild) {
   }
   $manifestJson = ($manifestObj | ConvertTo-Json -Depth 6) + "`n"
   [System.IO.File]::WriteAllText($latestFile, $manifestJson, $utf8NoBom)
-  [System.IO.File]::WriteAllText((Join-Path $webLatestDir 'latest.json'), $manifestJson, $utf8NoBom)
+
+  # Cloudflare Pages 同域清单显式写入带版本号的不可变下载 URL，彻底避免热更新命中旧版 5 分钟边缘缓存
+  $webManifestObj = [ordered]@{
+    tag         = $Tag
+    version     = $Version
+    publishedAt = $manifestObj.publishedAt
+    notes       = $releaseNotes
+    portable    = [ordered]@{
+      file   = $portableName
+      url    = "$PagesOrigin/releases/latest/$portableName"
+      sha256 = $sha256
+      bytes  = [int64]$bytes
+    }
+  }
+  $webManifestJson = ($webManifestObj | ConvertTo-Json -Depth 6) + "`n"
+  [System.IO.File]::WriteAllText((Join-Path $webLatestDir 'latest.json'), $webManifestJson, $utf8NoBom)
 
   Write-Host ("[OK] 产物打包完成：{0} ({1} bytes, sha256={2})" -f $portableName, $bytes, $sha256) -ForegroundColor Green
 } else {
@@ -441,11 +458,26 @@ if ($DeployPages) {
     throw "Cloudflare Pages 线上 latest.json 在 48 秒内未收敛到 $Tag，请手动检查部署状态。"
   }
 
-  $headResp = Invoke-WebRequest -Method Head -Uri "$PagesOrigin/releases/latest/$portableName" -UseBasicParsing -TimeoutSec 20
-  if ([int]$headResp.StatusCode -ne 200) {
-    throw "便携包直链校验失败：HTTP $($headResp.StatusCode)"
+  # 实测下载并校验真实 SHA-256（同时验证带版本号直链与固定别名直链，杜绝客户端热更新校验失败）
+  $verifyUrls = @(
+    "$PagesOrigin/releases/latest/$portableName",
+    "$PagesOrigin/releases/latest/Cleara-windows-x64-portable.exe"
+  )
+  foreach ($u in $verifyUrls) {
+    $tmpVerify = Join-Path $env:TEMP ("cleara-verify-" + [Guid]::NewGuid().ToString('N') + '.exe')
+    try {
+      $bustU = "${u}?t=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
+      Invoke-WebRequest -Uri $bustU -OutFile $tmpVerify -UseBasicParsing -TimeoutSec 120
+      $actualSha = (Get-FileHash -LiteralPath $tmpVerify -Algorithm SHA256).Hash.ToLowerInvariant()
+      if ($actualSha -ne $expected.portable.sha256) {
+        throw "线上文件 SHA-256 校验失败 ($u)：期望 $($expected.portable.sha256)，实际 $actualSha"
+      }
+      Write-Host "  [SHA OK] $u" -ForegroundColor Green
+    } finally {
+      if (Test-Path -LiteralPath $tmpVerify) { Remove-Item -LiteralPath $tmpVerify -Force -ErrorAction SilentlyContinue }
+    }
   }
-  Write-Host "[OK] Cloudflare Pages 线上已生效：$Tag (HTTP 200, sha256=$($expected.portable.sha256))" -ForegroundColor Green
+  Write-Host "[OK] Cloudflare Pages 线上已生效且双直链 SHA-256 全部通过：$Tag ($($expected.portable.sha256))" -ForegroundColor Green
 }
 
 Write-Host "`nCleara $Tag 发布流程执行完毕！" -ForegroundColor Green
