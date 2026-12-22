@@ -433,6 +433,18 @@ pub fn is_reparse_point(p: &Path) -> bool {
         .unwrap_or(true) // fail-closed：元数据不可读视为不可信
 }
 
+/// 优先读取 WalkDir 在 Windows FindNextFile 阶段缓存的文件属性，零额外系统调用判断重解析点（失败时 fail-closed 回退）
+pub fn entry_is_reparse(e: &walkdir::DirEntry) -> bool {
+    if e.path_is_symlink() {
+        return true;
+    }
+    if let Ok(md) = e.metadata() {
+        (md.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    } else {
+        is_reparse_point(e.path())
+    }
+}
+
 /// 判断路径自身或其任意已存在祖先目录是否为重解析点（fail-closed）
 pub fn has_reparse_ancestor_or_self(path: &Path) -> bool {
     let Some(s) = strict_path_string(path) else {
@@ -515,20 +527,86 @@ pub fn object_identity(path: &Path) -> Option<FileIdentity> {
     object_identity_from_handle(file.as_raw_handle())
 }
 
-/// 判断是否位于 OneDrive / 常见云同步根目录下
-pub fn is_in_sync_root(path: &Path) -> bool {
-    let Some(p) = full_path_norm(path) else {
-        return true;
-    };
-    for var in ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"] {
-        if let Ok(v) = std::env::var(var) {
-            let low = v.trim().trim_end_matches('\\').replace('/', "\\").to_lowercase();
-            if !low.is_empty() && path_has_component_prefix(&p, &low) {
-                return true;
+/// 预编译 OneDrive / 云同步根目录匹配器：单次读取环境变量与规范路径，避免遍历每个文件重复触发 GetFullPathNameW
+#[derive(Clone, Debug, Default)]
+pub struct SyncRootMatcher {
+    prefixes: Vec<String>,
+}
+
+impl SyncRootMatcher {
+    pub fn current() -> Self {
+        let mut prefixes = Vec::new();
+        for var in ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"] {
+            if let Ok(v) = std::env::var(var) {
+                let low = v.trim().trim_end_matches('\\').replace('/', "\\").to_lowercase();
+                if !low.is_empty() && !prefixes.contains(&low) {
+                    prefixes.push(low.clone());
+                }
+                if !low.is_empty() {
+                    let vp = Path::new(v.trim());
+                    if let Some(lp) = long_path_lower(vp) {
+                        if !lp.is_empty() && !prefixes.contains(&lp) {
+                            prefixes.push(lp);
+                        }
+                    }
+                }
             }
         }
+        Self { prefixes }
     }
-    false
+
+    #[allow(dead_code)]
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.prefixes.is_empty()
+    }
+
+    /// 快速路径前缀匹配（适用于已规范化且无重解析祖先的遍历子树，零系统调用）
+    pub fn matches_fast(&self, path: &Path) -> bool {
+        if self.prefixes.is_empty() {
+            return false;
+        }
+        let norm = path
+            .to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_lowercase();
+        self.prefixes.iter().any(|root| path_has_component_prefix(&norm, root))
+    }
+
+    pub fn matches_clean_fast(&self, clean: &str) -> bool {
+        if self.prefixes.is_empty() {
+            return false;
+        }
+        let norm = clean.trim_end_matches('\\').to_lowercase();
+        if self.prefixes.iter().any(|root| path_has_component_prefix(&norm, root)) {
+            return true;
+        }
+        if norm.contains('~') {
+            if let Some(lp) = long_path_lower(Path::new(clean)) {
+                return self.prefixes.iter().any(|root| path_has_component_prefix(&lp, root));
+            }
+        }
+        false
+    }
+
+    pub fn matches_strict(&self, path: &Path) -> bool {
+        if self.prefixes.is_empty() {
+            return false;
+        }
+        if self.matches_fast(path) {
+            return true;
+        }
+        let Some(p) = full_path_norm(path) else {
+            return true;
+        };
+        self.prefixes.iter().any(|root| path_has_component_prefix(&p, root))
+    }
+}
+
+/// 判断是否位于 OneDrive / 常见云同步根目录下
+pub fn is_in_sync_root(path: &Path) -> bool {
+    SyncRootMatcher::current().matches_strict(path)
 }
 
 /// 按路径组件边界判断 `path` 是否等于或位于 `prefix` 之下（双方须为已小写反斜杠无尾斜杠路径）
@@ -687,14 +765,29 @@ pub fn expand(pattern: &str) -> Vec<PathBuf> {
     for part in &parts[1..] {
         let mut next = Vec::new();
         for base in &cur {
-            if *part == "*" {
+            if *part == "*" || part.contains('*') {
                 if next.len() >= 128 {
                     break;
                 }
+                let pat_low = part.to_ascii_lowercase();
+                let (pref, suff) = match pat_low.split_once('*') {
+                    Some((p, s)) if !s.contains('*') => (p, s),
+                    _ => ("", ""),
+                };
+                let match_all = *part == "*";
                 if let Ok(rd) = std::fs::read_dir(base) {
                     for e in rd.flatten() {
                         let ep = e.path();
                         if !is_reparse_point(&ep) && ep.is_dir() {
+                            if !match_all {
+                                let nm = e.file_name().to_string_lossy().to_ascii_lowercase();
+                                if nm.len() < pref.len() + suff.len()
+                                    || !nm.starts_with(pref)
+                                    || !nm.ends_with(suff)
+                                {
+                                    continue;
+                                }
+                            }
                             next.push(ep);
                             if next.len() >= 128 {
                                 break;
@@ -808,7 +901,12 @@ impl WhitelistMatcher {
     pub fn compile(whitelist: &[String]) -> Self {
         let mut prefixes: Vec<String> = Vec::new();
         for w in whitelist {
-            let wt = w.trim();
+            let wt_raw = w.trim();
+            if wt_raw.is_empty() {
+                continue;
+            }
+            let expanded = expand_env(wt_raw);
+            let wt = expanded.trim();
             if wt.is_empty() {
                 continue;
             }
@@ -846,6 +944,22 @@ impl WhitelistMatcher {
         self.prefixes.iter().any(|w| path_has_component_prefix(&norm, w))
     }
 
+    pub fn matches_clean_fast(&self, clean: &str) -> bool {
+        if self.prefixes.is_empty() {
+            return false;
+        }
+        let norm = clean.trim_end_matches('\\').to_lowercase();
+        if self.prefixes.iter().any(|w| path_has_component_prefix(&norm, w)) {
+            return true;
+        }
+        if norm.contains('~') {
+            if let Some(lp) = long_path_lower(Path::new(clean)) {
+                return self.prefixes.iter().any(|w| path_has_component_prefix(&lp, w));
+            }
+        }
+        false
+    }
+
     /// 完整匹配（含 `full_path_norm` 与 `canonical_key`，用于单路径校验与删除前确认）
     pub fn matches_strict(&self, path: &Path) -> bool {
         if self.prefixes.is_empty() {
@@ -878,7 +992,8 @@ pub fn dir_stats_with_matcher(
     matcher: &WhitelistMatcher,
 ) -> DirStat {
     let mut st = DirStat::default();
-    if has_reparse_ancestor_or_self(path) || is_in_sync_root(path) || matcher.matches_strict(path) {
+    let sync = SyncRootMatcher::current();
+    if has_reparse_ancestor_or_self(path) || sync.matches_strict(path) || matcher.matches_strict(path) {
         return st;
     }
     let now = SystemTime::now();
@@ -889,7 +1004,7 @@ pub fn dir_stats_with_matcher(
         .into_iter()
         .filter_entry(|e| {
             let ep = e.path();
-            !is_reparse_point(ep) && !matcher.matches_fast(ep) && !is_in_sync_root(ep)
+            !entry_is_reparse(e) && !matcher.matches_fast(ep) && !sync.matches_fast(ep)
         });
     for entry in walker.filter_map(|e| e.ok()) {
         if !entry.file_type().is_file() || entry.path_is_symlink() {
@@ -1037,18 +1152,18 @@ pub fn redact_json_value(v: &mut serde_json::Value) {
     }
 }
 
-/// 收集符合过滤条件的普通非重解析、非云端占位文件（支持上限与额外跳过回调）
-pub fn walk_files_capped(
+/// 收集符合过滤条件的普通非重解析、非云端占位文件（复用预编译 WhitelistMatcher + SyncRootMatcher，零冗余内核调用）
+pub fn walk_files_with_matcher(
     path: &Path,
     filter: &Filter,
     max_depth: usize,
-    whitelist: &[String],
+    matcher: &WhitelistMatcher,
+    sync: &SyncRootMatcher,
     limit: Option<usize>,
     extra_skip: Option<&dyn Fn(&Path) -> bool>,
     out: &mut Vec<(PathBuf, u64)>,
 ) {
-    let matcher = WhitelistMatcher::compile(whitelist);
-    if has_reparse_ancestor_or_self(path) || is_in_sync_root(path) || matcher.matches_strict(path) {
+    if has_reparse_ancestor_or_self(path) || sync.matches_strict(path) || matcher.matches_strict(path) {
         return;
     }
     if let Some(skip) = extra_skip {
@@ -1064,7 +1179,7 @@ pub fn walk_files_capped(
         .into_iter()
         .filter_entry(|e| {
             let ep = e.path();
-            if is_reparse_point(ep) || matcher.matches_fast(ep) || is_in_sync_root(ep) {
+            if entry_is_reparse(e) || matcher.matches_fast(ep) || sync.matches_fast(ep) {
                 return false;
             }
             if let Some(skip) = extra_skip {
@@ -1098,6 +1213,84 @@ pub fn walk_files_capped(
         }
         out.push((ep.to_path_buf(), md.len()));
     }
+}
+
+/// 仅统计目录内符合过滤条件的文件数与总字节数（带时间预算与条数上限，零 PathBuf 堆分配，专用于 AI 提案快速测算）
+pub fn count_files_with_matcher_budget(
+    path: &Path,
+    max_depth: usize,
+    matcher: &WhitelistMatcher,
+    sync: &SyncRootMatcher,
+    max_files: u64,
+    budget: std::time::Duration,
+    extra_skip: Option<&dyn Fn(&Path) -> bool>,
+) -> (u64, u64) {
+    if has_reparse_ancestor_or_self(path) || sync.matches_strict(path) || matcher.matches_strict(path) {
+        return (0, 0);
+    }
+    if let Some(skip) = extra_skip {
+        if skip(path) {
+            return (0, 0);
+        }
+    }
+    let start = std::time::Instant::now();
+    let mut files = 0u64;
+    let mut bytes = 0u64;
+    let mut seen = 0u64;
+    let walker = WalkDir::new(path)
+        .max_depth(max_depth)
+        .follow_links(false)
+        .follow_root_links(false)
+        .into_iter()
+        .filter_entry(|e| {
+            let ep = e.path();
+            if entry_is_reparse(e) || matcher.matches_fast(ep) || sync.matches_fast(ep) {
+                return false;
+            }
+            if let Some(skip) = extra_skip {
+                if skip(ep) {
+                    return false;
+                }
+            }
+            true
+        });
+    for entry in walker.filter_map(|e| e.ok()) {
+        seen += 1;
+        if files >= max_files || ((seen & 255) == 0 && start.elapsed() > budget) {
+            break;
+        }
+        if !entry.file_type().is_file() || entry.path_is_symlink() {
+            continue;
+        }
+        if strict_path_string(entry.path()).is_none() {
+            continue;
+        }
+        let Ok(md) = entry.metadata() else {
+            continue;
+        };
+        if (md.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 || is_cloud_attr(md.file_attributes()) {
+            continue;
+        }
+        files = files.saturating_add(1);
+        bytes = bytes.saturating_add(md.len());
+    }
+    (files, bytes)
+}
+
+/// 收集符合过滤条件的普通非重解析、非云端占位文件（支持上限与额外跳过回调）
+#[allow(dead_code)]
+pub fn walk_files_capped(
+    path: &Path,
+    filter: &Filter,
+    max_depth: usize,
+    whitelist: &[String],
+    limit: Option<usize>,
+    extra_skip: Option<&dyn Fn(&Path) -> bool>,
+    out: &mut Vec<(PathBuf, u64)>,
+) {
+    let matcher = WhitelistMatcher::compile(whitelist);
+    let sync = SyncRootMatcher::current();
+    walk_files_with_matcher(path, filter, max_depth, &matcher, &sync, limit, extra_skip, out);
 }
 
 /// 仅允许本地回环地址使用明文 HTTP；远程端点强制 HTTPS（严格解析 authority，校验端口与路径安全，阻断云元数据链路本地地址）
@@ -1299,6 +1492,22 @@ pub fn is_protected_root_or_library(raw_clean: &str, deny_descendants_of_user_li
     false
 }
 
+/// 高速受保护路径校验：仅当路径包含 8.3 短名特征 `~` 时才调用 `GetLongPathNameW`，用于已核验根节点下的子文件遍历
+pub fn is_protected_root_or_library_fast(raw_clean: &str, deny_descendants_of_user_libs: bool) -> bool {
+    let p = raw_clean.trim_end_matches('\\').replace('/', "\\").to_lowercase();
+    if check_protected_norm(&p, deny_descendants_of_user_libs) {
+        return true;
+    }
+    if p.contains('~') {
+        if let Some(lp) = long_path_lower(Path::new(raw_clean)) {
+            if lp != p && check_protected_norm(&lp, deny_descendants_of_user_libs) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1345,5 +1554,33 @@ mod tests {
         assert!(out.contains(r#""ok":true"#));
         assert!(out.contains(r#""id":"tr""#));
         assert!(out.contains(r"C:\Users\<用户>\AppData"));
+    }
+
+    #[test]
+    fn expand_supports_prefix_and_suffix_segment_globs() {
+        let base = std::env::temp_dir().join(format!("cleara_glob_{}", random_token_hex()));
+        std::fs::create_dir_all(base.join("qbcore109").join("cache")).unwrap();
+        std::fs::create_dir_all(base.join("qbcore110").join("cache")).unwrap();
+        std::fs::create_dir_all(base.join("other").join("cache")).unwrap();
+        std::fs::create_dir_all(base.join("orca-updater")).unwrap();
+        std::fs::create_dir_all(base.join("notion-updater")).unwrap();
+
+        let p1 = format!(r"{}\qbcore*\cache", base.display());
+        let got1 = expand(&p1);
+        assert_eq!(got1.len(), 2);
+
+        let p2 = format!(r"{}\*-updater", base.display());
+        let got2 = expand(&p2);
+        assert_eq!(got2.len(), 2);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn whitelist_matcher_expands_env_variables() {
+        let up = std::env::var("USERPROFILE").unwrap_or_else(|_| r"C:\Users\Demo".into());
+        let matcher = WhitelistMatcher::compile(&[r"%USERPROFILE%\ClearaSecretVault".into()]);
+        let target = PathBuf::from(format!(r"{}\ClearaSecretVault\data.bin", up));
+        assert!(matcher.matches_fast(&target), "包含环境变量的白名单条目应正确展开并命中");
     }
 }

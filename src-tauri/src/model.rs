@@ -52,6 +52,16 @@ pub struct ScanProgress {
     pub name: String,
 }
 
+#[derive(Serialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanProgress {
+    pub done_items: usize,
+    pub total_items: usize,
+    pub item_name: String,
+    pub files: u64,
+    pub bytes: u64,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct DiskInfo {
@@ -84,6 +94,11 @@ pub struct AppInfo {
     pub source: String,
     #[serde(default)]
     pub estimated: bool,
+    #[serde(default)]
+    pub icon_data: String,
+    /// game | social | media | dev | system | tool
+    #[serde(default)]
+    pub category: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -209,6 +224,12 @@ pub struct Settings {
     /// 可选：Cloudflare R2 / Pages 国内加速更新镜像域名（HTTPS）
     #[serde(default)]
     pub update_mirror_url: String,
+    /// 是否每 24 小时在后台静默检查新版本（默认开启）
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    /// 上次成功检查更新的 Unix 秒时间戳（0 表示尚未检查）
+    #[serde(default)]
+    pub last_update_check_at: u64,
 }
 
 impl fmt::Debug for Settings {
@@ -245,8 +266,18 @@ impl Default for Settings {
             theme: default_theme(),
             minimize_to_tray: true,
             update_mirror_url: String::new(),
+            auto_check_updates: true,
+            last_update_check_at: 0,
         }
     }
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct AppMeta {
+    pub version: String,
+    pub just_updated: bool,
+    pub install_kind: String,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -356,6 +387,9 @@ pub struct JobItem {
     /// 深度清理按时间筛选（天数，0 表示不限），仅对支持的条目生效
     #[serde(default)]
     pub min_age_days: u64,
+    /// 用户已在界面主动解锁高风险只读保护项（如游戏资源包 / 虚拟磁盘）
+    #[serde(default)]
+    pub allow_locked: bool,
 }
 
 /// 预览阶段冻结的单个普通文件记录（执行时严格核对唯一身份，绝不重新枚举）
@@ -383,6 +417,8 @@ pub struct FrozenJob {
     pub whitelist: Vec<String>,
     #[serde(default)]
     pub empty_recycle_bin: bool,
+    #[serde(default)]
+    pub had_recycle_item: bool,
     #[serde(default)]
     pub recycle_bytes: u64,
     #[serde(default)]
@@ -446,6 +482,25 @@ pub struct JobResult {
     pub error: String,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockingApp {
+    pub id: String,
+    pub name: String,
+    pub exe_names: Vec<String>,
+    pub pid_count: usize,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CloseAppsResult {
+    pub closed_procs: usize,
+    pub denied_count: usize,
+    pub freed_bytes: u64,
+    pub remaining_exes: Vec<String>,
+    pub message: String,
+}
+
 #[derive(Serialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
@@ -458,6 +513,18 @@ pub struct Plan {
     pub big_count: usize,
     #[serde(default)]
     pub media_count: usize,
+    #[serde(default)]
+    pub chat_db_count: usize,
+    #[serde(default)]
+    pub ai_data_count: usize,
+    #[serde(default)]
+    pub model_cache_count: usize,
+    #[serde(default)]
+    pub locked_unlock_count: usize,
+    #[serde(default)]
+    pub running_chat_apps: Vec<String>,
+    #[serde(default)]
+    pub blocking_apps: Vec<BlockingApp>,
     pub blocked: Vec<(String, String)>,
     pub unsupported: Vec<String>,
 }
@@ -513,6 +580,10 @@ pub struct DeepCleanItem {
     pub extensions: Vec<String>,
     #[serde(default)]
     pub base_min_age_days: u64,
+    #[serde(default)]
+    pub min_age_hours: u64,
+    #[serde(default)]
+    pub max_depth: usize,
     pub acc: String,
     pub why: String,
     pub read_only: bool,
@@ -573,6 +644,21 @@ pub struct DeepScanResult {
 pub struct StartupItem {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub exe_path: String,
+    #[serde(default)]
+    pub icon_data: String,
+    /// security | updater | app | orphan
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub protected: bool,
+    #[serde(default)]
+    pub protected_reason: String,
+    #[serde(default)]
+    pub duplicate: bool,
     pub command: String,
     pub location: String,
     pub scope: String,
@@ -657,6 +743,23 @@ pub struct SnapshotDiffSummary {
     pub growers: Vec<DiagnoseEntry>,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VirtualMemoryInfo {
+    pub auto_managed: bool,
+    pub configured_entries: Vec<String>,
+    pub active_entries: Vec<String>,
+    pub c_pagefile_bytes: u64,
+    pub pagefile_on_os_volume: bool,
+    pub hiberboot_enabled: bool,
+    pub ram_total_mb: u64,
+    pub commit_used_mb: u64,
+    pub commit_limit_mb: u64,
+    pub pending_reboot: bool,
+    pub orphan_pagefiles: Vec<(String, u64)>,
+    pub alt_drives: Vec<(String, f64)>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct DiskDiagnoseResult {
@@ -678,6 +781,12 @@ pub struct DiskDiagnoseResult {
     pub best_alt_free_gb: f64,
     pub snapshot_count: usize,
     pub shadow_readable: bool,
+    #[serde(default)]
+    pub virtual_memory: Option<VirtualMemoryInfo>,
+    #[serde(default)]
+    pub duplicate_driver_bytes: u64,
+    #[serde(default)]
+    pub duplicate_driver_groups: usize,
     pub caveats: Vec<String>,
     pub groups: Vec<DiagnoseGroup>,
     pub recent_growers: Vec<DiagnoseEntry>,
@@ -742,6 +851,9 @@ pub struct BoosterGroup {
     #[serde(default)]
     pub ports: Vec<u16>,
     pub checked: bool,
+    /// 一键整理内存时若自动免打扰，展示简短透明原因（如「正在使用 · 免打扰」「放音中 · 免打扰」）
+    #[serde(default)]
+    pub trim_exempt_reason: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

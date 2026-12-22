@@ -130,7 +130,16 @@ export const NEON_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh'];
 export const CARBON_EFFORT_LEVELS = ['low', 'medium', 'high'];
 export const CLAUDE_EFFORT_LEVELS = ['low', 'medium', 'high'];
 export const CODEX_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh'];
-export const DEFAULT_HTTP_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh'];
+export const DEFAULT_HTTP_EFFORT_LEVELS = ['low', 'medium', 'high'];
+
+const NO_HTTP_EFFORT_HOSTS = [
+  'volces.com',
+  'ark.',
+  'bigmodel.cn',
+  'minimaxi.com',
+  'moonshot.cn',
+  'api.deepseek.com',
+];
 
 /** 仅当本机 CLI 尚未探测到模型列表时的兜底预设（实际运行时优先采用 Rust 读取到的真实本机配置） */
 export const AGY_MODEL_PRESETS: ModelInfo[] = [
@@ -243,7 +252,7 @@ export const CLAUDE_MODEL_PRESETS: ModelInfo[] = [
     tools: true,
     context: 0,
     reasoning: true,
-    reasoningLevels: ['low', 'medium', 'high', 'max'],
+    reasoningLevels: ['low', 'medium', 'high'],
     defaultReasoningLevel: 'high',
   },
   {
@@ -266,7 +275,7 @@ export const CLAUDE_MODEL_PRESETS: ModelInfo[] = [
 ];
 
 export const OPENCODE_MODEL_PRESETS: ModelInfo[] = [
-  { id: 'anthropic/claude-sonnet-5-5', label: 'anthropic/claude-sonnet-5-5', tools: true, context: 0, reasoning: false, reasoningLevels: [] },
+  { id: 'anthropic/claude-sonnet-4-6', label: 'anthropic/claude-sonnet-4-6', tools: true, context: 0, reasoning: false, reasoningLevels: [] },
   { id: 'openai/gpt-4.1', label: 'openai/gpt-4.1', tools: true, context: 0, reasoning: false, reasoningLevels: [] },
   { id: 'google/gemini-2.5-pro', label: 'google/gemini-2.5-pro', tools: true, context: 0, reasoning: false, reasoningLevels: [] },
 ];
@@ -434,12 +443,14 @@ export function resolveProviderModelControls(
   const cur = trimmedId
     ? mergedHttp.find((m) => m.id.toLowerCase() === trimmedId.toLowerCase())
     : (mergedHttp.find((m) => m.reasoning && m.reasoningLevels.length > 0) ?? mergedHttp[0]);
+  const epLow = active.endpoint.toLowerCase();
+  const hostSupportsEffort = !NO_HTTP_EFFORT_HOSTS.some((h) => epLow.includes(h));
   const levels =
     cur && cur.reasoningLevels.length > 0
       ? cur.reasoningLevels
       : cur && !cur.reasoning
         ? []
-        : active.id === 'custom'
+        : active.id === 'custom' && hostSupportsEffort
           ? DEFAULT_HTTP_EFFORT_LEVELS
           : [];
   const defEff = sanitizeEffortForLevels(cur?.defaultReasoningLevel ?? '', levels);

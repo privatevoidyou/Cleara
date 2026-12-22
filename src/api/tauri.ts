@@ -3,6 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import type {
   AgentInfo,
   AppInfo,
+  AppMeta,
   BoosterConfig,
   BoosterSnapshot,
   BoostReport,
@@ -10,6 +11,7 @@ import type {
   ChatReply,
   ChatStreamEvent,
   CleanProgress,
+  CloseAppsResult,
   DeepScanResult,
   DirMeasure,
   DiskDiagnoseResult,
@@ -20,6 +22,7 @@ import type {
   JournalEntry,
   MemStatus,
   Plan,
+  PlanProgress,
   ProbeResult,
   ScanProgress,
   ScanResult,
@@ -28,6 +31,7 @@ import type {
   UpdateApplyResult,
   UpdateCheckResult,
   UpdateProgress,
+  VirtualMemoryInfo,
 } from '../types';
 
 export const isTauriRuntime = () =>
@@ -44,6 +48,7 @@ export const tauriApi = {
   getAutostart: () => invoke<boolean>('get_autostart').catch(() => false),
   setAutostart: (enabled: boolean) => invoke<boolean>('set_autostart', { enabled }),
 
+  getAppMeta: () => invoke<AppMeta>('get_app_meta'),
   checkUpdate: (mirrorOverride?: string) =>
     invoke<UpdateCheckResult>('check_update', { mirrorOverride: mirrorOverride ?? null }),
   downloadAndApplyUpdate: (params: {
@@ -98,6 +103,9 @@ export const tauriApi = {
       items,
       deleteModeOverride: deleteModeOverride ?? null,
     }),
+  cancelPlan: () => invoke<void>('cancel_plan').catch(() => {}),
+  setPlanDeleteMode: (planId: string, deleteMode: 'permanent' | 'recycle') =>
+    invoke<Plan>('set_plan_delete_mode', { planId, deleteMode }),
   runCleanup: (planId: string, acknowledged: boolean) =>
     invoke<JobResult>('run_cleanup', { planId, acknowledged }),
 
@@ -113,6 +121,12 @@ export const tauriApi = {
     invoke<StartupItem>('set_startup_enabled', { id, enabled }),
 
   diagnoseCDrive: () => invoke<DiskDiagnoseResult>('diagnose_c_drive'),
+  getVirtualMemoryInfo: () => invoke<VirtualMemoryInfo>('get_virtual_memory_info'),
+  configureVirtualMemory: (mode: 'c_small_alt_auto' | 'move_off_c' | 'auto', targetDrive?: string | null) =>
+    invoke<VirtualMemoryInfo>('configure_virtual_memory', {
+      mode,
+      targetDrive: targetDrive ?? null,
+    }),
   openSystemTool: (toolId: string) => invoke<string>('open_system_tool', { toolId }),
   openExternalUrl: (url: string) => invoke<void>('open_external_url', { url }),
 
@@ -121,6 +135,8 @@ export const tauriApi = {
   boosterTrimGroup: (key: string) => invoke<string>('booster_trim_group', { key }),
   boosterKillPort: (pid: number, created100ns: string, port: number, killChildren: boolean) =>
     invoke<string>('booster_kill_port', { pid, created100ns, port, killChildren }),
+  closeBlockingApps: (exeNames: string[]) =>
+    invoke<CloseAppsResult>('close_blocking_apps', { exeNames }),
   boosterSetChecked: (key: string, checked: boolean) =>
     invoke<BoosterConfig>('booster_set_checked', { key, checked }),
   boosterUpdateWhitelist: (key: string, add: boolean) =>
@@ -148,6 +164,8 @@ export const tauriApi = {
     listen<ChatStreamEvent>('chat-stream', (e) => cb(e.payload)),
   onCleanProgress: (cb: (p: CleanProgress) => void) =>
     listen<CleanProgress>('clean-progress', (e) => cb(e.payload)),
+  onPlanProgress: (cb: (p: PlanProgress) => void) =>
+    listen<PlanProgress>('plan-progress', (e) => cb(e.payload)),
   onDiagnoseProgress: (cb: (p: ScanProgress) => void) =>
     listen<ScanProgress>('diagnose-progress', (e) => cb(e.payload)),
   onBoosterOpened: (cb: () => void) => listen<void>('booster-opened', () => cb()),

@@ -150,8 +150,23 @@ pub fn merge_and_save_from_ui(mut incoming: Settings) -> Result<Settings, String
         incoming.api_key = incoming.api_key.trim().to_string();
     }
     incoming.clear_api_key = false;
+    // 保留后端记录的最新检查更新时间戳，避免界面保存其他设置时将其回退覆盖
+    if incoming.last_update_check_at < prev.last_update_check_at {
+        incoming.last_update_check_at = prev.last_update_check_at;
+    }
     save_unlocked(&incoming)?;
     Ok(sanitize_for_ui(incoming))
+}
+
+/// 在成功完成一次版本检查后持久化当前 Unix 秒时间戳（用于 24 小时自动检查节流）
+pub fn record_update_checked_now() -> u64 {
+    let now = crate::util::now_secs();
+    let _g = SETTINGS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Ok(mut cur) = load_strict_unlocked() {
+        cur.last_update_check_at = now;
+        let _ = save_unlocked(&cur);
+    }
+    now
 }
 
 pub fn config_path() -> String {

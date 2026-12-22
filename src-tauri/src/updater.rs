@@ -74,10 +74,22 @@ pub(crate) fn cleanup_old_executable_for_path(exe: &Path) {
     }
 }
 
-/// 启动时静默清理上一次便携版原地升级留下的 `<Cleara.exe>.old` 备份文件
+/// 启动时静默清理上一次便携版原地升级留下的 `<Cleara.exe>.old` 备份文件（若杀软/系统短暂占用则延后重试）
 pub fn cleanup_old_executable() {
     if let Ok(exe) = std::env::current_exe() {
         cleanup_old_executable_for_path(&exe);
+        let old = old_backup_path(&exe);
+        if old.exists() {
+            std::thread::spawn(move || {
+                for wait_ms in [1500u64, 4000u64] {
+                    std::thread::sleep(Duration::from_millis(wait_ms));
+                    cleanup_old_executable_for_path(&exe);
+                    if !old.exists() {
+                        break;
+                    }
+                }
+            });
+        }
     }
 }
 
@@ -192,6 +204,8 @@ fn is_allowed_download_url(url: &str, mirror_base: &str) -> bool {
         || host == "release-assets.githubusercontent.com"
         || host == "github-releases.githubusercontent.com"
         || host.ends_with(".githubusercontent.com")
+        || host == "asset.cnb.cool"
+        || (host == "cnb.cool" && u.path().to_ascii_lowercase().starts_with("/mitumao/cleara/"))
     {
         return true;
     }
@@ -528,12 +542,20 @@ fn parse_cloudflare_latest_json(
         .filter(|s| !s.is_empty())
         .unwrap_or(&default_fname)
         .to_string();
-    let download_url = obj
-        .and_then(|o| o.get("url"))
+    let cnb_url = obj
+        .and_then(|o| o.get("cnbUrl"))
         .and_then(|s| s.as_str())
         .map(str::trim)
-        .filter(|s| s.starts_with("https://"))
-        .map(str::to_string)
+        .filter(|s| is_allowed_download_url(s, base))
+        .map(str::to_string);
+    let download_url = cnb_url
+        .or_else(|| {
+            obj.and_then(|o| o.get("url"))
+                .and_then(|s| s.as_str())
+                .map(str::trim)
+                .filter(|s| s.starts_with("https://"))
+                .map(str::to_string)
+        })
         .unwrap_or_else(|| format!("{base}/releases/latest/{fixed_latest_name}"));
     let size_bytes = obj
         .and_then(|o| o.get("bytes").or_else(|| o.get("size")))
@@ -690,29 +712,78 @@ async fn check_cloudflare(
     Ok(res)
 }
 
-/// 双源智能检查更新：优先直连 GitHub Releases（支持系统代理）；连接失败或超时后自动回退 Cloudflare 镜像（R2 / Pages）
+fn pick_better_update(gh: UpdateCheckResult, mut cf: UpdateCheckResult) -> UpdateCheckResult {
+    // 仅当 GitHub 版本严格高于镜像源时选用 GitHub；版本一致或镜像更新时优先走国内高速镜像（Cloudflare/CNB）
+    if is_newer_version(&cf.latest_version, &gh.latest_version) {
+        gh
+    } else {
+        if cf.notes.trim().is_empty() && !gh.notes.trim().is_empty() {
+            cf.notes = gh.notes;
+        }
+        cf
+    }
+}
+
+/// 双源并发智能检查更新：
+/// - 若用户填写了自定义镜像地址，优先检查自定义镜像，失败再回退 GitHub；
+/// - 默认并发探测 GitHub Releases 与官方 Cloudflare 国内镜像：任一源先返回后最多再等待 1.8s 对比另一源版本号，
+///   既避免国内无代理环境干等 GitHub 超时，又确保任一源发布新版都能第一时间检测到。
 pub async fn check_for_updates(mirror_override: &str) -> Result<UpdateCheckResult, String> {
     let install_kind = detect_install_kind();
-    let effective_mirror = if !mirror_override.trim().is_empty() {
-        normalize_https_mirror(mirror_override)?
-    } else {
-        DEFAULT_CLOUDFLARE_MIRROR.to_string()
-    };
+    let custom_mirror = mirror_override.trim();
+    if !custom_mirror.is_empty() {
+        let clean = normalize_https_mirror(custom_mirror)?;
+        return match check_cloudflare(&clean, install_kind, false).await {
+            Ok(cf_res) => Ok(cf_res),
+            Err(cf_err) => match check_github(install_kind).await {
+                Ok(gh_res) => Ok(gh_res),
+                Err(gh_err) => Err(format!(
+                    "检查更新失败（自定义镜像：{cf_err}；GitHub 备用：{gh_err}）"
+                )),
+            },
+        };
+    }
 
-    match check_github(install_kind).await {
-        Ok(res) => Ok(res),
-        Err(gh_err) => {
-            if !effective_mirror.is_empty() {
-                match check_cloudflare(&effective_mirror, install_kind, true).await {
-                    Ok(cf_res) => Ok(cf_res),
-                    Err(cf_err) => Err(format!(
-                        "检查更新失败，暂时无法连接更新服务器（主通道：{gh_err}；镜像通道：{cf_err}）"
-                    )),
+    let gh_fut = check_github(install_kind);
+    let cf_fut = check_cloudflare(DEFAULT_CLOUDFLARE_MIRROR, install_kind, false);
+    tokio::pin!(gh_fut);
+    tokio::pin!(cf_fut);
+
+    tokio::select! {
+        gh_res = &mut gh_fut => match gh_res {
+            Ok(gh) => {
+                match tokio::time::timeout(Duration::from_millis(1800), &mut cf_fut).await {
+                    Ok(Ok(cf)) => Ok(pick_better_update(gh, cf)),
+                    _ => Ok(gh),
                 }
-            } else {
-                Err(format!(
-                    "暂时无法连接更新服务器，请检查网络后稍后重试，或点击「前往发布页」手动下载最新版。（{gh_err}）"
-                ))
+            }
+            Err(gh_err) => match cf_fut.await {
+                Ok(mut cf) => {
+                    cf.fallback_used = true;
+                    cf.source_label = "Cloudflare 国内极速镜像（自动切换）".into();
+                    Ok(cf)
+                }
+                Err(cf_err) => Err(format!(
+                    "检查更新失败，暂时无法连接更新服务器（GitHub：{gh_err}；镜像通道：{cf_err}）"
+                )),
+            }
+        },
+        cf_res = &mut cf_fut => match cf_res {
+            Ok(mut cf) => {
+                match tokio::time::timeout(Duration::from_millis(1800), &mut gh_fut).await {
+                    Ok(Ok(gh)) => Ok(pick_better_update(gh, cf)),
+                    _ => {
+                        cf.fallback_used = true;
+                        cf.source_label = "Cloudflare 国内极速镜像（自动切换）".into();
+                        Ok(cf)
+                    }
+                }
+            }
+            Err(cf_err) => match gh_fut.await {
+                Ok(gh) => Ok(gh),
+                Err(gh_err) => Err(format!(
+                    "检查更新失败，暂时无法连接更新服务器（GitHub：{gh_err}；镜像通道：{cf_err}）"
+                )),
             }
         }
     }
@@ -828,11 +899,38 @@ where
     });
 
     let client = download_client()?;
-    let mut resp = send_get_checked_redirects(client, download_url.trim(), &effective_mirror).await?;
+    let mut used_url = download_url.trim().to_string();
+    let mut resp = match send_get_checked_redirects(client, &used_url, &effective_mirror).await {
+        Ok(r) if r.status().is_success() => r,
+        first_attempt => {
+            // 若 CNB 加速直链或 GitHub Releases 资产下载不可用/超时，自动无缝回退到官方 Cloudflare 镜像（校验同一 64 位 SHA-256）
+            let fixed_name = if install_kind == "setup" {
+                "Cleara-windows-x64-setup.exe"
+            } else {
+                "Cleara-windows-x64-portable.exe"
+            };
+            let lower_u = used_url.to_ascii_lowercase();
+            let can_fallback_mirror = !effective_mirror.is_empty()
+                && (lower_u.starts_with("https://cnb.cool/")
+                    || lower_u.starts_with("https://github.com/")
+                    || lower_u.starts_with("https://objects.githubusercontent.com/"));
+            if can_fallback_mirror {
+                let cf_fallback = format!("{effective_mirror}/releases/latest/{fixed_name}");
+                if is_allowed_download_url(&cf_fallback, &effective_mirror) {
+                    used_url = cf_fallback.clone();
+                    send_get_checked_redirects(client, &cf_fallback, &effective_mirror).await?
+                } else {
+                    first_attempt?
+                }
+            } else {
+                first_attempt?
+            }
+        }
+    };
     // 兼容 Cloudflare Pages 直接放置带版本号文件名（如 Cleara-v0.7.0-windows-x64-setup.exe）的静态托管场景
     if resp.status() == reqwest::StatusCode::NOT_FOUND
         && !effective_mirror.is_empty()
-        && download_url.contains("/releases/latest/Cleara-windows-x64-")
+        && used_url.contains("/releases/latest/Cleara-windows-x64-")
         && !safe_name.starts_with("Cleara-update-")
     {
         let alt_url = format!("{effective_mirror}/releases/latest/{safe_name}");
@@ -854,6 +952,7 @@ where
     let mut hasher = Sha256::new();
     let mut downloaded: u64 = 0;
     let mut last_pct: u32 = 0;
+    let mut last_emit_bytes: u64 = 0;
     let mut stream = resp.bytes_stream();
 
     while let Some(chunk_res) = stream.next().await {
@@ -882,8 +981,14 @@ where
         } else {
             0
         };
-        if pct >= last_pct + 2 || downloaded == total {
+        let should_emit = if total > 0 {
+            pct >= last_pct + 2 || downloaded == total
+        } else {
+            downloaded.saturating_sub(last_emit_bytes) >= 256 * 1024
+        };
+        if should_emit {
             last_pct = pct;
+            last_emit_bytes = downloaded;
             on_progress(UpdateProgress {
                 phase: "downloading".into(),
                 downloaded_bytes: downloaded,
@@ -1073,8 +1178,37 @@ mod tests {
         assert_eq!(cf_res.sha256.len(), 64);
 
         assert!(is_allowed_download_url(&cf_res.download_url, DEFAULT_CLOUDFLARE_MIRROR));
+        assert!(is_allowed_download_url(
+            "https://cnb.cool/mitumao/Cleara/-/releases/download/v0.7.1/Cleara-v0.7.1-windows-x64-portable.exe",
+            DEFAULT_CLOUDFLARE_MIRROR
+        ));
+        assert!(is_allowed_download_url(
+            "https://asset.cnb.cool/releases/abc/Cleara.exe",
+            DEFAULT_CLOUDFLARE_MIRROR
+        ));
+        assert!(!is_allowed_download_url(
+            "https://cnb.cool/other-org/evil/-/releases/download/v1.0.0/a.exe",
+            DEFAULT_CLOUDFLARE_MIRROR
+        ));
         assert!(!is_allowed_download_url("https://evil.example/a.exe", DEFAULT_CLOUDFLARE_MIRROR));
         assert!(!is_allowed_download_url("http://cleara-app.pages.dev/a.exe", DEFAULT_CLOUDFLARE_MIRROR));
+
+        let mut gh_old = res.clone();
+        gh_old.latest_version = "0.7.0".into();
+        let mut cf_new = cf_res.clone();
+        cf_new.latest_version = "0.7.1".into();
+        assert_eq!(pick_better_update(gh_old, cf_new).latest_version, "0.7.1");
+
+        // 同版本优先走国内/Cloudflare 镜像并补齐 GitHub 更新日志
+        let mut gh_same = res.clone();
+        gh_same.latest_version = "0.8.0".into();
+        gh_same.notes = "GitHub release notes".into();
+        let mut cf_same = cf_res.clone();
+        cf_same.latest_version = "0.8.0".into();
+        cf_same.notes.clear();
+        let picked = pick_better_update(gh_same, cf_same);
+        assert!(picked.fallback_used);
+        assert_eq!(picked.notes, "GitHub release notes");
     }
 
     #[test]

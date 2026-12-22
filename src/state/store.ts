@@ -23,6 +23,7 @@ import {
   type ModelInfo,
   type NavSection,
   type Plan,
+  type PlanProgress,
   type Proposal,
   type ScanItem,
   type ScanProgress,
@@ -31,6 +32,8 @@ import {
   type SettingsTab,
   type ThemeId,
   type UninstallProposal,
+  type UpdateCheckResult,
+  type UpdateProgress,
 } from '../types';
 
 export const OLLAMA_URL = 'http://127.0.0.1:11434/v1';
@@ -58,9 +61,21 @@ export interface ActiveProvider {
   endpoint: string;
 }
 
+function isLocalHttpEndpoint(ep: string): boolean {
+  const low = ep.trim().toLowerCase();
+  return (
+    low.startsWith('http://127.0.0.1') ||
+    low.startsWith('http://localhost') ||
+    low.startsWith('http://[::1]')
+  );
+}
+
 /** 与后端 agents::resolve_provider 顺位一致：Antigravity CLI → Codex → Claude → OpenCode → WorkBuddy → Magpie → CC Switch → Ollama → LM Studio → 已配云模型 */
 export function resolveActiveProvider(
-  settings: Pick<Settings, 'mode' | 'baseUrl'> | null,
+  settings:
+    | (Pick<Settings, 'mode' | 'baseUrl'> &
+        Partial<Pick<Settings, 'apiKey' | 'hasApiKey' | 'clearApiKey'>>)
+    | null,
   agents: AgentInfo[],
 ): ActiveProvider {
   const rawMode = (settings?.mode as string | undefined) ?? 'auto';
@@ -153,6 +168,8 @@ export function resolveActiveProvider(
       endpoint: '',
     };
   }
+  const hasCustomKey =
+    !!settings?.apiKey?.trim() || (!!settings?.hasApiKey && !settings?.clearApiKey);
   if (mode === 'custom') {
     const ep = settings?.baseUrl?.trim() || '';
     const low = ep.toLowerCase();
@@ -173,7 +190,8 @@ export function resolveActiveProvider(
                   : low.includes('openrouter')
                     ? 'OpenRouter'
                     : '云端模型';
-    return { id: 'custom', kind: 'http', label, connected: !!ep, endpoint: ep };
+    const connected = !!ep && (isLocalHttpEndpoint(ep) || hasCustomKey);
+    return { id: 'custom', kind: 'http', label, connected, endpoint: ep };
   }
   if (has('antigravity')) {
     return { id: 'antigravity', kind: 'cli', label: 'Antigravity', connected: true, endpoint: '' };
@@ -205,7 +223,7 @@ export function resolveActiveProvider(
     return { id: 'lmstudio', kind: 'http', label: 'LM Studio', connected: true, endpoint: LMSTUDIO_URL };
   }
   const ep = settings?.baseUrl?.trim() || '';
-  if (ep) {
+  if (ep && (isLocalHttpEndpoint(ep) || hasCustomKey)) {
     return { id: 'custom', kind: 'http', label: '云端模型', connected: true, endpoint: ep };
   }
   return { id: 'none', kind: 'none', label: '未连接', connected: false, endpoint: '' };
@@ -221,8 +239,9 @@ export function providerSupportsImages(prov: {
 }
 
 function recalcScanTotals(scan: ScanResult): ScanResult {
+  // 一键清理总计仅统计 sys / app / lnk（不包含独立页面「AI 推荐」），避免顶部数字与侧栏错位
   const junkItems = scan.categories
-    .filter((c) => c.group === 1 && !LOCKED_CATS.has(c.id))
+    .filter((c) => c.group === 1 && c.id !== 'agent' && !LOCKED_CATS.has(c.id))
     .flatMap((c) => c.items)
     .filter((it) => !it.pending);
   const totalMb = junkItems.reduce((s, it) => s + it.mb, 0);
@@ -234,7 +253,7 @@ function mergeProposalsIntoScan(
   curScan: ScanResult | null,
   curChecked: Record<string, boolean>,
   proposals: Proposal[],
-): { scan: ScanResult; checked: Record<string, boolean> } {
+): { scan: ScanResult; checked: Record<string, boolean>; addedCount: number } {
   const baseScan: ScanResult = curScan ?? {
     categories: [],
     totalMb: 0,
@@ -244,28 +263,45 @@ function mergeProposalsIntoScan(
     truncated: false,
   };
   const existing = baseScan.categories.find((c) => c.id === 'agent')?.items ?? [];
-  const seen = new Set(existing.map((x) => x.path.toLowerCase()));
-  const merged = [
-    ...existing,
-    ...proposals
-      .filter((p) => !seen.has(p.path.toLowerCase()))
-      .map((p) => ({
-        id: p.id,
-        cat: 'agent',
-        name: p.name,
-        tot: p.tot,
-        mb: p.mb,
-        files: p.files,
-        risk: p.risk,
-        path: p.path,
-        acc: '—',
-        lock: '展开后实时检测',
-        why: p.why,
-        defaultOn: false,
-        pending: false,
-        source: 'agent' as const,
-      })),
-  ];
+  const checked = { ...curChecked };
+  const merged = existing.map((it) => ({ ...it }));
+  const indexByPath = new Map<string, number>();
+  merged.forEach((x, idx) => indexByPath.set(x.path.toLowerCase(), idx));
+  let addedCount = 0;
+
+  for (const p of proposals) {
+    const key = p.path.toLowerCase();
+    const freshItem: ScanItem = {
+      id: p.id,
+      cat: 'agent',
+      name: p.name,
+      tot: p.tot,
+      mb: p.mb,
+      files: p.files,
+      risk: p.risk,
+      path: p.path,
+      acc: '—',
+      lock: '展开后实时检测',
+      why: p.why,
+      defaultOn: false,
+      pending: false,
+      source: 'agent' as const,
+    };
+    const hitIdx = indexByPath.get(key);
+    if (hitIdx !== undefined) {
+      // 后端同路径覆盖了新 ID，前端同步更新为最新 ID 与体积，避免清理时快照 ID 失配报错
+      const oldId = merged[hitIdx].id;
+      if (oldId !== p.id) {
+        delete checked[oldId];
+      }
+      merged[hitIdx] = freshItem;
+    } else {
+      indexByPath.set(key, merged.length);
+      merged.push(freshItem);
+      addedCount += 1;
+    }
+    delete checked[p.id];
+  }
   const agentCat = {
     id: 'agent',
     name: 'AI 推荐',
@@ -277,9 +313,7 @@ function mergeProposalsIntoScan(
   const idx = rest.findIndex((c) => c.group === 2);
   const categories =
     idx >= 0 ? [...rest.slice(0, idx), agentCat, ...rest.slice(idx)] : [...rest, agentCat];
-  const checked = { ...curChecked };
-  for (const p of proposals) delete checked[p.id];
-  return { scan: recalcScanTotals({ ...baseScan, categories }), checked };
+  return { scan: recalcScanTotals({ ...baseScan, categories }), checked, addedCount };
 }
 
 export interface ChatEntry {
@@ -312,9 +346,10 @@ interface State {
   deepProgress: ScanProgress;
   deepError: string | null;
   deepChecked: Record<string, boolean>;
+  deepUnlocked: Record<string, boolean>;
   deepAgeDays: DeepAgeFilter;
   deepDeleteMode: 'recycle' | 'permanent';
-  cleanSource: 'quick' | 'deep';
+  cleanSource: 'quick' | 'agent' | 'deep';
   checked: Record<string, boolean>;
   open: Record<string, boolean>;
   settings: Settings | null;
@@ -335,9 +370,11 @@ interface State {
   activeTool: string | null;
   activeStatus: string | null;
   unreadProposals: number;
+  chatCollapsed: boolean;
   sheet: boolean;
   pendingQueuedItems: ScanItem[] | null;
   planning: boolean;
+  planProgress: PlanProgress | null;
   plan: Plan | null;
   cleaning: boolean;
   cleanProgress: CleanProgress | null;
@@ -347,12 +384,22 @@ interface State {
   cleanItemStats: Record<string, CleanItemStat>;
   lastClean: LastCleanSummary | null;
   isElevated: boolean;
+  appVersion: string;
+  updateInfo: UpdateCheckResult | null;
+  checkingUpdate: boolean;
+  applyingUpdate: boolean;
+  updateProg: UpdateProgress | null;
+  updateErr: string | null;
+  lastUpdateCheckAt: number;
   journal: JournalEntry[];
   toast: string | null;
   error: string | null;
 
   init: () => Promise<void>;
   relaunchAdmin: () => Promise<void>;
+  checkForUpdates: (opts?: { silent?: boolean; mirrorOverride?: string }) => Promise<UpdateCheckResult | null>;
+  applyUpdate: (mirrorOverride?: string) => Promise<void>;
+  maybeAutoCheckUpdates: () => Promise<void>;
   refreshDisks: () => Promise<void>;
   refreshMem: () => Promise<void>;
   refreshApps: () => Promise<void>;
@@ -360,19 +407,24 @@ interface State {
   startScan: () => Promise<void>;
   startDeepScan: () => Promise<void>;
   toggleDeep: (id: string) => void;
+  toggleDeepUnlock: (id: string) => void;
   toggleAllDeepVisible: (ids: string[], on: boolean) => void;
-  selectDeepSafeOnly: () => void;
+  selectDeepSafeOnly: (scopeDrive?: string) => void;
+  selectAgentSafeOnly: () => void;
   clearDeepChecked: () => void;
   setDeepAgeDays: (days: DeepAgeFilter) => void;
   setDeepDeleteMode: (mode: 'recycle' | 'permanent') => void;
-  openDeepConfirm: () => Promise<void>;
+  openDeepConfirm: (modeOverride?: 'recycle' | 'permanent') => Promise<void>;
   setCat: (c: NavSection) => void;
   toggle: (id: string) => void;
   toggleAllInCat: (catId: string, on: boolean) => void;
   toggleOpen: (id: string) => void;
   resetDefault: () => void;
   setSheet: (v: boolean) => void;
+  cancelPlan: () => void;
   openConfirm: (modeOverride?: 'recycle' | 'permanent') => Promise<void>;
+  replanAfterCloseApps: () => Promise<void>;
+  switchPlanDeleteMode: (mode: 'recycle' | 'permanent') => Promise<void>;
   replanPendingAsRecycle: () => Promise<void>;
   handleCleanProgress: (p: CleanProgress) => void;
   startClean: (acknowledged: boolean) => Promise<void>;
@@ -383,6 +435,8 @@ interface State {
   sendChat: (text: string, images?: string[]) => Promise<void>;
   stopChat: () => void;
   clearChat: () => void;
+  setChatCollapsed: (v: boolean) => void;
+  toggleChatCollapsed: () => void;
   extractProposalsForMessage: (msgId: string) => Promise<void>;
   clearAgentProposals: () => void;
   saveSettings: (s: Settings) => Promise<Settings>;
@@ -411,7 +465,7 @@ export function deepItemMetrics(
   item: DeepCleanItem,
   ageDays: DeepAgeFilter,
 ): { bytes: number; mb: number; files: number; sizeText: string } {
-  if (item.kind === 'chat_media' && item.ageBuckets) {
+  if ((item.kind === 'chat_media' || item.kind === 'ai_data') && item.ageBuckets) {
     const b = item.ageBuckets;
     const bytes =
       ageDays === 90
@@ -456,7 +510,14 @@ function recalcDeepTotals(ds: DeepScanResult): DeepScanResult {
       protectedDbMb += it.mb;
     } else {
       totalCleanableMb += it.mb;
-      if (it.kind === 'chat_media') chatMediaMb += it.mb;
+      if (
+        it.kind === 'chat_media' ||
+        it.kind === 'chat_db' ||
+        it.kind === 'ai_data' ||
+        it.kind === 'model_cache' ||
+        it.kind === 'web_data'
+      )
+        chatMediaMb += it.mb;
       else if (it.kind === 'big_file' || it.kind === 'installer') bigFilesMb += it.mb;
       else safeCacheMb += it.mb;
     }
@@ -466,7 +527,14 @@ function recalcDeepTotals(ds: DeepScanResult): DeepScanResult {
       if (it.readOnly) dm.protectedDbMb += it.mb;
       else {
         dm.cleanableMb += it.mb;
-        if (it.kind === 'chat_media') dm.mediaMb += it.mb;
+        if (
+          it.kind === 'chat_media' ||
+          it.kind === 'chat_db' ||
+          it.kind === 'ai_data' ||
+          it.kind === 'model_cache' ||
+          it.kind === 'web_data'
+        )
+          dm.mediaMb += it.mb;
         else if (it.kind === 'big_file' || it.kind === 'installer') dm.bigMb += it.mb;
         else dm.safeMb += it.mb;
       }
@@ -518,14 +586,19 @@ function defaultChecked(scan: ScanResult | null): Record<string, boolean> {
   return m;
 }
 
-function collectCheckedItems(s: {
-  scan: ScanResult | null;
-  checked: Record<string, boolean>;
-}): ScanItem[] {
+function collectCheckedItems(
+  s: {
+    scan: ScanResult | null;
+    checked: Record<string, boolean>;
+  },
+  scope: 'quick' | 'agent' = 'quick',
+): ScanItem[] {
   const out: ScanItem[] = [];
   if (!s.scan) return out;
   for (const c of s.scan.categories) {
     if (LOCKED_CATS.has(c.id)) continue;
+    if (scope === 'agent' && c.id !== 'agent') continue;
+    if (scope === 'quick' && !QUICK_CLEAN_CATS.has(c.id)) continue;
     for (const i of c.items) {
       if (s.checked[i.id] && !i.pending) {
         out.push(i);
@@ -561,6 +634,7 @@ let chatSeq = 0;
 let extractSeq = 0;
 let cleaningLock = false;
 let userPickedCatDuringClean = false;
+let lastAutoUpdateFailAt = 0;
 
 const WELCOME_CHAT: ChatEntry = {
   id: 'welcome',
@@ -581,6 +655,7 @@ export const useStore = create<State>((set, get) => ({
   deepProgress: { done: 0, total: 1, name: '' },
   deepError: null,
   deepChecked: {},
+  deepUnlocked: {},
   deepAgeDays: 0,
   deepDeleteMode: 'recycle',
   cleanSource: 'quick',
@@ -604,9 +679,17 @@ export const useStore = create<State>((set, get) => ({
   activeTool: null,
   activeStatus: null,
   unreadProposals: 0,
+  chatCollapsed: (() => {
+    try {
+      return typeof window !== 'undefined' && window.localStorage.getItem('cleaner.chatCollapsed') === '1';
+    } catch {
+      return false;
+    }
+  })(),
   sheet: false,
   pendingQueuedItems: null,
   planning: false,
+  planProgress: null,
   plan: null,
   cleaning: false,
   cleanProgress: null,
@@ -616,16 +699,24 @@ export const useStore = create<State>((set, get) => ({
   cleanItemStats: {},
   lastClean: null,
   isElevated: false,
+  appVersion: '0.7.2',
+  updateInfo: null,
+  checkingUpdate: false,
+  applyingUpdate: false,
+  updateProg: null,
+  updateErr: null,
+  lastUpdateCheckAt: 0,
   journal: [],
   toast: null,
   error: null,
 
   async init() {
     try {
-      const [settings, disks, isElevated] = await Promise.all([
+      const [settings, disks, isElevated, appMeta] = await Promise.all([
         api.getSettings(),
         api.disks().catch(() => [] as DiskInfo[]),
         api.isElevated().catch(() => false),
+        api.getAppMeta().catch(() => ({ version: '0.7.2', justUpdated: false, installKind: 'portable' })),
       ]);
       const theme = normalizeTheme(settings.theme);
       applySkinToRoot(theme);
@@ -633,12 +724,20 @@ export const useStore = create<State>((set, get) => ({
         settings: {
           ...settings,
           customRules: settings.customRules ?? [],
+          autoCheckUpdates: settings.autoCheckUpdates ?? true,
+          lastUpdateCheckAt: settings.lastUpdateCheckAt ?? 0,
           theme,
         },
+        deepDeleteMode: settings.deleteMode === 'permanent' ? 'permanent' : 'recycle',
         theme,
         disks,
         isElevated,
+        appVersion: appMeta.version || '0.7.2',
+        lastUpdateCheckAt: settings.lastUpdateCheckAt ?? 0,
       });
+      if (appMeta.justUpdated) {
+        get().toast_(`已成功升级至 Cleara v${appMeta.version}`);
+      }
     } catch (e) {
       api.log(`init failed: ${String(e)}`);
       applySkinToRoot('frost-light');
@@ -661,6 +760,87 @@ export const useStore = create<State>((set, get) => ({
       const msg = String(e);
       get().toast_(msg.includes('开发模式') ? msg : '已取消管理员授权');
     }
+  },
+
+  async checkForUpdates(opts) {
+    const silent = !!opts?.silent;
+    if (get().checkingUpdate || get().applyingUpdate) return null;
+    set({
+      checkingUpdate: true,
+      updateErr: silent ? get().updateErr : null,
+      updateProg: silent ? get().updateProg : null,
+    });
+    try {
+      const mirror = opts?.mirrorOverride?.trim() || get().settings?.updateMirrorUrl?.trim() || undefined;
+      const res = await api.checkUpdate(mirror);
+      const nowSec = Math.floor(Date.now() / 1000);
+      const prevSettings = get().settings;
+      set({
+        updateInfo: res,
+        updateErr: null,
+        lastUpdateCheckAt: nowSec,
+        appVersion: res.currentVersion || get().appVersion,
+        settings: prevSettings ? { ...prevSettings, lastUpdateCheckAt: nowSec } : prevSettings,
+      });
+      if (res.hasUpdate) {
+        get().toast_(
+          silent
+            ? `发现新版本 ${res.tag}，点击右上角「新版 ${res.tag}」即可一键升级`
+            : `发现新版本 ${res.tag}（${res.sourceLabel}）`,
+        );
+      } else if (!silent) {
+        get().toast_(`当前已是最新版本 v${res.currentVersion}`);
+      }
+      return res;
+    } catch (e) {
+      if (!silent) {
+        set({ updateErr: String(e) });
+      } else {
+        lastAutoUpdateFailAt = Math.floor(Date.now() / 1000);
+        api.log(`auto check update skipped/failed: ${String(e)}`);
+      }
+      return null;
+    } finally {
+      set({ checkingUpdate: false });
+    }
+  },
+
+  async applyUpdate(mirrorOverride) {
+    const info = get().updateInfo;
+    if (!info || !info.downloadUrl || get().applyingUpdate) return;
+    set({
+      applyingUpdate: true,
+      updateErr: null,
+      updateProg: { phase: 'downloading', downloadedBytes: 0, totalBytes: info.sizeBytes, percent: 0 },
+    });
+    try {
+      const res = await api.downloadAndApplyUpdate({
+        downloadUrl: info.downloadUrl,
+        expectedSha256: info.sha256,
+        fileName: info.fileName,
+        installKind: info.installKind,
+        mirrorOverride: mirrorOverride?.trim() || get().settings?.updateMirrorUrl?.trim() || undefined,
+      });
+      get().toast_(res.message);
+    } catch (e) {
+      set({ updateErr: String(e), updateProg: null });
+    } finally {
+      set({ applyingUpdate: false });
+    }
+  },
+
+  async maybeAutoCheckUpdates() {
+    const st = get();
+    if (!st.settings) return;
+    if (st.settings.autoCheckUpdates === false) return;
+    if (st.checkingUpdate || st.applyingUpdate) return;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const lastSec = st.lastUpdateCheckAt || st.settings.lastUpdateCheckAt || 0;
+    const INTERVAL_SECS = 24 * 60 * 60;
+    const FAIL_COOLDOWN_SECS = 30 * 60;
+    if (lastSec > 0 && nowSec - lastSec < INTERVAL_SECS) return;
+    if (lastAutoUpdateFailAt > 0 && nowSec - lastAutoUpdateFailAt < FAIL_COOLDOWN_SECS) return;
+    await get().checkForUpdates({ silent: true });
   },
 
   async refreshDisks() {
@@ -745,6 +925,7 @@ export const useStore = create<State>((set, get) => ({
         deepScan: res,
         deepScanning: false,
         deepChecked: initChecked,
+        deepUnlocked: {},
         deepError: null,
       });
       void get().refreshDisks();
@@ -757,11 +938,28 @@ export const useStore = create<State>((set, get) => ({
 
   toggleDeep(id) {
     const it = get().deepScan?.items.find((x) => x.id === id);
-    if (!it || it.readOnly) return;
+    if (!it) return;
+    if (it.readOnly && !get().deepUnlocked[id]) return;
     const next = { ...get().deepChecked };
     if (next[id]) delete next[id];
     else next[id] = true;
     set({ deepChecked: next });
+  },
+
+  toggleDeepUnlock(id) {
+    const it = get().deepScan?.items.find((x) => x.id === id);
+    if (!it || !it.readOnly) return;
+    const nextUnlocked = { ...get().deepUnlocked };
+    const nextChecked = { ...get().deepChecked };
+    if (nextUnlocked[id]) {
+      delete nextUnlocked[id];
+      delete nextChecked[id];
+      set({ deepUnlocked: nextUnlocked, deepChecked: nextChecked });
+    } else {
+      nextUnlocked[id] = true;
+      set({ deepUnlocked: nextUnlocked });
+      get().toast_(`已临时解锁「${it.name}」，确认无误后可手动勾选清理`);
+    }
   },
 
   toggleAllDeepVisible(ids, on) {
@@ -776,13 +974,15 @@ export const useStore = create<State>((set, get) => ({
     set({ deepChecked: next });
   },
 
-  selectDeepSafeOnly() {
+  selectDeepSafeOnly(scopeDrive?: string) {
     const ds = get().deepScan;
     if (!ds) return;
+    const normScope = scopeDrive && scopeDrive !== 'ALL' ? scopeDrive.toUpperCase() : null;
     const next: Record<string, boolean> = {};
     let cnt = 0;
     let totalMb = 0;
     for (const it of ds.items) {
+      if (normScope && it.drive.toUpperCase() !== normScope) continue;
       if (!it.readOnly && it.kind === 'cache' && (it.risk === 'safe' || it.risk === 'suggest')) {
         next[it.id] = true;
         cnt += 1;
@@ -790,10 +990,35 @@ export const useStore = create<State>((set, get) => ({
       }
     }
     set({ deepChecked: next });
+    const scopeLabel = normScope ? `${normScope.replace(/:$/, '')} 盘` : '全部';
     get().toast_(
       cnt > 0
-        ? `已一键勾选 ${cnt} 项安全与建议缓存（约 ${fmtSize(totalMb)}，未勾聊天图片文件与大文件）`
-        : '当前没有可勾选的纯软件缓存',
+        ? `已一键勾选 ${scopeLabel} ${cnt} 项安全与建议缓存（约 ${fmtSize(totalMb)}，未勾聊天记录、网页离线数据与大文件）`
+        : `${scopeLabel}当前没有可勾选的纯软件缓存`,
+    );
+  },
+
+  selectAgentSafeOnly() {
+    const agentCat = get().scan?.categories.find((c) => c.id === 'agent');
+    if (!agentCat) return;
+    const next = { ...get().checked };
+    let cnt = 0;
+    let totalMb = 0;
+    for (const it of agentCat.items) {
+      if (it.pending) continue;
+      if (it.risk === 'safe' || it.risk === 'suggest') {
+        next[it.id] = true;
+        cnt += 1;
+        totalMb += it.mb;
+      } else {
+        delete next[it.id];
+      }
+    }
+    set({ checked: next });
+    get().toast_(
+      cnt > 0
+        ? `已勾选 ${cnt} 项放心/建议清理项（约 ${fmtSize(totalMb)}，谨慎项仍留给你单独核对）`
+        : '当前 AI 推荐均为需谨慎核对项，请逐项确认后勾选',
     );
   },
 
@@ -809,14 +1034,16 @@ export const useStore = create<State>((set, get) => ({
     set({ deepDeleteMode: mode });
   },
 
-  async openDeepConfirm() {
+  async openDeepConfirm(modeOverride) {
     if (get().planning || get().cleaning || get().deepScanning) return;
     const ds = get().deepScan;
     if (!ds) return;
     const ageDays = get().deepAgeDays;
     const checkedMap = get().deepChecked;
+    const unlockedMap = get().deepUnlocked;
     const selectedDeep = ds.items.filter((it) => {
-      if (!checkedMap[it.id] || it.readOnly) return false;
+      if (!checkedMap[it.id]) return false;
+      if (it.readOnly && !unlockedMap[it.id]) return false;
       const m = deepItemMetrics(it, ageDays);
       return m.files > 0 && m.bytes > 0;
     });
@@ -824,19 +1051,35 @@ export const useStore = create<State>((set, get) => ({
       get().toast_('当前所选条目在所选时间范围内没有可清理文件');
       return;
     }
-    const jobItems: JobItem[] = selectedDeep.map((it) => ({
-      id: it.id,
-      name: it.name,
-      cat: it.kind === 'chat_media' ? 'deep_media' : 'deep',
-      path: it.path,
-      minAgeDays: it.kind === 'chat_media' ? ageDays : 0,
-    }));
-    const pendingAsScan: ScanItem[] = selectedDeep.map((it) => {
-      const m = deepItemMetrics(it, ageDays);
+    const jobItems: JobItem[] = selectedDeep.map((it) => {
+      const supportsAge = it.kind === 'chat_media' || it.kind === 'ai_data';
       return {
         id: it.id,
-        cat: it.kind === 'chat_media' ? 'deep_media' : 'deep',
-        name: it.kind === 'chat_media' && ageDays > 0 ? `${it.name}（${ageDays} 天前）` : it.name,
+        name: it.name,
+        cat: supportsAge ? 'deep_media' : 'deep',
+        path: it.path,
+        minAgeDays: supportsAge ? ageDays : 0,
+        allowLocked: !!(it.readOnly && unlockedMap[it.id]),
+      };
+    });
+    const pendingAsScan: ScanItem[] = selectedDeep.map((it) => {
+      const m = deepItemMetrics(it, ageDays);
+      const supportsAge = it.kind === 'chat_media' || it.kind === 'ai_data';
+      return {
+        id: it.id,
+        cat:
+          it.kind === 'chat_media'
+            ? 'deep_media'
+            : it.kind === 'chat_db'
+              ? 'deep_chat_db'
+              : it.kind === 'ai_data'
+                ? 'deep_ai_data'
+                : it.kind === 'model_cache'
+                  ? 'deep_model_cache'
+                  : it.readOnly
+                    ? 'deep_locked'
+                    : 'deep',
+        name: supportsAge && ageDays > 0 ? `${it.name}（${ageDays} 天前）` : it.name,
         tot: m.sizeText,
         mb: m.mb,
         files: m.files,
@@ -849,13 +1092,20 @@ export const useStore = create<State>((set, get) => ({
         pending: false,
       };
     });
-    const mode = get().deepDeleteMode;
+    const mode = modeOverride ?? get().settings?.deleteMode ?? get().deepDeleteMode;
     const mySeq = ++planSeq;
     set({
       sheet: false,
       cleanSource: 'deep',
       pendingQueuedItems: pendingAsScan,
       planning: true,
+      planProgress: {
+        doneItems: 0,
+        totalItems: jobItems.length,
+        itemName: jobItems[0]?.name ?? '准备核对',
+        files: 0,
+        bytes: 0,
+      },
       plan: null,
       error: null,
     });
@@ -863,17 +1113,20 @@ export const useStore = create<State>((set, get) => ({
       const plan = await api.planCleanup(jobItems, mode);
       if (mySeq !== planSeq) return;
       if (plan.files === 0 || !plan.planId) {
-        set({ planning: false, plan: null, pendingQueuedItems: null });
+        set({ planning: false, planProgress: null, plan: null, pendingQueuedItems: null });
         const reason = plan.blocked.length > 0 ? plan.blocked[0][1] : '所选项目当前已无需清理';
         get().toast_(reason);
         return;
       }
       // 深度清理始终弹出确认核对窗，让用户看清文件数、空间与回收站/彻底删除模式后再执行
-      set({ plan, planning: false, sheet: true });
+      set({ plan, planning: false, planProgress: null, sheet: true });
     } catch (e) {
       if (mySeq !== planSeq) return;
-      set({ planning: false, plan: null, pendingQueuedItems: null });
-      get().toast_(`核对失败：${String(e)}`);
+      set({ planning: false, planProgress: null, plan: null, pendingQueuedItems: null });
+      const msg = String(e);
+      if (!msg.includes('已取消')) {
+        get().toast_(`核对失败：${msg}`);
+      }
     }
   },
 
@@ -918,7 +1171,18 @@ export const useStore = create<State>((set, get) => ({
   },
 
   resetDefault() {
-    set({ checked: defaultChecked(get().scan) });
+    const scan = get().scan;
+    const next = { ...get().checked };
+    if (scan) {
+      for (const c of scan.categories) {
+        if (!QUICK_CLEAN_CATS.has(c.id)) continue;
+        for (const i of c.items) {
+          if (i.defaultOn && !i.pending) next[i.id] = true;
+          else delete next[i.id];
+        }
+      }
+    }
+    set({ checked: next });
     get().toast_('已恢复默认推荐勾选（不影响聊天记录与重要文件）');
   },
 
@@ -927,14 +1191,29 @@ export const useStore = create<State>((set, get) => ({
     set({
       sheet: v,
       planning: v ? get().planning : false,
+      planProgress: v ? get().planProgress : null,
       plan: v ? get().plan : null,
       pendingQueuedItems: v ? get().pendingQueuedItems : null,
     });
   },
 
+  cancelPlan() {
+    if (!get().planning) return;
+    planSeq++;
+    void api.cancelPlan();
+    set({
+      planning: false,
+      planProgress: null,
+      plan: null,
+      pendingQueuedItems: null,
+    });
+    get().toast_('已取消本次核对');
+  },
+
   async openConfirm(modeOverride) {
     if (get().planning || get().cleaning || get().scanning) return;
-    const selected = collectCheckedItems(get());
+    const scope: 'quick' | 'agent' = get().cat === 'agent' ? 'agent' : 'quick';
+    const selected = collectCheckedItems(get(), scope);
     if (selected.length === 0) return;
     const items: JobItem[] = selected.map((i) => ({
       id: i.id,
@@ -946,9 +1225,16 @@ export const useStore = create<State>((set, get) => ({
     const mySeq = ++planSeq;
     set({
       sheet: false,
-      cleanSource: 'quick',
+      cleanSource: scope,
       pendingQueuedItems: selected,
       planning: true,
+      planProgress: {
+        doneItems: 0,
+        totalItems: items.length,
+        itemName: items[0]?.name ?? '准备核对',
+        files: 0,
+        bytes: 0,
+      },
       plan: null,
       error: null,
     });
@@ -956,33 +1242,101 @@ export const useStore = create<State>((set, get) => ({
       const plan = await api.planCleanup(items, modeOverride ?? null);
       if (mySeq !== planSeq) return;
       if (plan.files === 0 || !plan.planId) {
-        set({ planning: false, plan: null, pendingQueuedItems: null });
+        set({ planning: false, planProgress: null, plan: null, pendingQueuedItems: null });
         const reason = plan.blocked.length > 0 ? plan.blocked[0][1] : '所选项目当前已无需清理';
         get().toast_(reason);
         return;
       }
-      const mustConfirm = hasRiskySelected || plan.requiresAck || plan.bigCount > 0;
+      const mustConfirm =
+        hasRiskySelected ||
+        plan.requiresAck ||
+        plan.bigCount > 0 ||
+        (plan.chatDbCount ?? 0) > 0 ||
+        (plan.aiDataCount ?? 0) > 0 ||
+        (plan.modelCacheCount ?? 0) > 0 ||
+        (plan.lockedUnlockCount ?? 0) > 0;
       if (mustConfirm) {
-        set({ plan, planning: false, sheet: true });
+        set({ plan, planning: false, planProgress: null, sheet: true });
       } else {
-        set({ plan, planning: false, sheet: false });
+        set({ plan, planning: false, planProgress: null, sheet: false });
         void get().startClean(false);
       }
     } catch (e) {
       if (mySeq !== planSeq) return;
-      set({ planning: false, plan: null, pendingQueuedItems: null });
-      get().toast_(`核对失败：${String(e)}`);
+      set({ planning: false, planProgress: null, plan: null, pendingQueuedItems: null });
+      const msg = String(e);
+      if (!msg.includes('已取消')) {
+        get().toast_(`核对失败：${msg}`);
+      }
+    }
+  },
+
+  async replanAfterCloseApps() {
+    const st = get();
+    if (!st.sheet || !st.plan || !st.pendingQueuedItems || st.planning || st.cleaning) return;
+    const mode = st.plan.deleteMode;
+    const ageDays = st.deepAgeDays;
+    const unlockedMap = st.deepUnlocked;
+    const items: JobItem[] = st.pendingQueuedItems.map((it) => {
+      const isDeep =
+        it.cat === 'deep' ||
+        it.cat === 'deep_media' ||
+        it.cat === 'deep_chat_db' ||
+        it.cat === 'deep_ai_data' ||
+        it.cat === 'deep_model_cache' ||
+        it.cat === 'deep_locked';
+      const supportsAge = it.cat === 'deep_media' || it.cat === 'deep_ai_data';
+      return {
+        id: it.id,
+        name: it.name,
+        cat: isDeep ? (supportsAge ? 'deep_media' : 'deep') : it.cat,
+        path: it.path,
+        minAgeDays: supportsAge ? ageDays : 0,
+        allowLocked: it.cat === 'deep_locked' ? !!unlockedMap[it.id] : false,
+      };
+    });
+    const mySeq = ++planSeq;
+    set({ planning: true, error: null });
+    try {
+      const freshPlan = await api.planCleanup(items, mode);
+      if (mySeq !== planSeq) return;
+      if (freshPlan.files === 0 || !freshPlan.planId) {
+        set({
+          planning: false,
+          sheet: false,
+          plan: null,
+          pendingQueuedItems: null,
+        });
+        get().toast_('占用程序关闭后，当前所选项目已无需清理');
+        return;
+      }
+      set({ plan: freshPlan, planning: false });
+    } catch (e) {
+      if (mySeq !== planSeq) return;
+      set({ planning: false });
+      get().toast_(`重新核对失败：${String(e)}`);
+    }
+  },
+
+  async switchPlanDeleteMode(mode) {
+    const cur = get().plan;
+    if (!cur || !cur.planId || get().planning || get().cleaning) return;
+    if (cur.deleteMode === mode) return;
+    try {
+      const updated = await api.setPlanDeleteMode(cur.planId, mode);
+      set({ plan: updated });
+      get().toast_(
+        mode === 'recycle'
+          ? '已切换为「移入回收站」（删除后可随时还原）'
+          : '已切换为「彻底删除」（立即释放磁盘空间）',
+      );
+    } catch (e) {
+      get().toast_(`切换清理方式失败：${String(e)}`);
     }
   },
 
   async replanPendingAsRecycle() {
-    if (get().planning || get().cleaning) return;
-    if (get().cleanSource === 'deep') {
-      set({ deepDeleteMode: 'recycle' });
-      await get().openDeepConfirm();
-    } else {
-      await get().openConfirm('recycle');
-    }
+    await get().switchPlanDeleteMode('recycle');
   },
 
   handleCleanProgress(p) {
@@ -1042,14 +1396,18 @@ export const useStore = create<State>((set, get) => ({
     window.clearTimeout(catFollowTimer);
     userPickedCatDuringClean = false;
 
+    const cFreeBeforeGb = get().disks.find((d) => d.drive.toUpperCase() === 'C:')?.freeGb;
     const queued = get().pendingQueuedItems ?? [];
     const queuedIds = queued.map((i) => i.id);
-    const isDeep = get().cleanSource === 'deep';
+    const source = get().cleanSource;
+    const isDeep = source === 'deep';
     const firstCat: NavSection = isDeep
       ? 'deep'
-      : queued.length > 0
-        ? normalizeNavCat(queued[0].cat as NavSection)
-        : normalizeNavCat(get().cat);
+      : source === 'agent'
+        ? 'agent'
+        : queued.length > 0
+          ? normalizeNavCat(queued[0].cat as NavSection)
+          : normalizeNavCat(get().cat);
 
     set({
       sheet: false,
@@ -1180,13 +1538,23 @@ export const useStore = create<State>((set, get) => ({
       const removedSet = new Set(completedQueuedIds);
       const nextChecked = { ...get().checked };
       const nextDeepChecked = { ...get().deepChecked };
+      const nextDeepUnlocked = { ...get().deepUnlocked };
       for (const id of [...completedQueuedIds, ...Array.from(partialRemainMap.keys())]) {
         delete nextChecked[id];
         delete nextDeepChecked[id];
+        delete nextDeepUnlocked[id];
       }
 
       const fullyCleanedRoots: string[] = [];
       let nextScan = curScan;
+      const lockRemainHint =
+        result.skippedInUse > 0
+          ? result.lockedBy.length > 0
+            ? `部分文件正被 ${result.lockedBy.slice(0, 3).join('、')} 占用，已跳过`
+            : '部分文件正被程序使用，已跳过'
+          : result.skippedNoPermission > 0
+            ? '部分文件受系统权限保护，已跳过'
+            : '部分文件在清理前发生变动，已安全跳过';
       if (curScan && !isDeep) {
         const categories = curScan.categories.map((c) => {
           if (LOCKED_CATS.has(c.id)) return c;
@@ -1206,7 +1574,7 @@ export const useStore = create<State>((set, get) => ({
                 mb: part.remMb,
                 files: part.remFiles,
                 tot: fmtSize(part.remMb),
-                lock: '部分文件正被程序使用，已跳过',
+                lock: lockRemainHint,
               });
               continue;
             }
@@ -1222,25 +1590,52 @@ export const useStore = create<State>((set, get) => ({
         const ageDays = get().deepAgeDays;
         const nextItems = curDeep.items
           .map((it) => {
+            const supportsAge = it.kind === 'chat_media' || it.kind === 'ai_data';
             const part = partialRemainMap.get(it.id);
-            if (part && !(it.kind === 'chat_media' && ageDays > 0 && it.ageBuckets)) {
+            if (part) {
               const nextBuckets = it.ageBuckets
                 ? {
                     ...it.ageBuckets,
                     allBytes: Math.max(0, it.ageBuckets.allBytes - part.freedBytes),
                     allFiles: Math.max(0, it.ageBuckets.allFiles - part.freedFiles),
+                    d90Bytes:
+                      supportsAge && ageDays > 0 && ageDays <= 90
+                        ? Math.max(0, it.ageBuckets.d90Bytes - part.freedBytes)
+                        : it.ageBuckets.d90Bytes,
+                    d90Files:
+                      supportsAge && ageDays > 0 && ageDays <= 90
+                        ? Math.max(0, it.ageBuckets.d90Files - part.freedFiles)
+                        : it.ageBuckets.d90Files,
+                    d180Bytes:
+                      supportsAge && ageDays > 0 && ageDays <= 180
+                        ? Math.max(0, it.ageBuckets.d180Bytes - part.freedBytes)
+                        : it.ageBuckets.d180Bytes,
+                    d180Files:
+                      supportsAge && ageDays > 0 && ageDays <= 180
+                        ? Math.max(0, it.ageBuckets.d180Files - part.freedFiles)
+                        : it.ageBuckets.d180Files,
+                    d365Bytes:
+                      supportsAge && ageDays > 0 && ageDays <= 365
+                        ? Math.max(0, it.ageBuckets.d365Bytes - part.freedBytes)
+                        : it.ageBuckets.d365Bytes,
+                    d365Files:
+                      supportsAge && ageDays > 0 && ageDays <= 365
+                        ? Math.max(0, it.ageBuckets.d365Files - part.freedFiles)
+                        : it.ageBuckets.d365Files,
                   }
                 : it.ageBuckets;
+              const remMb = nextBuckets ? nextBuckets.allBytes / 1_048_576 : part.remMb;
+              const remFiles = nextBuckets ? nextBuckets.allFiles : part.remFiles;
               return {
                 ...it,
-                mb: part.remMb,
-                files: part.remFiles,
-                tot: fmtSize(part.remMb),
+                mb: remMb,
+                files: Math.max(1, remFiles),
+                tot: fmtSize(remMb),
                 ageBuckets: nextBuckets,
               };
             }
             if (!removedSet.has(it.id)) return it;
-            if (it.kind === 'chat_media' && ageDays > 0 && it.ageBuckets) {
+            if (supportsAge && ageDays > 0 && it.ageBuckets) {
               const e = entryMap.get(it.id);
               const freedBytes = e?.bytes ?? 0;
               const freedFiles = e?.files ?? 0;
@@ -1268,7 +1663,7 @@ export const useStore = create<State>((set, get) => ({
                 ageBuckets: b,
               };
             }
-            if (it.kind !== 'chat_media' || ageDays === 0) {
+            if (!supportsAge || ageDays === 0) {
               for (const r of it.roots?.length ? it.roots : [it.path]) {
                 const nr = normCleanRoot(r);
                 if (nr.length >= 4 && !nr.includes(';') && !nr.includes(',')) {
@@ -1317,15 +1712,21 @@ export const useStore = create<State>((set, get) => ({
       window.clearTimeout(catFollowTimer);
       const nextCat = isDeep
         ? ('deep' as NavSection)
-        : !userPickedCatDuringClean &&
-            (nextScan?.categories.find((c) => c.id === 'sys')?.items.length ?? 0) === 0
-          ? ('sys' as NavSection)
-          : get().cat;
+        : source === 'agent'
+          ? ('agent' as NavSection)
+          : !userPickedCatDuringClean &&
+              (nextScan?.categories.find((c) => c.id === 'sys')?.items.length ?? 0) === 0
+            ? ('sys' as NavSection)
+            : get().cat;
+      const freshDisks = await api.disks().catch(() => null);
+      const cFreeAfterGb = freshDisks?.find((d) => d.drive.toUpperCase() === 'C:')?.freeGb;
       set({
+        ...(freshDisks ? { disks: freshDisks } : {}),
         scan: nextScan,
         deepScan: nextDeep,
         checked: nextChecked,
         deepChecked: nextDeepChecked,
+        deepUnlocked: nextDeepUnlocked,
         cat: nextCat,
         cleaning: false,
         plan: null,
@@ -1343,6 +1744,8 @@ export const useStore = create<State>((set, get) => ({
           skippedCount,
           failedItems: result.failed.slice(0, 10),
           lockedBy: result.lockedBy.slice(0, 6),
+          cFreeBeforeGb,
+          cFreeAfterGb,
           at: Date.now(),
         },
       });
@@ -1351,12 +1754,19 @@ export const useStore = create<State>((set, get) => ({
           result.lockedBy.length > 0 ? `（可能被 ${result.lockedBy.slice(0, 3).join('、')} 占用）` : '';
         get().toast_(`有 ${failedCount} 个文件未删掉${lockHint}，详见清理结果或历史记录`);
       } else if (partialRemainMap.size > 0 && skippedCount > 0) {
-        get().toast_(
-          `已释放 ${fmtBytes(result.deletedBytes)}；另有部分文件正被程序使用已安全跳过（关闭对应软件后可继续清理）`,
-        );
+        const verb = plan.deleteMode === 'recycle' ? '已移入回收站' : '已释放';
+        const skipReason =
+          result.skippedInUse > 0
+            ? result.lockedBy.length > 0
+              ? `另有文件正被 ${result.lockedBy.slice(0, 3).join('、')} 占用已安全跳过`
+              : '另有部分文件正被程序使用已安全跳过（关闭对应软件后可继续清理）'
+            : result.skippedNoPermission > 0
+              ? '另有部分文件受系统权限保护已安全跳过'
+              : '另有部分文件在清理前刚变动已安全跳过（重新核对即可继续）';
+        get().toast_(`${verb} ${fmtBytes(result.deletedBytes)}；${skipReason}`);
       }
       void get().loadJournal();
-      void get().refreshDisks();
+      if (!freshDisks) void get().refreshDisks();
     } catch (e) {
       resetInline();
       get().toast_(String(e));
@@ -1420,7 +1830,23 @@ export const useStore = create<State>((set, get) => ({
     void api.chatCancel(reqId);
   },
 
+  setChatCollapsed(v) {
+    set({ chatCollapsed: v });
+    try {
+      window.localStorage.setItem('cleaner.chatCollapsed', v ? '1' : '0');
+    } catch {
+      /* ignore */
+    }
+  },
+
+  toggleChatCollapsed() {
+    get().setChatCollapsed(!get().chatCollapsed);
+  },
+
   async sendChat(text, images = []) {
+    if (get().chatCollapsed) {
+      get().setChatCollapsed(false);
+    }
     const imgs = images.filter((u) => typeof u === 'string' && u.startsWith('data:image/')).slice(0, 4);
     const t =
       text.trim() ||
@@ -1478,6 +1904,7 @@ export const useStore = create<State>((set, get) => ({
       if (myChatSeq !== chatSeq) return;
       const proposals = r.proposals ?? [];
       const uninstallProposals = r.uninstallProposals ?? [];
+      let newlyAddedProposals = 0;
       set((st) => {
         let nextScan = st.scan;
         let nextChecked = st.checked;
@@ -1518,8 +1945,9 @@ export const useStore = create<State>((set, get) => ({
           const merged = mergeProposalsIntoScan(nextScan, nextChecked, proposals);
           nextScan = merged.scan;
           nextChecked = merged.checked;
+          newlyAddedProposals = merged.addedCount;
           if (nextScene === 'idle') nextScene = 'result';
-          unread = nextCat === 'agent' ? 0 : unread + proposals.length;
+          unread = nextCat === 'agent' ? 0 : unread + merged.addedCount;
         }
 
         return {
@@ -1554,7 +1982,11 @@ export const useStore = create<State>((set, get) => ({
         void get().refreshDisks();
       }
       if (proposals.length > 0) {
-        get().toast_(`AI 助手已加入 ${proposals.length} 条推荐（默认未勾选）`);
+        get().toast_(
+          newlyAddedProposals > 0
+            ? `已加入 ${newlyAddedProposals} 条到左侧「AI 推荐」（默认未勾选，点击查看）`
+            : `已更新左侧「AI 推荐」中的 ${proposals.length} 条建议（默认未勾选）`,
+        );
       }
     } catch (e) {
       if (myChatSeq !== chatSeq) return;
@@ -1690,6 +2122,7 @@ export const useStore = create<State>((set, get) => ({
     applySkinToRoot(theme);
     set((st) => ({
       settings: { ...saved, theme, customRules: saved.customRules ?? [] },
+      deepDeleteMode: saved.deleteMode === 'permanent' ? 'permanent' : 'recycle',
       theme,
       chat: providerChanged
         ? st.chat.map((m) => (m.images?.length ? { ...m, noForwardImages: true } : m))

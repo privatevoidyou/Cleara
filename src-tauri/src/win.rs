@@ -9,7 +9,11 @@ use std::ffi::OsString;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use windows::core::{Interface, HSTRING, PCWSTR};
+use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
 use windows::Win32::UI::Shell::{IShellLinkW, ShellExecuteExW, ShellLink, SHELLEXECUTEINFOW, SLGP_RAWPATH};
 use winreg::enums::*;
 use winreg::RegKey;
@@ -203,6 +207,297 @@ fn is_valid_wechat_v3_root(p: &Path) -> bool {
             .unwrap_or(false)
 }
 
+struct BlockingAppRule {
+    id: &'static str,
+    name: &'static str,
+    is_chat: bool,
+    path_hints: &'static [&'static str],
+    exes: &'static [&'static str],
+}
+
+const BLOCKING_APP_RULES: &[BlockingAppRule] = &[
+    BlockingAppRule {
+        id: "wechat",
+        name: "微信",
+        is_chat: true,
+        path_hints: &["wechat", "xwechat", "weixin"],
+        exes: &["wechat.exe", "weixin.exe", "wechatappex.exe", "wechatplayer.exe"],
+    },
+    BlockingAppRule {
+        id: "qq",
+        name: "QQ",
+        is_chat: true,
+        path_hints: &["tencent files", "\\qq\\", "\\qqnt\\", "qqguild", "\\tim\\"],
+        exes: &["qq.exe", "qqsc.exe", "tim.exe"],
+    },
+    BlockingAppRule {
+        id: "wxwork",
+        name: "企业微信",
+        is_chat: true,
+        path_hints: &["wxwork"],
+        exes: &["wxwork.exe", "wxworkweb.exe"],
+    },
+    BlockingAppRule {
+        id: "feishu",
+        name: "飞书",
+        is_chat: true,
+        path_hints: &["feishu", "larkshell", "\\lark\\"],
+        exes: &["feishu.exe", "lark.exe"],
+    },
+    BlockingAppRule {
+        id: "dingtalk",
+        name: "钉钉",
+        is_chat: true,
+        path_hints: &["dingtalk"],
+        exes: &["dingtalk.exe"],
+    },
+    BlockingAppRule {
+        id: "wemeet",
+        name: "腾讯会议",
+        is_chat: false,
+        path_hints: &["wemeet"],
+        exes: &["wemeetapp.exe", "wemeet.exe"],
+    },
+    BlockingAppRule {
+        id: "telegram",
+        name: "Telegram",
+        is_chat: true,
+        path_hints: &["telegram desktop"],
+        exes: &["telegram.exe"],
+    },
+    BlockingAppRule {
+        id: "discord",
+        name: "Discord",
+        is_chat: true,
+        path_hints: &["\\discord\\"],
+        exes: &["discord.exe"],
+    },
+    BlockingAppRule {
+        id: "edge",
+        name: "Microsoft Edge",
+        is_chat: false,
+        path_hints: &["\\microsoft\\edge\\"],
+        exes: &["msedge.exe"],
+    },
+    BlockingAppRule {
+        id: "chrome",
+        name: "Google Chrome",
+        is_chat: false,
+        path_hints: &["\\google\\chrome\\"],
+        exes: &["chrome.exe"],
+    },
+    BlockingAppRule {
+        id: "quark",
+        name: "夸克浏览器",
+        is_chat: false,
+        path_hints: &["\\quark\\"],
+        exes: &["quark.exe"],
+    },
+    BlockingAppRule {
+        id: "roxybrowser",
+        name: "RoxyBrowser",
+        is_chat: false,
+        path_hints: &["roxybrowser"],
+        exes: &["roxybrowser.exe"],
+    },
+    BlockingAppRule {
+        id: "brave",
+        name: "Brave 浏览器",
+        is_chat: false,
+        path_hints: &["brave-browser"],
+        exes: &["brave.exe"],
+    },
+    BlockingAppRule {
+        id: "firefox",
+        name: "Firefox",
+        is_chat: false,
+        path_hints: &["mozilla\\firefox"],
+        exes: &["firefox.exe"],
+    },
+    BlockingAppRule {
+        id: "wegame",
+        name: "WeGame",
+        is_chat: false,
+        path_hints: &["\\wegame\\"],
+        exes: &["wegame.exe", "tgp_daemon.exe", "rail.exe"],
+    },
+    BlockingAppRule {
+        id: "steam",
+        name: "Steam",
+        is_chat: false,
+        path_hints: &["\\steam\\"],
+        exes: &["steam.exe", "steamwebhelper.exe"],
+    },
+    BlockingAppRule {
+        id: "kugou",
+        name: "酷狗音乐",
+        is_chat: false,
+        path_hints: &["kugou"],
+        exes: &["kugou.exe"],
+    },
+    BlockingAppRule {
+        id: "cloudmusic",
+        name: "网易云音乐",
+        is_chat: false,
+        path_hints: &["cloudmusic"],
+        exes: &["cloudmusic.exe"],
+    },
+    BlockingAppRule {
+        id: "thunder",
+        name: "迅雷",
+        is_chat: false,
+        path_hints: &["thunder network", "\\thunder\\"],
+        exes: &["thunder.exe", "downloadsdkserver.exe"],
+    },
+    BlockingAppRule {
+        id: "jianying",
+        name: "剪映专业版",
+        is_chat: false,
+        path_hints: &["jianyingpro"],
+        exes: &["jianyingpro.exe"],
+    },
+    BlockingAppRule {
+        id: "baidunetdisk",
+        name: "百度网盘",
+        is_chat: false,
+        path_hints: &["baidunetdisk", "\\baidu\\"],
+        exes: &["baidunetdisk.exe", "baidunetdiskhost.exe"],
+    },
+    BlockingAppRule {
+        id: "notion",
+        name: "Notion",
+        is_chat: false,
+        path_hints: &["\\notion\\"],
+        exes: &["notion.exe"],
+    },
+    BlockingAppRule {
+        id: "wps",
+        name: "WPS Office",
+        is_chat: false,
+        path_hints: &["\\kingsoft\\"],
+        exes: &["wps.exe", "et.exe", "wpp.exe", "wpsoffice.exe"],
+    },
+];
+
+/// 仅允许通过确认清理弹窗一键关闭的已知桌面应用可执行文件名白名单（绝不含系统进程或 Cleara 自身）
+pub fn is_known_blocking_exe(exe_lower: &str) -> bool {
+    BLOCKING_APP_RULES
+        .iter()
+        .any(|r| r.exes.iter().any(|e| *e == exe_lower))
+}
+
+/// 根据本次清理涉及的路径，单次快照探测正在运行且可能占用这些目录/数据库的桌面软件（<1ms）
+pub fn detect_running_blocking_apps(
+    target_paths: &[String],
+    include_all_chat: bool,
+) -> Vec<crate::model::BlockingApp> {
+    let lower_paths: Vec<String> = target_paths
+        .iter()
+        .map(|p| p.replace('/', "\\").to_ascii_lowercase())
+        .collect();
+    let active_rules: Vec<&BlockingAppRule> = BLOCKING_APP_RULES
+        .iter()
+        .filter(|rule| {
+            (include_all_chat && rule.is_chat)
+                || lower_paths
+                    .iter()
+                    .any(|p| rule.path_hints.iter().any(|h| p.contains(h)))
+        })
+        .collect();
+    if active_rules.is_empty() {
+        return Vec::new();
+    }
+
+    let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return Vec::new();
+    };
+    struct HandleGuard(windows::Win32::Foundation::HANDLE);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+    let _g = HandleGuard(snap);
+    let mut pe = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut exe_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut ok = unsafe { Process32FirstW(snap, &mut pe).is_ok() };
+    while ok {
+        let len = pe.szExeFile.iter().position(|&c| c == 0).unwrap_or(pe.szExeFile.len());
+        let exe = String::from_utf16_lossy(&pe.szExeFile[..len]).to_ascii_lowercase();
+        *exe_counts.entry(exe).or_insert(0) += 1;
+        ok = unsafe { Process32NextW(snap, &mut pe).is_ok() };
+    }
+
+    let mut out = Vec::new();
+    for rule in active_rules {
+        let mut running_exes = Vec::new();
+        let mut total_pids = 0usize;
+        for &e in rule.exes {
+            if let Some(&cnt) = exe_counts.get(e) {
+                if cnt > 0 {
+                    running_exes.push(e.to_string());
+                    total_pids += cnt;
+                }
+            }
+        }
+        if total_pids > 0 {
+            out.push(crate::model::BlockingApp {
+                id: rule.id.to_string(),
+                name: rule.name.to_string(),
+                exe_names: rule.exes.iter().map(|s| s.to_string()).collect(),
+                pid_count: total_pids,
+            });
+        }
+    }
+    out
+}
+
+/// 快速探测当前正在运行的聊天软件（单次进程快照 <1ms），用于在清理聊天记录/媒体前提醒用户先退出防占用
+pub fn running_chat_app_names() -> Vec<String> {
+    let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return Vec::new();
+    };
+    struct HandleGuard(windows::Win32::Foundation::HANDLE);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+    let _g = HandleGuard(snap);
+    let mut pe = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut found: Vec<String> = Vec::new();
+    let mut ok = unsafe { Process32FirstW(snap, &mut pe).is_ok() };
+    while ok {
+        let len = pe.szExeFile.iter().position(|&c| c == 0).unwrap_or(pe.szExeFile.len());
+        let exe = String::from_utf16_lossy(&pe.szExeFile[..len]).to_ascii_lowercase();
+        let label = match exe.as_str() {
+            "wechat.exe" | "weixin.exe" => Some("微信"),
+            "qq.exe" | "qqsc.exe" | "tim.exe" => Some("QQ"),
+            "wxwork.exe" => Some("企业微信"),
+            "feishu.exe" | "lark.exe" => Some("飞书"),
+            "dingtalk.exe" => Some("钉钉"),
+            _ => None,
+        };
+        if let Some(lbl) = label {
+            if !found.iter().any(|x| x == lbl) {
+                found.push(lbl.to_string());
+            }
+        }
+        ok = unsafe { Process32NextW(snap, &mut pe).is_ok() };
+    }
+    found
+}
+
 fn is_valid_wechat_v4_root(p: &Path) -> bool {
     if !p.is_dir() || has_reparse_ancestor_or_self(p) {
         return false;
@@ -210,8 +505,82 @@ fn is_valid_wechat_v4_root(p: &Path) -> bool {
     p.join("all_users").is_dir()
         || std::fs::read_dir(p)
             .ok()
-            .map(|rd| rd.flatten().any(|e| e.path().join("db_storage").is_dir()))
+            .map(|rd| {
+                rd.flatten().any(|e| {
+                    let ep = e.path();
+                    ep.join("db_storage").is_dir() || ep.join("msg").is_dir()
+                })
+            })
             .unwrap_or(false)
+}
+
+/// 在系统盘非系统区与用户主目录下（深度 1～2 层）补扫自定义或历史遗留的聊天软件数据目录（如 C:\WeChat Files、C:\Tencent Files、C:\Users\me\Tencent Files）
+fn scan_system_drive_social_dirs(target_names: &[&str]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let sys_drv = std::env::var("SystemDrive")
+        .ok()
+        .filter(|s| s.len() == 2 && s.as_bytes()[1] == b':')
+        .unwrap_or_else(|| "C:".into())
+        .to_ascii_uppercase();
+    let mut roots_to_scan: Vec<(PathBuf, bool)> = vec![(PathBuf::from(format!("{}\\", sys_drv)), true)];
+    if let Ok(home) = std::env::var("USERPROFILE") {
+        let hp = PathBuf::from(home);
+        if hp.is_dir() && !has_reparse_ancestor_or_self(&hp) {
+            roots_to_scan.push((hp, false));
+        }
+    }
+    for (base, is_drive_root) in roots_to_scan {
+        if !base.is_dir() || has_reparse_ancestor_or_self(&base) {
+            continue;
+        }
+        let Ok(rd1) = std::fs::read_dir(&base) else { continue };
+        for e1 in rd1.flatten() {
+            let p1 = e1.path();
+            if is_reparse_point(&p1) || !p1.is_dir() {
+                continue;
+            }
+            let n1 = e1.file_name().to_string_lossy().to_ascii_lowercase();
+            if is_drive_root {
+                if matches!(
+                    n1.as_str(),
+                    "$recycle.bin"
+                        | "system volume information"
+                        | "windows"
+                        | "program files"
+                        | "program files (x86)"
+                        | "programdata"
+                        | "recovery"
+                        | "perflogs"
+                        | "efi"
+                        | "boot"
+                        | "users"
+                ) {
+                    continue;
+                }
+            } else if n1.starts_with('.')
+                || matches!(n1.as_str(), "appdata" | "onedrive" | "contacts" | "favorites" | "searches")
+            {
+                continue;
+            }
+            if target_names.iter().any(|t| n1 == *t) {
+                found.push(p1);
+                continue;
+            }
+            if let Ok(rd2) = std::fs::read_dir(&p1) {
+                for e2 in rd2.flatten().take(96) {
+                    let p2 = e2.path();
+                    if is_reparse_point(&p2) || !p2.is_dir() {
+                        continue;
+                    }
+                    let n2 = e2.file_name().to_string_lossy().to_ascii_lowercase();
+                    if target_names.iter().any(|t| n2 == *t) {
+                        found.push(p2);
+                    }
+                }
+            }
+        }
+    }
+    found
 }
 
 fn scan_non_system_drive_dirs(target_names: &[&str]) -> Vec<PathBuf> {
@@ -334,8 +703,11 @@ pub fn wechat_roots() -> (Vec<PathBuf>, Vec<PathBuf>) {
             }
         }
     }
-    // 跨全部固定非系统盘扫描自定义迁移的微信数据目录
-    for cand in scan_non_system_drive_dirs(&["wechat files", "xwechat_files"]) {
+    // 跨全部固定磁盘（含 C 盘自定义位置与非系统盘）扫描自定义或历史残留的微信数据目录
+    for cand in scan_system_drive_social_dirs(&["wechat files", "xwechat_files"])
+        .into_iter()
+        .chain(scan_non_system_drive_dirs(&["wechat files", "xwechat_files"]))
+    {
         if is_valid_wechat_v3_root(&cand) && seen.insert(canonical_key(&cand)) {
             v3_roots.push(cand);
         } else if is_valid_wechat_v4_root(&cand) && seen.insert(canonical_key(&cand)) {
@@ -359,13 +731,16 @@ fn is_valid_qq_root(p: &Path) -> bool {
                         && (ep.join("nt_qq").is_dir()
                             || ep.join("FileRecv").is_dir()
                             || ep.join("Image").is_dir()
-                            || ep.join("Msg3.0.db").is_file())
+                            || ep.join("Audio").is_dir()
+                            || ep.join("Video").is_dir()
+                            || ep.join("Msg3.0.db").is_file()
+                            || ep.join("Msg2.0.db").is_file())
                 })
             })
             .unwrap_or(false)
 }
 
-/// 跨盘符探测 QQ / QQNT 数据目录（Documents\Tencent Files、UserDataInfo.ini 与其他盘自定义目录）
+/// 跨盘符探测 QQ / QQNT 数据目录（Documents\Tencent Files、UserDataInfo.ini、注册表、C 盘自定义目录与其他盘目录）
 pub fn qq_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     let mut seen = HashSet::new();
@@ -384,8 +759,14 @@ pub fn qq_roots() -> Vec<PathBuf> {
     if let Some(ref d) = doc_dir {
         push_cand(d.join("Tencent Files"));
     }
+    let mut ini_candidates: Vec<PathBuf> = Vec::new();
     if let Ok(public_dir) = std::env::var("PUBLIC") {
-        let ini = PathBuf::from(public_dir).join(r"Documents\Tencent\QQ\UserDataInfo.ini");
+        ini_candidates.push(PathBuf::from(public_dir).join(r"Documents\Tencent\QQ\UserDataInfo.ini"));
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        ini_candidates.push(PathBuf::from(appdata).join(r"Tencent\QQ\UserDataInfo.ini"));
+    }
+    for ini in ini_candidates {
         if let Ok(bytes) = std::fs::read(&ini) {
             let txt = String::from_utf8_lossy(&bytes);
             for line in txt.lines() {
@@ -398,7 +779,22 @@ pub fn qq_roots() -> Vec<PathBuf> {
             }
         }
     }
-    for cand in scan_non_system_drive_dirs(&["tencent files"]) {
+    for reg_path in [r"Software\Tencent\QQ2009", r"Software\Tencent\QQNT"] {
+        if let Ok(hkcu) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(reg_path) {
+            for val_name in ["UserDataSavePath", "filesavepath", "DataPath"] {
+                if let Ok(loc) = hkcu.get_value::<String, _>(val_name) {
+                    let s = loc.trim();
+                    if s.len() >= 3 && s.as_bytes().get(1) == Some(&b':') {
+                        push_cand(PathBuf::from(s));
+                    }
+                }
+            }
+        }
+    }
+    for cand in scan_system_drive_social_dirs(&["tencent files"])
+        .into_iter()
+        .chain(scan_non_system_drive_dirs(&["tencent files"]))
+    {
         push_cand(cand);
     }
     roots
@@ -445,7 +841,10 @@ pub fn wxwork_roots() -> Vec<PathBuf> {
             }
         }
     }
-    for cand in scan_non_system_drive_dirs(&["wxwork"]) {
+    for cand in scan_system_drive_social_dirs(&["wxwork"])
+        .into_iter()
+        .chain(scan_non_system_drive_dirs(&["wxwork"]))
+    {
         push_cand(cand);
     }
     roots
@@ -468,7 +867,10 @@ pub fn feishu_roots() -> Vec<PathBuf> {
         push_if(PathBuf::from(&la).join("LarkShell"));
         push_if(PathBuf::from(&la).join("Feishu"));
     }
-    for cand in scan_non_system_drive_dirs(&["larkshell", "feishu"]) {
+    for cand in scan_system_drive_social_dirs(&["larkshell", "feishu"])
+        .into_iter()
+        .chain(scan_non_system_drive_dirs(&["larkshell", "feishu"]))
+    {
         push_if(cand);
     }
     roots
@@ -494,13 +896,157 @@ pub fn dingtalk_roots() -> Vec<PathBuf> {
     if let Some(ref d) = doc_dir {
         push_if(d.join("DingTalk"));
     }
-    for cand in scan_non_system_drive_dirs(&["dingtalk"]) {
+    for cand in scan_system_drive_social_dirs(&["dingtalk"])
+        .into_iter()
+        .chain(scan_non_system_drive_dirs(&["dingtalk"]))
+    {
         push_if(cand);
     }
     roots
 }
 
-fn steam_apps() -> Vec<AppInfo> {
+fn is_helper_exe_name(low: &str) -> bool {
+    low.starts_with("unins")
+        || low.starts_with("uninstall")
+        || low.contains("crashhandler")
+        || low.contains("crashreporter")
+        || low.contains("vcredist")
+        || low.contains("vc_redist")
+        || low.contains("dxsetup")
+        || low.contains("updater")
+        || low.contains("update.exe")
+        || low == "setup.exe"
+        || low == "msiexec.exe"
+}
+
+fn find_best_exe_in_dir(dir: &Path, app_name: &str) -> Option<String> {
+    if !dir.is_dir() || is_reparse_point(dir) {
+        return None;
+    }
+    let name_tokens: Vec<String> = app_name
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| s.len() >= 3)
+        .map(str::to_string)
+        .collect();
+    let mut best: Option<(i32, u64, String)> = None;
+    let mut scan_folder = |folder: &Path, bonus: i32| {
+        let Ok(rd) = std::fs::read_dir(folder) else { return };
+        for e in rd.flatten().take(48) {
+            let p = e.path();
+            if !p.is_file() || is_reparse_point(&p) {
+                continue;
+            }
+            let fname = e.file_name().to_string_lossy().to_string();
+            let low = fname.to_ascii_lowercase();
+            if !low.ends_with(".exe") {
+                continue;
+            }
+            let sz = e.metadata().map(|m| m.len()).unwrap_or(0);
+            let mut score = bonus;
+            if is_helper_exe_name(&low) {
+                score -= 100;
+            }
+            let stem = low.trim_end_matches(".exe");
+            if name_tokens.iter().any(|t| stem.contains(t)) {
+                score += 40;
+            }
+            let p_str = p.to_string_lossy().to_string();
+            let replace = match &best {
+                None => true,
+                Some((bs, bsz, _)) => score > *bs || (score == *bs && sz > *bsz),
+            };
+            if replace {
+                best = Some((score, sz, p_str));
+            }
+        }
+    };
+    scan_folder(dir, 20);
+    for sub in ["bin", "Application", "Binaries\\Win64", "Game"] {
+        let sp = dir.join(sub);
+        if sp.is_dir() && !is_reparse_point(&sp) {
+            scan_folder(&sp, 10);
+        }
+    }
+    best.map(|(_, _, p)| p)
+}
+
+fn classify_app_category(name: &str, publisher: &str, source: &str, loc: &str) -> &'static str {
+    if source == "steam" || source == "epic" {
+        return "game";
+    }
+    let text = format!(
+        "{} {} {}",
+        name.to_ascii_lowercase(),
+        publisher.to_ascii_lowercase(),
+        loc.to_ascii_lowercase()
+    );
+    if [
+        "wegame", "steam", "epic games", "riot games", "battle.net", "blizzard", "ubisoft",
+        "ea app", "origin", "mihoyo", "hoyoverse", "gog galaxy", "xbox", "league of legends",
+        "英雄联盟", "穿越火线", "crossfire", "原神", "崩坏", "绝区零", "鸣潮", "mumu",
+        "gameviewer", "uu远程", "uu加速器", "雷神加速器", "游戏", "minecraft", "roblox",
+    ]
+    .iter()
+    .any(|k| text.contains(k))
+    {
+        return "game";
+    }
+    if [
+        "visual c++", "redistributable", "windows software development kit", "windows sdk",
+        "windows driver kit", "webview2", "windows app runtime", ".net runtime",
+        ".net desktop runtime", "asp.net core", "directx", "vulkan", "physx", "nvidia",
+        "realtek", "intel(", "intel ", "amd ", "hp ", "hewlett-packard", "lenovo", "dell ",
+        "logitech", "lghub", "火绒", "huorong", "sysdiag", "360安全", "bonjour", "apple mobile",
+        "update health", "driver", "驱动", "安全卫士", "杀毒",
+    ]
+    .iter()
+    .any(|k| text.contains(k))
+    {
+        return "system";
+    }
+    if [
+        "wechat", "weixin", "微信", "qq", "tim", "feishu", "lark", "飞书", "dingtalk", "钉钉",
+        "wxwork", "企业微信", "discord", "slack", "telegram", "wemeet", "腾讯会议", "zoom",
+        "teams", "wps", "kingsoft", "microsoft office", "microsoft 365", "office ", "notion",
+        "obsidian", "gitmind", "xmind", "typora", "有道", "印象笔记", "foxmail", "outlook",
+    ]
+    .iter()
+    .any(|k| text.contains(k))
+    {
+        return "social";
+    }
+    if [
+        "edge", "chrome", "firefox", "brave", "opera", "vivaldi", "quark", "夸克", "roxybrowser",
+        "搜狗", "360极速", "360安全浏览器", "jianying", "剪映", "capcut", "adobe", "photoshop",
+        "premiere", "after effects", "potplayer", "vlc", "cloudmusic", "网易云", "qqmusic",
+        "qq音乐", "kugou", "酷狗", "bilibili", "哔哩哔哩", "douyin", "抖音", "iqiyi", "爱奇艺",
+        "youku", "优酷", "qqlive", "腾讯视频", "obs studio", "spotify", "figma", "blender",
+        "davinci", "audacity", "music", "音乐", "视频", "播放器", "浏览器",
+    ]
+    .iter()
+    .any(|k| text.contains(k))
+    {
+        return "media";
+    }
+    if [
+        "visual studio", "vs code", "cursor", "windsurf", "trae", "jetbrains", "intellij",
+        "pycharm", "webstorm", "rustrover", "python", "node.js", "nodejs", "git ", "github",
+        "docker", "rust", "golang", "java ", "jdk", "openjdk", "android studio", "unity",
+        "unreal", "postman", "sourcetree", "atlassian", "openai", "codex", "claude",
+        "antigravity", "workbuddy", "ollama", "lm studio", "vmware", "virtualbox", "sql server",
+        "mysql", "postgresql", "mongodb", "redis", "cmake", "llvm", "mingw", "cygwin", "wsl",
+        "msys2", "开发者工具", "copilot", "msbuild", "dotnet", ".net sdk", "orca",
+    ]
+    .iter()
+    .any(|k| text.contains(k))
+    {
+        return "dev";
+    }
+    "tool"
+}
+
+fn steam_apps(include_icons: bool) -> Vec<AppInfo> {
     let mut out = Vec::new();
     for lib in steam_libraries() {
         let sa = lib.join("steamapps");
@@ -535,6 +1081,13 @@ fn steam_apps() -> Vec<AppInfo> {
             }
             let loc_str = loc.to_string_lossy().to_string();
             let drive = loc_str.get(..2).unwrap_or("").to_uppercase();
+            let icon_data = if include_icons {
+                find_best_exe_in_dir(&loc, &name)
+                    .map(|p| crate::booster::extract_icon_spec_data_url(&p))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
             out.push(AppInfo {
                 id: if valid_appid {
                     format!("steam:{}", appid)
@@ -557,13 +1110,15 @@ fn steam_apps() -> Vec<AppInfo> {
                 reason: "Steam 游戏".into(),
                 source: "steam".into(),
                 estimated: false,
+                icon_data,
+                category: "game".into(),
             });
         }
     }
     out
 }
 
-fn epic_apps() -> Vec<AppInfo> {
+fn epic_apps(include_icons: bool) -> Vec<AppInfo> {
     let mut out = Vec::new();
     let dir = PathBuf::from(r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests");
     let Ok(rd) = std::fs::read_dir(&dir) else { return out };
@@ -583,6 +1138,13 @@ fn epic_apps() -> Vec<AppInfo> {
         let drive = loc.get(..2).unwrap_or("").to_uppercase();
         let app_ver = v.get("AppVersionString").and_then(|s| s.as_str()).unwrap_or("").trim().to_string();
         let app_key = v.get("AppName").and_then(|s| s.as_str()).unwrap_or(&name).trim().to_string();
+        let icon_data = if include_icons {
+            find_best_exe_in_dir(Path::new(&loc), &name)
+                .map(|p| crate::booster::extract_icon_spec_data_url(&p))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         out.push(AppInfo {
             id: format!("epic:{}", app_key),
             name,
@@ -597,6 +1159,8 @@ fn epic_apps() -> Vec<AppInfo> {
             reason: "Epic 游戏".into(),
             source: "epic".into(),
             estimated: false,
+            icon_data,
+            category: "game".into(),
         });
     }
     out
@@ -677,10 +1241,19 @@ fn normalize_install_loc(raw: &str) -> String {
 }
 
 pub fn installed_apps() -> Vec<AppInfo> {
+    installed_apps_with_icons(false)
+}
+
+pub fn installed_apps_with_icons(include_icons: bool) -> Vec<AppInfo> {
+    let _com = if include_icons {
+        ComStaGuard::enter().ok()
+    } else {
+        None
+    };
     let mut out: Vec<AppInfo> = Vec::new();
     let mut seen_loc: HashSet<String> = HashSet::new();
 
-    for app in steam_apps().into_iter().chain(epic_apps()) {
+    for app in steam_apps(include_icons).into_iter().chain(epic_apps(include_icons)) {
         seen_loc.insert(canonical_key(Path::new(&app.location)));
         out.push(app);
     }
@@ -690,7 +1263,12 @@ pub fn installed_apps() -> Vec<AppInfo> {
         if name.is_empty() || sub.get_value::<u32, _>("SystemComponent").unwrap_or(0) == 1 {
             return;
         }
-        let (can_uninstall, uninstall_hint) = match resolve_uninstall_command(sub, subkey_name) {
+        let resolved_uninst = resolve_uninstall_command(sub, subkey_name);
+        let raw_uninst_str = resolved_uninst
+            .as_ref()
+            .map(|(s, _)| s.clone())
+            .unwrap_or_default();
+        let (can_uninstall, uninstall_hint) = match resolved_uninst {
             Some((raw, is_quiet)) => match split_uninstall_command(&raw) {
                 Ok(_) if is_quiet => (true, "将调用该软件登记的静默卸载入口，确认后再启动".into()),
                 Ok(_) => (true, "将启动该软件自带的官方卸载程序".into()),
@@ -715,6 +1293,31 @@ pub fn installed_apps() -> Vec<AppInfo> {
                 return;
             }
         }
+        let publisher = read_str(sub, "Publisher");
+        let category = classify_app_category(&name, &publisher, "registry", &loc).to_string();
+        let icon_data = if include_icons {
+            let disp_icon = read_str(sub, "DisplayIcon");
+            let mut ico = if !disp_icon.trim().is_empty() {
+                crate::booster::extract_icon_spec_data_url(&disp_icon)
+            } else {
+                String::new()
+            };
+            if ico.is_empty() && exists {
+                if let Some(cand) = find_best_exe_in_dir(path_obj, &name) {
+                    ico = crate::booster::extract_icon_spec_data_url(&cand);
+                }
+            }
+            if ico.is_empty() && !raw_uninst_str.is_empty() {
+                if let Ok((u_exe, _)) = split_uninstall_command(&raw_uninst_str) {
+                    if !u_exe.to_ascii_lowercase().ends_with("msiexec.exe") {
+                        ico = crate::booster::extract_icon_spec_data_url(&u_exe);
+                    }
+                }
+            }
+            ico
+        } else {
+            String::new()
+        };
         let reason = if loc.is_empty() {
             "支持官方卸载".to_string()
         } else if !exists {
@@ -727,7 +1330,7 @@ pub fn installed_apps() -> Vec<AppInfo> {
         out.push(AppInfo {
             id: format!("reg:{}:{}", tag, subkey_name),
             name,
-            publisher: read_str(sub, "Publisher"),
+            publisher,
             version: read_str(sub, "DisplayVersion"),
             location: loc,
             size_mb: to_mb(bytes),
@@ -738,6 +1341,8 @@ pub fn installed_apps() -> Vec<AppInfo> {
             reason,
             source: "registry".into(),
             estimated: true,
+            icon_data,
+            category,
         });
     });
 
@@ -789,6 +1394,11 @@ fn lnk_dirs() -> Vec<PathBuf> {
     let pd = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
     v.push(PathBuf::from(pd).join(r"Microsoft\Windows\Start Menu\Programs"));
     v
+}
+
+pub(crate) fn resolve_lnk_target(path: &Path) -> Option<String> {
+    let _com = ComStaGuard::enter().ok();
+    resolve_lnk_com(path)
 }
 
 fn resolve_lnk_com(path: &Path) -> Option<String> {
@@ -1099,11 +1709,11 @@ pub fn is_elevated() -> bool {
     queried.is_ok() && elev.TokenIsElevated != 0
 }
 
-/// 以管理员身份重新拉起当前可执行文件（用户取消 UAC 时返回 Err，原窗口保持不变）
+/// 以管理员身份重新拉起当前可执行文件（传递 --relaunch 等待旧实例释放单实例互斥锁；用户取消 UAC 时原窗口保持不变）
 pub fn relaunch_as_admin() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let exe_str = exe.to_string_lossy().to_string();
-    shell_open_url_or_runas("runas", &exe_str, "")
+    shell_open_url_or_runas("runas", &exe_str, "--relaunch")
 }
 
 /// 严格按白名单启动 Windows 官方存储/性能设置界面（绝不接受前端传入任意可执行路径或参数）
@@ -1166,6 +1776,8 @@ pub fn open_http_url(raw: &str) -> Result<(), String> {
 
 const AUTOSTART_TASK_NAME: &str = "ClearaAutoStart";
 const AUTOSTART_RUN_SUBKEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
+const AUTOSTART_APPROVED_SUBKEY: &str =
+    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 const AUTOSTART_RUN_VALUE: &str = "Cleara";
 
 fn schtasks_exe() -> String {
@@ -1186,13 +1798,28 @@ fn has_legacy_autostart_task() -> bool {
         .unwrap_or(false)
 }
 
+fn hkcu_autostart_approved_enabled() -> bool {
+    let Ok(k) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(AUTOSTART_APPROVED_SUBKEY) else {
+        return true;
+    };
+    let Ok(raw) = k.get_raw_value(AUTOSTART_RUN_VALUE) else {
+        return true;
+    };
+    raw.bytes
+        .first()
+        .map(|&b| b == 0x02 || b == 0x06 || b == 0x00)
+        .unwrap_or(true)
+}
+
 fn has_hkcu_autostart() -> bool {
     let Ok(k) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(AUTOSTART_RUN_SUBKEY) else {
         return false;
     };
-    k.get_value::<String, _>(AUTOSTART_RUN_VALUE)
+    let has_val = k
+        .get_value::<String, _>(AUTOSTART_RUN_VALUE)
         .map(|v| !v.trim().is_empty())
-        .unwrap_or(false)
+        .unwrap_or(false);
+    has_val && hkcu_autostart_approved_enabled()
 }
 
 /// 查询是否已开启「开机静默驻留托盘」（零管理员权限优先使用当前用户 HKCU\Run，同时兼容旧版计划任务）
@@ -1230,6 +1857,16 @@ pub fn set_autostart_enabled(enabled: bool) -> Result<bool, String> {
         .map_err(|e| format!("写入用户开机自启项失败：{e}"))?;
     key.set_value(AUTOSTART_RUN_VALUE, &cmd_val)
         .map_err(|e| format!("保存开机自启路径失败：{e}"))?;
+    // 同步恢复任务管理器 StartupApproved 状态（防止此前被禁用导致写入 Run 后仍不自启）
+    if let Ok((app_key, _)) = RegKey::predef(HKEY_CURRENT_USER)
+        .create_subkey_with_flags(AUTOSTART_APPROVED_SUBKEY, KEY_SET_VALUE)
+    {
+        let enable_blob = winreg::RegValue {
+            vtype: winreg::enums::RegType::REG_BINARY,
+            bytes: vec![0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00].into(),
+        };
+        let _ = app_key.set_raw_value(AUTOSTART_RUN_VALUE, &enable_blob);
+    }
     Ok(true)
 }
 
@@ -1276,5 +1913,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(exe, raw);
         assert!(args.is_empty());
+    }
+
+    #[test]
+    fn classifies_installed_app_categories() {
+        assert_eq!(classify_app_category("Party Animals", "Recreate", "steam", r"E:\Steam"), "game");
+        assert_eq!(classify_app_category("微信", "Tencent", "registry", r"C:\Program Files\Tencent\WeChat"), "social");
+        assert_eq!(classify_app_category("Microsoft Edge", "Microsoft Corporation", "registry", r"C:\Program Files (x86)\Microsoft\Edge"), "media");
+        assert_eq!(classify_app_category("Visual Studio Code", "Microsoft", "registry", r"C:\Users\me\AppData\Local\Programs\Microsoft VS Code"), "dev");
+        assert_eq!(classify_app_category("Microsoft Visual C++ 2022 Redistributable", "Microsoft", "registry", ""), "system");
+    }
+
+    #[test]
+    fn blocking_exe_allowlist_never_includes_system_or_self() {
+        assert!(is_known_blocking_exe("qq.exe"));
+        assert!(is_known_blocking_exe("wechat.exe"));
+        assert!(is_known_blocking_exe("msedge.exe"));
+        assert!(!is_known_blocking_exe("explorer.exe"));
+        assert!(!is_known_blocking_exe("svchost.exe"));
+        assert!(!is_known_blocking_exe("cleara.exe"));
+        assert!(!is_known_blocking_exe("cmd.exe"));
     }
 }

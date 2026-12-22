@@ -1,6 +1,7 @@
 import type {
   AgentInfo,
   AppInfo,
+  AppMeta,
   BoosterConfig,
   BoosterSnapshot,
   BoostReport,
@@ -8,6 +9,7 @@ import type {
   ChatReply,
   ChatStreamEvent,
   CleanProgress,
+  CloseAppsResult,
   DeepScanResult,
   DirMeasure,
   DiskDiagnoseResult,
@@ -25,10 +27,12 @@ import type {
   UpdateApplyResult,
   UpdateCheckResult,
   UpdateProgress,
+  VirtualMemoryInfo,
 } from '../types';
 import type { CleanerApi } from './tauri';
 
 const GB = 1073741824;
+let previewLastPlan: Plan | null = null;
 
 let previewSettings: Settings = {
   mode: 'auto',
@@ -407,6 +411,8 @@ export const mockApi: CleanerApi = {
     previewAutostart = enabled;
     return Promise.resolve(previewAutostart);
   },
+  getAppMeta: (): Promise<AppMeta> =>
+    Promise.resolve({ version: '0.7.0', justUpdated: false, installKind: 'portable' }),
   checkUpdate: async (mirrorOverride?: string): Promise<UpdateCheckResult> => {
     await new Promise((r) => setTimeout(r, 450));
     const useCf = !!mirrorOverride?.trim();
@@ -709,20 +715,50 @@ export const mockApi: CleanerApi = {
   planCleanup: async (
     items: JobItem[],
     deleteModeOverride?: 'permanent' | 'recycle' | null,
-  ): Promise<Plan> => ({
-    planId: `pl_preview_${Date.now()}`,
-    deleteMode: deleteModeOverride ?? previewSettings.deleteMode,
-    files: items.length * 100,
-    bytes: items.length * 200_000_000,
-    needsAdmin: false,
-    requiresAck: items.some(
-      (i) => i.cat === 'big' || i.cat === 'deep_media' || i.id === 'sys_recycle',
-    ),
-    bigCount: items.filter((i) => i.cat === 'big').length,
-    mediaCount: items.filter((i) => i.cat === 'deep_media').length,
-    blocked: [],
-    unsupported: [],
-  }),
+  ): Promise<Plan> => {
+    const plan: Plan = {
+      planId: `pl_preview_${Date.now()}`,
+      deleteMode: deleteModeOverride ?? previewSettings.deleteMode,
+      files: items.length * 100,
+      bytes: items.length * 200_000_000,
+      needsAdmin: false,
+      requiresAck: items.some(
+        (i) => i.cat === 'big' || i.cat === 'deep_media' || i.id === 'sys_recycle' || !!i.allowLocked,
+      ),
+      bigCount: items.filter((i) => i.cat === 'big').length,
+      mediaCount: items.filter((i) => i.cat === 'deep_media').length,
+      chatDbCount: items.filter((i) => i.id.includes('_db')).length,
+      lockedUnlockCount: items.filter((i) => !!i.allowLocked).length,
+      runningChatApps: [],
+      blocked: [],
+      unsupported: [],
+    };
+    previewLastPlan = plan;
+    return plan;
+  },
+
+  cancelPlan: () => Promise.resolve(),
+  setPlanDeleteMode: async (planId: string, deleteMode: 'permanent' | 'recycle'): Promise<Plan> => {
+    if (previewLastPlan && previewLastPlan.planId === planId) {
+      previewLastPlan = { ...previewLastPlan, deleteMode };
+      return previewLastPlan;
+    }
+    return {
+      planId,
+      deleteMode,
+      files: 100,
+      bytes: 200_000_000,
+      needsAdmin: false,
+      requiresAck: true,
+      bigCount: 0,
+      mediaCount: 0,
+      chatDbCount: 0,
+      lockedUnlockCount: 0,
+      runningChatApps: [],
+      blocked: [],
+      unsupported: [],
+    };
+  },
 
   runCleanup: async (): Promise<JobResult> => {
     const emit = (p: CleanProgress) => previewCleanListeners.forEach((fn) => fn(p));
@@ -786,12 +822,65 @@ export const mockApi: CleanerApi = {
       bestAltFreeGb: 80.9,
       snapshotCount: 1,
       shadowReadable: true,
+      virtualMemory: {
+        autoManaged: true,
+        configuredEntries: ['?:\\pagefile.sys'],
+        activeEntries: ['C:\\pagefile.sys'],
+        cPagefileBytes: Math.round(16 * GB),
+        pagefileOnOsVolume: true,
+        hiberbootEnabled: true,
+        ramTotalMb: 16384,
+        commitUsedMb: 1200,
+        commitLimitMb: 32768,
+        pendingReboot: false,
+        orphanPagefiles: [],
+        altDrives: [['D:', 80.9]],
+      },
+      duplicateDriverBytes: 0,
+      duplicateDriverGroups: 0,
       caveats: [],
       groups: [],
       recentGrowers: [],
       vsPrev: null,
       vsFirst: null,
       actions: [],
+    }),
+
+  getVirtualMemoryInfo: (): Promise<VirtualMemoryInfo> =>
+    Promise.resolve({
+      autoManaged: true,
+      configuredEntries: ['?:\\pagefile.sys'],
+      activeEntries: ['C:\\pagefile.sys'],
+      cPagefileBytes: Math.round(16 * GB),
+      pagefileOnOsVolume: true,
+      hiberbootEnabled: true,
+      ramTotalMb: 16384,
+      commitUsedMb: 1200,
+      commitLimitMb: 32768,
+      pendingReboot: false,
+      orphanPagefiles: [],
+      altDrives: [['D:', 80.9]],
+    }),
+
+  configureVirtualMemory: (mode, targetDrive): Promise<VirtualMemoryInfo> =>
+    Promise.resolve({
+      autoManaged: mode === 'auto',
+      configuredEntries:
+        mode === 'auto'
+          ? ['?:\\pagefile.sys']
+          : mode === 'move_off_c'
+            ? [`${targetDrive || 'D:'}\\pagefile.sys 0 0`]
+            : ['C:\\pagefile.sys 1024 2048', `${targetDrive || 'D:'}\\pagefile.sys 0 0`],
+      activeEntries: ['C:\\pagefile.sys'],
+      cPagefileBytes: Math.round(16 * GB),
+      pagefileOnOsVolume: mode !== 'move_off_c',
+      hiberbootEnabled: true,
+      ramTotalMb: 16384,
+      commitUsedMb: 1200,
+      commitLimitMb: 32768,
+      pendingReboot: mode !== 'auto',
+      orphanPagefiles: [],
+      altDrives: [['D:', 80.9]],
     }),
 
   openSystemTool: () => Promise.resolve('预览模式：真实桌面版会打开对应 Windows 工具'),
@@ -897,6 +986,14 @@ export const mockApi: CleanerApi = {
       summary: '预览模式：已整理后台内存',
     });
   },
+  closeBlockingApps: (exeNames: string[]): Promise<CloseAppsResult> =>
+    Promise.resolve({
+      closedProcs: exeNames.length,
+      deniedCount: 0,
+      freedBytes: 260_000_000,
+      remainingExes: [],
+      message: '预览模式：已安全关闭占用程序',
+    }),
 
   toggleBoosterPopup: () => Promise.resolve(),
   showMainWindow: () => Promise.resolve(),
@@ -916,6 +1013,7 @@ export const mockApi: CleanerApi = {
       previewCleanListeners.delete(cb);
     });
   },
+  onPlanProgress: () => Promise.resolve(() => {}),
   onDiagnoseProgress: () => Promise.resolve(() => {}),
   onBoosterOpened: () => Promise.resolve(() => {}),
   onBoosterChanged: () => Promise.resolve(() => {}),

@@ -6,18 +6,22 @@ use crate::journal;
 use crate::locks;
 use crate::model::{
     CleanProgress, CustomRule, DeepScanResult, FrozenFile, FrozenJob, JobItem, JobResult,
-    JournalEntry, Plan, SkipEntry,
+    JournalEntry, Plan, PlanProgress, SkipEntry,
 };
 use crate::scan;
-use crate::util::{now_secs, object_identity, random_token_hex};
+use crate::util::{now_secs, random_token_hex, SyncRootMatcher, WhitelistMatcher};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Mutex;
 use std::time::Instant;
 use windows::core::PCWSTR;
 use windows::Win32::UI::Shell::{ShellExecuteExW, SHELLEXECUTEINFOW};
 
-const PLAN_TTL_SECS: u64 = 300;
+const PLAN_TTL_SECS: u64 = 600;
 const MAX_SKIPPED_DETAILS: usize = 400;
+const RECYCLE_MIXED_REASON: &str =
+    "当前为「移入回收站」模式，不能与其他清理项同批清空回收站，请单独勾选回收站再清空";
 
 fn is_supported(it: &JobItem) -> bool {
     matches!(
@@ -45,6 +49,7 @@ pub fn build_frozen_plan(
     build_frozen_plan_with_deep(items, delete_mode, whitelist, custom_rules, None)
 }
 
+#[cfg(test)]
 pub fn build_frozen_plan_with_deep(
     items: &[JobItem],
     delete_mode: &str,
@@ -52,9 +57,313 @@ pub fn build_frozen_plan_with_deep(
     custom_rules: &[CustomRule],
     deep_snapshot: Option<&DeepScanResult>,
 ) -> Result<(Plan, FrozenJob), String> {
+    build_frozen_plan_with_progress(
+        items,
+        delete_mode,
+        whitelist,
+        custom_rules,
+        deep_snapshot,
+        None,
+        &|_| {},
+    )
+}
+
+fn path_looks_like_chat_app(path: &str) -> bool {
+    let low = path.to_ascii_lowercase();
+    low.contains("wechat")
+        || low.contains("xwechat")
+        || low.contains("tencent files")
+        || low.contains("wxwork")
+        || low.contains("larkshell")
+        || low.contains("feishu")
+        || low.contains("dingtalk")
+        || low.contains("\\qq\\")
+        || low.contains("\\qqnt\\")
+}
+
+/// 生成不可变冻结清理计划（多线程并发核验 + 实时进度回报 + 支持中途取消，零重复内核风暴）
+pub fn build_frozen_plan_with_progress(
+    items: &[JobItem],
+    delete_mode: &str,
+    whitelist: &[String],
+    custom_rules: &[CustomRule],
+    deep_snapshot: Option<&DeepScanResult>,
+    cancel: Option<&AtomicBool>,
+    emit: &(dyn Fn(PlanProgress) + Sync),
+) -> Result<(Plan, FrozenJob), String> {
     let mode = validate_delete_mode(delete_mode)?;
     let plan_id = format!("pl_{}", random_token_hex());
     let batch_id = format!("{}_{}", now_secs(), &random_token_hex()[..8]);
+
+    let is_cancelled = || cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false);
+    let total_items = items.len().max(1);
+    emit(PlanProgress {
+        done_items: 0,
+        total_items,
+        item_name: items
+            .first()
+            .map(|i| i.name.clone())
+            .unwrap_or_else(|| "准备核对".into()),
+        files: 0,
+        bytes: 0,
+    });
+
+    // 一次预编译全局上下文：彻底消除每项重扫已装软件、每文件重编白名单/同步根的灾难开销
+    let matcher = WhitelistMatcher::compile(whitelist);
+    let sync = SyncRootMatcher::current();
+    let rules = if items.iter().any(|it| matches!(it.cat.as_str(), "sys" | "app")) {
+        scan::rules_with_custom(custom_rules)
+    } else {
+        Vec::new()
+    };
+    let app_roots = if items.iter().any(|it| it.cat == "agent") {
+        crate::chat::installed_app_roots_pub()
+    } else {
+        HashSet::new()
+    };
+
+    let has_non_recycle_items = items
+        .iter()
+        .any(|it| !(it.cat == "sys" && it.id == "sys_recycle"));
+
+    #[derive(Default)]
+    struct ItemPlanOut {
+        idx: usize,
+        files: Vec<FrozenFile>,
+        blocked: Vec<(String, String)>,
+        unsupported: Vec<String>,
+        big_count: usize,
+        media_count: usize,
+        chat_db_count: usize,
+        ai_data_count: usize,
+        model_cache_count: usize,
+        locked_unlock_count: usize,
+        touches_chat_app: bool,
+        had_recycle_item: bool,
+        empty_recycle_bin: bool,
+        recycle_bytes: u64,
+        recycle_items: u64,
+    }
+
+    let cursor = AtomicUsize::new(0);
+    let done_items = AtomicUsize::new(0);
+    let live_files = AtomicU64::new(0);
+    let live_bytes = AtomicU64::new(0);
+    let last_emit = Mutex::new(Instant::now());
+    let outs: Mutex<Vec<ItemPlanOut>> = Mutex::new(Vec::with_capacity(items.len()));
+    let workers = items
+        .len()
+        .clamp(1, std::thread::available_parallelism().map(|n| n.get().clamp(2, 6)).unwrap_or(4));
+
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            let (items, matcher, sync, rules, app_roots, mode, outs) =
+                (items, &matcher, &sync, &rules, &app_roots, &mode, &outs);
+            let (cursor, done_items, live_files, live_bytes, last_emit) =
+                (&cursor, &done_items, &live_files, &live_bytes, &last_emit);
+            s.spawn(move || {
+                let mut ctx = exec::DeleteVerifyContext::from_matchers(matcher.clone(), sync.clone());
+                loop {
+                    if is_cancelled() {
+                        break;
+                    }
+                    let idx = cursor.fetch_add(1, Ordering::Relaxed);
+                    if idx >= items.len() {
+                        break;
+                    }
+                    let it = &items[idx];
+                    let mut out = ItemPlanOut {
+                        idx,
+                        ..Default::default()
+                    };
+                    if path_looks_like_chat_app(&it.path) {
+                        out.touches_chat_app = true;
+                    }
+                    if !is_supported(it) {
+                        out.unsupported.push(it.name.clone());
+                    } else if it.cat == "sys" && it.id == "sys_recycle" {
+                        let (rb_bytes, rb_items) = crate::win::query_recycle_bin();
+                        if rb_bytes > 0 || rb_items > 0 {
+                            out.had_recycle_item = true;
+                            out.recycle_bytes = rb_bytes;
+                            out.recycle_items = rb_items;
+                            if mode == "recycle" && has_non_recycle_items {
+                                out.blocked
+                                    .push(("系统回收站".into(), RECYCLE_MIXED_REASON.into()));
+                            } else {
+                                out.empty_recycle_bin = true;
+                                live_files.fetch_add(rb_items.max(1), Ordering::Relaxed);
+                                live_bytes.fetch_add(rb_bytes, Ordering::Relaxed);
+                            }
+                        }
+                    } else if it.cat == "agent"
+                        && (!crate::chat::agent_path_allowed(&it.path)
+                            || crate::chat::is_installed_app_root(&it.path, app_roots))
+                    {
+                        out.blocked.push((
+                            it.path.clone(),
+                            "AI 建议路径未通过安全守卫（或与已安装软件重叠），已拒绝".into(),
+                        ));
+                    } else {
+                        let candidates = if it.cat == "deep" || it.cat == "deep_media" {
+                            if let Some(deep_item) =
+                                deep_snapshot.and_then(|ds| ds.items.iter().find(|x| x.id == it.id))
+                            {
+                                let is_locked_kind = deep_item.read_only
+                                    || deep_item.kind == "protected_db"
+                                    || deep_item.kind == "game_body";
+                                if is_locked_kind && !it.allow_locked {
+                                    out.blocked.push((
+                                        deep_item.name.clone(),
+                                        "该高风险项默认锁定防误删；如确认要清理，请先点击「解锁」后再勾选".into(),
+                                    ));
+                                    Vec::new()
+                                } else {
+                                    if is_locked_kind {
+                                        out.locked_unlock_count += 1;
+                                    }
+                                    if deep_item.kind == "chat_db" || deep_item.kind == "protected_db" {
+                                        out.chat_db_count += 1;
+                                        out.touches_chat_app = true;
+                                    } else if deep_item.kind == "ai_data" {
+                                        out.ai_data_count += 1;
+                                    } else if deep_item.kind == "model_cache" {
+                                        out.model_cache_count += 1;
+                                    } else if deep_item.kind == "chat_media" {
+                                        out.media_count += 1;
+                                        out.touches_chat_app = true;
+                                    } else if deep_item.kind == "big_file" || deep_item.kind == "installer" {
+                                        out.big_count += 1;
+                                    }
+                                    crate::deep::files_for_deep_item_with_ctx(
+                                        deep_item,
+                                        it.min_age_days,
+                                        matcher,
+                                        sync,
+                                        it.allow_locked,
+                                        None,
+                                    )
+                                }
+                            } else {
+                                out.blocked.push((
+                                    it.path.clone(),
+                                    "该深度清理项不在当前扫描快照中，请重新扫描".into(),
+                                ));
+                                Vec::new()
+                            }
+                        } else {
+                            if it.cat == "big" {
+                                out.big_count += 1;
+                                if exec::is_chat_db_path_str(&it.path) {
+                                    out.chat_db_count += 1;
+                                    out.touches_chat_app = true;
+                                }
+                                let low_p = it.path.to_ascii_lowercase();
+                                if low_p.ends_with(".vhdx")
+                                    || low_p.ends_with(".vhd")
+                                    || low_p.ends_with(".vmdk")
+                                    || low_p.ends_with(".vdi")
+                                    || low_p.ends_with(".qcow2")
+                                {
+                                    out.locked_unlock_count += 1;
+                                }
+                            }
+                            if it.cat == "agent" {
+                                if exec::is_chat_db_path_str(&it.path) {
+                                    out.chat_db_count += 1;
+                                    out.touches_chat_app = true;
+                                }
+                                let low_p = it.path.replace('/', "\\").to_ascii_lowercase();
+                                if low_p.contains("\\.claude\\")
+                                    || low_p.contains("\\.codex\\")
+                                    || low_p.contains("\\.gemini\\antigravity\\brain")
+                                    || low_p.contains("\\.workbuddy\\")
+                                {
+                                    out.ai_data_count += 1;
+                                }
+                                if low_p.contains("\\.cache\\") || low_p.ends_with("\\.cache") {
+                                    out.model_cache_count += 1;
+                                }
+                            }
+                            scan::files_for_item_with_ctx(
+                                &it.id, &it.cat, &it.path, matcher, sync, rules, app_roots, None,
+                            )
+                        };
+
+                        let mut checked_in_item = 0u64;
+                        for (path, _) in candidates {
+                            checked_in_item += 1;
+                            if (checked_in_item & 255) == 0 && is_cancelled() {
+                                break;
+                            }
+                            let Some(raw) = crate::util::strict_path_string(&path) else {
+                                out.blocked.push((
+                                    path.to_string_lossy().to_string(),
+                                    "文件名包含非法 UTF-16 字符，已跳过".into(),
+                                ));
+                                continue;
+                            };
+                            let (clean, id) = match ctx.verify_and_identify_for_plan(&raw) {
+                                Ok(pair) => pair,
+                                Err(why) => {
+                                    out.blocked.push((raw, why));
+                                    continue;
+                                }
+                            };
+                            live_files.fetch_add(1, Ordering::Relaxed);
+                            live_bytes.fetch_add(id.size, Ordering::Relaxed);
+                            out.files.push(FrozenFile {
+                                path: clean,
+                                size: id.size,
+                                identity: id,
+                                item_id: it.id.clone(),
+                                item_name: it.name.clone(),
+                                cat: it.cat.clone(),
+                            });
+                            if (checked_in_item & 255) == 0 {
+                                if let Ok(mut guard) = last_emit.try_lock() {
+                                    if guard.elapsed().as_millis() >= 65 {
+                                        *guard = Instant::now();
+                                        drop(guard);
+                                        emit(PlanProgress {
+                                            done_items: done_items.load(Ordering::Relaxed),
+                                            total_items,
+                                            item_name: it.name.clone(),
+                                            files: live_files.load(Ordering::Relaxed),
+                                            bytes: live_bytes.load(Ordering::Relaxed),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    let finished = done_items.fetch_add(1, Ordering::Relaxed) + 1;
+                    outs.lock().unwrap_or_else(|e| e.into_inner()).push(out);
+                    if let Ok(mut guard) = last_emit.try_lock() {
+                        if guard.elapsed().as_millis() >= 45 || finished >= total_items {
+                            *guard = Instant::now();
+                            drop(guard);
+                            emit(PlanProgress {
+                                done_items: finished,
+                                total_items,
+                                item_name: it.name.clone(),
+                                files: live_files.load(Ordering::Relaxed),
+                                bytes: live_bytes.load(Ordering::Relaxed),
+                            });
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    if is_cancelled() {
+        return Err("已取消核对".into());
+    }
+
+    let mut ordered = outs.into_inner().unwrap_or_else(|e| e.into_inner());
+    ordered.sort_by_key(|o| o.idx);
 
     let mut plan = Plan {
         plan_id: plan_id.clone(),
@@ -64,120 +373,64 @@ pub fn build_frozen_plan_with_deep(
     let mut frozen_files: Vec<FrozenFile> = Vec::new();
     let mut seen_obj: HashSet<(u32, u64)> = HashSet::new();
     let mut empty_recycle_bin = false;
+    let mut had_recycle_item = false;
     let mut recycle_bytes = 0u64;
     let mut recycle_items = 0u64;
+    let mut touches_chat_app = false;
 
-    let app_roots = crate::chat::installed_app_roots_pub();
-    let has_non_recycle_items = items.iter().any(|it| !(it.cat == "sys" && it.id == "sys_recycle"));
-
-    for it in items {
-        if !is_supported(it) {
-            plan.unsupported.push(it.name.clone());
-            continue;
+    for o in ordered {
+        plan.big_count += o.big_count;
+        plan.media_count += o.media_count;
+        plan.chat_db_count += o.chat_db_count;
+        plan.ai_data_count += o.ai_data_count;
+        plan.model_cache_count += o.model_cache_count;
+        plan.locked_unlock_count += o.locked_unlock_count;
+        touches_chat_app |= o.touches_chat_app;
+        plan.unsupported.extend(o.unsupported);
+        plan.blocked.extend(o.blocked);
+        if o.had_recycle_item {
+            had_recycle_item = true;
+            recycle_bytes = o.recycle_bytes;
+            recycle_items = o.recycle_items;
         }
-        if it.cat == "sys" && it.id == "sys_recycle" {
-            if delete_mode == "recycle" && has_non_recycle_items {
-                plan.blocked.push((
-                    "系统回收站".into(),
-                    "当前为「移入回收站」模式，不能与其他清理项同批清空回收站，请单独勾选回收站再清空".into(),
-                ));
-                continue;
-            }
-            let (rb_bytes, rb_items) = crate::win::query_recycle_bin();
-            if rb_bytes > 0 || rb_items > 0 {
-                empty_recycle_bin = true;
-                recycle_bytes = rb_bytes;
-                recycle_items = rb_items;
-                plan.bytes = plan.bytes.saturating_add(rb_bytes);
-                plan.files = plan.files.saturating_add(rb_items.max(1));
-            }
-            continue;
+        if o.empty_recycle_bin {
+            empty_recycle_bin = true;
+            plan.bytes = plan.bytes.saturating_add(o.recycle_bytes);
+            plan.files = plan.files.saturating_add(o.recycle_items.max(1));
         }
-        if it.cat == "agent"
-            && (!crate::chat::agent_path_allowed(&it.path)
-                || crate::chat::is_installed_app_root(&it.path, &app_roots))
-        {
-            plan.blocked
-                .push((it.path.clone(), "AI 建议路径未通过安全守卫（或与已安装软件重叠），已拒绝".into()));
-            continue;
-        }
-
-        let candidates = if it.cat == "deep" || it.cat == "deep_media" {
-            let Some(deep_item) = deep_snapshot.and_then(|ds| ds.items.iter().find(|x| x.id == it.id))
-            else {
-                plan.blocked
-                    .push((it.path.clone(), "该深度清理项不在当前扫描快照中，请重新扫描".into()));
-                continue;
-            };
-            if deep_item.read_only
-                || deep_item.kind == "protected_db"
-                || deep_item.kind == "game_body"
-            {
-                plan.blocked.push((
-                    deep_item.name.clone(),
-                    "核心聊天数据库或游戏/软件核心资源已锁定保护，严禁外部直接删除".into(),
-                ));
-                continue;
-            }
-            if deep_item.kind == "chat_media" {
-                plan.media_count += 1;
-            } else if deep_item.kind == "big_file" || deep_item.kind == "installer" {
-                plan.big_count += 1;
-            }
-            crate::deep::files_for_deep_item(deep_item, it.min_age_days, whitelist, None)
-        } else {
-            if it.cat == "big" {
-                plan.big_count += 1;
-            }
-            scan::files_for_item_with_rules(
-                &it.id,
-                &it.cat,
-                &it.path,
-                whitelist,
-                custom_rules,
-            )
-        };
-
-        for (path, _) in candidates {
-            let Some(raw) = crate::util::strict_path_string(&path) else {
-                plan.blocked
-                    .push((path.to_string_lossy().to_string(), "文件名包含非法 UTF-16 字符，已跳过".into()));
-                continue;
-            };
-            if it.cat == "agent" && !crate::chat::agent_descendant_allowed(&path) {
-                plan.blocked
-                    .push((raw, "AI 建议包含受保护的浏览器/聊天/凭据子路径，已拦截".into()));
-                continue;
-            }
-            let clean = match exec::verify_regular_file_for_delete(&raw, whitelist, None) {
-                Ok(c) => c,
-                Err(why) => {
-                    plan.blocked.push((raw, why));
-                    continue;
-                }
-            };
-            let Some(id) = object_identity(Path::new(&clean)) else {
-                plan.blocked.push((clean, "无法读取文件唯一索引，已跳过".into()));
-                continue;
-            };
-            if !seen_obj.insert((id.volume_serial, id.file_index)) {
+        for f in o.files {
+            if !seen_obj.insert((f.identity.volume_serial, f.identity.file_index)) {
                 continue;
             }
             plan.files += 1;
-            plan.bytes = plan.bytes.saturating_add(id.size);
-            frozen_files.push(FrozenFile {
-                path: clean,
-                size: id.size,
-                identity: id,
-                item_id: it.id.clone(),
-                item_name: it.name.clone(),
-                cat: it.cat.clone(),
-            });
+            plan.bytes = plan.bytes.saturating_add(f.size);
+            frozen_files.push(f);
         }
     }
 
+    let mut plan_paths: Vec<String> = items.iter().map(|it| it.path.clone()).collect();
+    if let Some(ds) = deep_snapshot {
+        for it in items {
+            if it.cat == "deep" || it.cat == "deep_media" {
+                if let Some(di) = ds.items.iter().find(|x| x.id == it.id) {
+                    plan_paths.extend(di.roots.iter().cloned());
+                }
+            }
+        }
+    }
+    let include_all_chat = touches_chat_app || plan.chat_db_count > 0 || plan.media_count > 0;
+    plan.blocking_apps = crate::win::detect_running_blocking_apps(&plan_paths, include_all_chat);
+    if include_all_chat {
+        plan.running_chat_apps = crate::win::running_chat_app_names();
+    }
+
     plan.needs_admin = false;
-    plan.requires_ack = plan.big_count > 0 || plan.media_count > 0;
+    plan.requires_ack = plan.big_count > 0
+        || plan.media_count > 0
+        || plan.chat_db_count > 0
+        || plan.ai_data_count > 0
+        || plan.model_cache_count > 0
+        || plan.locked_unlock_count > 0;
     let frozen = FrozenJob {
         plan_id,
         batch_id,
@@ -187,11 +440,43 @@ pub fn build_frozen_plan_with_deep(
         requires_ack: plan.requires_ack,
         whitelist: whitelist.to_vec(),
         empty_recycle_bin,
+        had_recycle_item,
         recycle_bytes,
         recycle_items,
         files: frozen_files,
     };
     Ok((plan, frozen))
+}
+
+/// 零重扫就地切换已冻结计划的删除模式（permanent <-> recycle），确认窗内点切换瞬间生效
+pub fn switch_frozen_plan_mode(
+    plan: &mut Plan,
+    frozen: &mut FrozenJob,
+    new_mode: &str,
+) -> Result<(), String> {
+    let mode = validate_delete_mode(new_mode)?;
+    if frozen.delete_mode == mode {
+        return Ok(());
+    }
+    let has_non_recycle = !frozen.files.is_empty();
+    if mode == "recycle" && frozen.empty_recycle_bin && has_non_recycle {
+        frozen.empty_recycle_bin = false;
+        plan.bytes = plan.bytes.saturating_sub(frozen.recycle_bytes);
+        plan.files = plan.files.saturating_sub(frozen.recycle_items.max(1));
+        if !plan.blocked.iter().any(|(_, r)| r == RECYCLE_MIXED_REASON) {
+            plan.blocked
+                .push(("系统回收站".into(), RECYCLE_MIXED_REASON.into()));
+        }
+    } else if mode == "permanent" && frozen.had_recycle_item && !frozen.empty_recycle_bin {
+        frozen.empty_recycle_bin = true;
+        plan.bytes = plan.bytes.saturating_add(frozen.recycle_bytes);
+        plan.files = plan.files.saturating_add(frozen.recycle_items.max(1));
+        plan.blocked.retain(|(_, r)| r != RECYCLE_MIXED_REASON);
+    }
+    frozen.delete_mode = mode.clone();
+    plan.delete_mode = mode;
+    frozen.created_at = now_secs();
+    Ok(())
 }
 
 fn file_basename(path: &str) -> String {
@@ -238,7 +523,7 @@ pub fn execute_frozen_job_with_progress(
         }
     };
     if now_secs().saturating_sub(job.created_at) > PLAN_TTL_SECS {
-        res.error = "清理确认计划已过期（超过 5 分钟），请重新点击一键清理核对".into();
+        res.error = "清理确认计划已过期（超过 10 分钟），请重新点击清理按钮核对".into();
         return res;
     }
 
@@ -459,11 +744,17 @@ pub fn execute_frozen_job_with_progress(
         });
     }
 
-    // 仅存在真实异常时再调用 Restart Manager 查占用，避免常规静默跳过在末尾空等
+    // 存在真实失败或文件被占用跳过时调用 Restart Manager 查占用，帮助用户明确关闭哪个软件
     let mut probe_paths: Vec<String> = res
         .failed
         .iter()
         .map(|(p, _)| p.clone())
+        .chain(
+            res.skipped_items
+                .iter()
+                .filter(|sk| sk.kind == "in_use")
+                .map(|sk| sk.path.clone()),
+        )
         .filter(|p| p != "-")
         .take(200)
         .collect();
@@ -545,6 +836,7 @@ mod tests {
                 cat: "big".into(),
                 path: f1.to_string_lossy().to_string(),
                 min_age_days: 0,
+                allow_locked: false,
             },
             JobItem {
                 id: "big_2".into(),
@@ -552,6 +844,7 @@ mod tests {
                 cat: "big".into(),
                 path: f2.to_string_lossy().to_string(),
                 min_age_days: 0,
+                allow_locked: false,
             },
         ];
         let (plan, frozen) = build_frozen_plan(&items, "permanent", &[], &[]).unwrap();
@@ -597,6 +890,8 @@ mod tests {
                     parent_group: String::new(),
                     extensions: vec![],
                     base_min_age_days: 0,
+                    min_age_hours: 0,
+                    max_depth: 10,
                     acc: "今天".into(),
                     why: "test".into(),
                     read_only: false,
@@ -609,9 +904,36 @@ mod tests {
                     id: "deep_wx_db_c".into(),
                     group: "social".into(),
                     app_name: "微信".into(),
-                    kind: "protected_db".into(),
+                    kind: "chat_db".into(),
                     drive: "C:".into(),
-                    name: "微信数据库".into(),
+                    name: "微信文字聊天记录".into(),
+                    tot: "4.0 KB".into(),
+                    mb: 0.01,
+                    files: 1,
+                    risk: "caution".into(),
+                    path: dir.to_string_lossy().to_string(),
+                    roots: vec![dir.to_string_lossy().to_string()],
+                    root_stats: vec![],
+                    parent_group: String::new(),
+                    extensions: vec!["db".into()],
+                    base_min_age_days: 0,
+                    min_age_hours: 0,
+                    max_depth: 10,
+                    acc: "今天".into(),
+                    why: "test".into(),
+                    read_only: false,
+                    prefer_recycle: true,
+                    guide: String::new(),
+                    age_buckets: None,
+                    samples: vec![],
+                },
+                crate::model::DeepCleanItem {
+                    id: "deep_game_c".into(),
+                    group: "game".into(),
+                    app_name: "DemoGame".into(),
+                    kind: "game_body".into(),
+                    drive: "C:".into(),
+                    name: "游戏核心包".into(),
                     tot: "4.0 KB".into(),
                     mb: 0.01,
                     files: 1,
@@ -622,6 +944,8 @@ mod tests {
                     parent_group: String::new(),
                     extensions: vec![],
                     base_min_age_days: 0,
+                    min_age_hours: 0,
+                    max_depth: 10,
                     acc: "今天".into(),
                     why: "test".into(),
                     read_only: true,
@@ -633,9 +957,9 @@ mod tests {
             ],
             drives: vec![],
             groups: vec![],
-            total_cleanable_mb: 0.01,
+            total_cleanable_mb: 0.02,
             safe_cache_mb: 0.0,
-            chat_media_mb: 0.01,
+            chat_media_mb: 0.02,
             big_files_mb: 0.0,
             protected_db_mb: 0.01,
             elapsed_ms: 1,
@@ -648,22 +972,72 @@ mod tests {
                 cat: "deep_media".into(),
                 path: dir.to_string_lossy().to_string(),
                 min_age_days: 0,
+                allow_locked: false,
             },
             JobItem {
                 id: "deep_wx_db_c".into(),
-                name: "微信数据库".into(),
+                name: "微信文字聊天记录".into(),
                 cat: "deep".into(),
                 path: dir.to_string_lossy().to_string(),
                 min_age_days: 0,
+                allow_locked: false,
+            },
+            JobItem {
+                id: "deep_game_c".into(),
+                name: "游戏核心包".into(),
+                cat: "deep".into(),
+                path: dir.to_string_lossy().to_string(),
+                min_age_days: 0,
+                allow_locked: false,
             },
         ];
-        let (plan, frozen) = build_frozen_plan_with_deep(&reqs, "recycle", &[], &[], Some(&ds)).unwrap();
-        assert_eq!(plan.files, 1);
+        let (mut plan, mut frozen) =
+            build_frozen_plan_with_deep(&reqs, "permanent", &[], &[], Some(&ds)).unwrap();
+        assert_eq!(plan.files, 2, "媒体与用户勾选的文字聊天记录均应纳入计划");
         assert_eq!(plan.media_count, 1);
+        assert_eq!(plan.chat_db_count, 1);
         assert!(plan.requires_ack);
         assert!(!plan.needs_admin);
-        assert_eq!(plan.blocked.len(), 1);
+        assert_eq!(plan.blocked.len(), 1, "未解锁的游戏核心包应默认被拦截");
+        assert_eq!(frozen.delete_mode, "permanent");
+        // 就地切换删除模式无需重新扫盘
+        switch_frozen_plan_mode(&mut plan, &mut frozen, "recycle").unwrap();
+        assert_eq!(plan.delete_mode, "recycle");
         assert_eq!(frozen.delete_mode, "recycle");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parallel_plan_handles_thousands_of_files_quickly() {
+        let dir = std::env::temp_dir().join(format!("cleaner-perf-{}", random_token_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for sub in 0..8 {
+            let sd = dir.join(format!("s{sub}"));
+            std::fs::create_dir_all(&sd).unwrap();
+            for i in 0..150 {
+                std::fs::write(sd.join(format!("f{i}.tmp")), b"0123456789abcdef").unwrap();
+            }
+        }
+        let items: Vec<JobItem> = (0..8)
+            .map(|sub| JobItem {
+                id: format!("agent_{sub}"),
+                name: format!("缓存 {sub}"),
+                cat: "agent".into(),
+                path: dir.join(format!("s{sub}")).to_string_lossy().to_string(),
+                min_age_days: 0,
+                allow_locked: false,
+            })
+            .collect();
+        let t0 = Instant::now();
+        let (plan, frozen) = build_frozen_plan(&items, "permanent", &[], &[]).unwrap();
+        let elapsed = t0.elapsed();
+        assert_eq!(plan.files, 1200);
+        assert_eq!(frozen.files.len(), 1200);
+        assert!(
+            elapsed.as_secs() < 5,
+            "1200 个文件并发核验不应缓慢，实际耗时 {:?}",
+            elapsed
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

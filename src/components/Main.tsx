@@ -69,16 +69,39 @@ const Row = memo(function Row({
   const [locks, setLocks] = useState<string[] | null>(null);
   const [loadingLocks, setLoadingLocks] = useState(false);
 
+  const isHighRiskItem = (() => {
+    if (rowState !== 'normal' || lockedCat) return false;
+    const low = (item.path || '').replace(/\//g, '\\').toLowerCase();
+    return (
+      low.endsWith('.vhdx') ||
+      low.endsWith('.vhd') ||
+      low.endsWith('.vmdk') ||
+      low.endsWith('.vdi') ||
+      low.endsWith('.qcow2') ||
+      low.includes('\\db_storage') ||
+      low.includes('\\nt_db') ||
+      low.includes('\\micromsg') ||
+      low.includes('\\msg3.0.db') ||
+      low.includes('\\.claude\\') ||
+      low.includes('\\.codex\\') ||
+      low.includes('\\.gemini\\antigravity\\brain') ||
+      low.includes('\\.cache\\') ||
+      low.endsWith('\\.cache')
+    );
+  })();
+
   const tag =
     rowState === 'done'
-      ? { cls: 'safe', text: '已清理' }
+      ? { cls: 'safe', text: '已清理', excl: false }
       : rowState === 'active'
-        ? { cls: 'cleaning', text: '清理中' }
+        ? { cls: 'cleaning', text: '清理中', excl: false }
         : rowState === 'queued'
-          ? { cls: 'mute', text: '等待中' }
+          ? { cls: 'mute', text: '等待中', excl: false }
           : lockedCat
-            ? { cls: 'mute', text: '只读' }
-            : { cls: item.risk, text: RISK_LABEL[item.risk] };
+            ? { cls: 'mute', text: '只读', excl: false }
+            : isHighRiskItem
+              ? { cls: 'ban', text: '高影响 · 慎删', excl: true }
+              : { cls: item.risk, text: RISK_LABEL[item.risk], excl: false };
 
   useEffect(() => {
     if (!isOpen || locks !== null || lockedCat || item.pending) return;
@@ -116,8 +139,10 @@ const Row = memo(function Row({
           ? 'is-queued'
           : '';
 
+  const showHighWarn = isHighRiskItem && on && !locked;
+
   return (
-    <div className={`sheet-item ${isOpen ? 'open' : ''} ${stateCls}`}>
+    <div className={`sheet-item ${isOpen ? 'open' : ''} ${stateCls} ${showHighWarn ? 'is-high-checked' : ''}`}>
       <div className="sheet-item-inner">
         <div
           className={`hrow ${on ? 'on' : ''} ${locked ? 'locked' : ''}`}
@@ -137,7 +162,11 @@ const Row = memo(function Row({
             aria-label={locked ? `${item.name} 当前不可勾选` : `勾选 ${item.name}`}
             aria-pressed={on}
           >
-            <span className={`cb ${on ? 'checked' : ''} ${rowState === 'done' ? 'done' : ''}`}>
+            <span
+              className={`cb ${on ? 'checked' : ''} ${rowState === 'done' ? 'done' : ''} ${
+                showHighWarn ? 'is-high' : ''
+              }`}
+            >
               <Icon name="check" />
             </span>
           </button>
@@ -156,8 +185,9 @@ const Row = memo(function Row({
           </div>
 
           <span className="hrow-size">{liveSizeText}</span>
-          <span className={`tag ${tag.cls}`}>
+          <span className={`tag ${tag.cls}`} title={tag.excl ? item.why : undefined}>
             {rowState === 'active' ? <i className="tag-dot" aria-hidden="true" /> : null}
+            {tag.excl ? <Icon name="alert" /> : null}
             {tag.text}
           </span>
           <Icon name="chev" className="hrow-chev" />
@@ -168,6 +198,20 @@ const Row = memo(function Row({
             </span>
           ) : null}
         </div>
+
+        {isHighRiskItem ? (
+          <div className={`high-warn-drawer ${showHighWarn ? 'open' : ''}`}>
+            <div className="high-warn-drawer-inner">
+              <div className="high-warn-callout">
+                <Icon name="alert" />
+                <span>
+                  <b>高影响提醒：</b>
+                  {item.why}
+                </span>
+              </div>
+            </div>
+          </div>
+        ) : null}
 
         <div className={`detail-collapse ${isOpen ? 'open' : ''}`}>
           <div className="detail-collapse-inner">
@@ -269,7 +313,11 @@ export function Main() {
     error,
     startScan,
     toggleAllInCat,
+    selectAgentSafeOnly,
     clearAgentProposals,
+    setCat,
+    sendChat,
+    disks,
   } = useStore(
     useShallow((s) => ({
       scan: s.scan,
@@ -289,11 +337,16 @@ export function Main() {
       error: s.error,
       startScan: s.startScan,
       toggleAllInCat: s.toggleAllInCat,
+      selectAgentSafeOnly: s.selectAgentSafeOnly,
       clearAgentProposals: s.clearAgentProposals,
+      setCat: s.setCat,
+      sendChat: s.sendChat,
+      disks: s.disks,
     })),
   );
 
   const [showReg, setShowReg] = useState(false);
+  const [agentRiskFilter, setAgentRiskFilter] = useState<'all' | 'safe' | 'suggest' | 'caution'>('all');
 
   const renderCleanList = () => {
     if (scene === 'scan' || scanning) {
@@ -471,6 +524,18 @@ export function Main() {
       const c = scan.categories.find((x) => x.id === 'agent');
       const items = c?.items ?? [];
       const selectable = items.filter((i) => !i.pending);
+      const safeSuggestCount = selectable.filter((i) => i.risk === 'safe' || i.risk === 'suggest').length;
+      const safeCount = selectable.filter((i) => i.risk === 'safe').length;
+      const suggestCount = selectable.filter((i) => i.risk === 'suggest').length;
+      const cautionCount = selectable.filter((i) => i.risk === 'caution' || i.risk === 'ban').length;
+      const filteredItems =
+        agentRiskFilter === 'all'
+          ? items
+          : items.filter((i) =>
+              agentRiskFilter === 'caution'
+                ? i.risk === 'caution' || i.risk === 'ban'
+                : i.risk === agentRiskFilter,
+            );
       const selectedCount = selectable.filter((i) => checked[i.id]).length;
       const totalMb = selectable.reduce((s, i) => {
         if (!doneSet) return s + i.mb;
@@ -490,6 +555,17 @@ export function Main() {
               </span>
             </h3>
             <div className="sec-acts">
+              {safeSuggestCount > 0 && !busy ? (
+                <button
+                  type="button"
+                  className="deep-rec-btn"
+                  onClick={selectAgentSafeOnly}
+                  title="仅勾选标记为「安全」和「建议清理」的条目，谨慎项留给你逐项核对"
+                >
+                  <Icon name="spark" />
+                  <span>一键勾选放心/建议项 ({safeSuggestCount})</span>
+                </button>
+              ) : null}
               {selectable.length > 0 && !busy ? (
                 <button
                   type="button"
@@ -507,10 +583,42 @@ export function Main() {
             </div>
           </div>
 
-          {items.length === 0 ? emptySheet : <div className="glass-sheet">{items.map(renderItemRow)}</div>}
+          {items.length > 0 ? (
+            <div className="deep-group-pills agent-risk-pills">
+              {[
+                { id: 'all' as const, label: '全部推荐', n: items.length },
+                { id: 'safe' as const, label: '放心删', n: safeCount },
+                { id: 'suggest' as const, label: '建议删', n: suggestCount },
+                { id: 'caution' as const, label: '谨慎核对', n: cautionCount },
+              ]
+                .filter((p) => p.id === 'all' || p.n > 0)
+                .map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className={`deep-gpill ${agentRiskFilter === p.id ? 'on' : ''}`}
+                    onClick={() => setAgentRiskFilter(p.id)}
+                  >
+                    <span>{p.label}</span>
+                    <em>{p.n}</em>
+                  </button>
+                ))}
+            </div>
+          ) : null}
+
+          {items.length === 0 ? (
+            emptySheet
+          ) : filteredItems.length === 0 ? (
+            <div className="empty-sheet glass-sheet">
+              <b>该风险分类下暂无条目</b>
+              <p>切换上方筛选胶囊可查看其他 AI 推荐项。</p>
+            </div>
+          ) : (
+            <div className="glass-sheet">{filteredItems.map(renderItemRow)}</div>
+          )}
 
           <div className="view-footnote">
-            提示：AI 推荐项默认不勾选，点击任意一项可展开查看路径和删后影响。
+            提示：AI 推荐项默认不勾选，点「一键勾选放心/建议项」可只选纯缓存；聊天记录、网页离线数据与历史会话会标为「谨慎清理」交由你单独确认。
           </div>
         </div>
       );
@@ -596,6 +704,47 @@ export function Main() {
             {showReg ? <div className="glass-sheet">{regItems.map(renderItemRow)}</div> : null}
           </div>
         ) : null}
+
+        {(() => {
+          const cDisk = disks.find((d) => d.drive.toUpperCase() === 'C:');
+          const cPct = cDisk && cDisk.totalGb > 0 ? (cDisk.usedGb / cDisk.totalGb) * 100 : 0;
+          const quickTotalMb = quickGroups
+            .flatMap((g) => g.items)
+            .filter((i) => !i.pending)
+            .reduce((s, i) => s + i.mb, 0);
+          if (busy || (quickTotalMb >= 600 && cPct < 75)) return null;
+          return (
+            <div className="glass-card cdrive-next-card">
+              <div className="cdrive-next-copy">
+                <b>还想腾出更多 C 盘空间？</b>
+                <span>
+                  {cDisk
+                    ? `当前 C 盘已用 ${Math.round(cPct)}%（剩余 ${cDisk.freeGb} GB）。常规垃圾之外，真正吃掉十几 GB 空间的大头常在虚拟内存、旧驱动、浏览器离线数据、微信/QQ 聊天文件与隐藏缓存目录。`
+                    : '常规缓存之外，真正占空间的大头常在虚拟内存、旧驱动、浏览器离线数据与微信/QQ 聊天记录。'}
+                </span>
+              </div>
+              <div className="cdrive-next-acts">
+                <LiquidButton variant="glass" size="sm" onClick={() => setCat('deep')}>
+                  去深度清理
+                </LiquidButton>
+                <LiquidButton variant="glass" size="sm" onClick={() => setCat('diagnose')}>
+                  C 盘体检（虚拟内存/旧驱动）
+                </LiquidButton>
+                <LiquidButton
+                  variant="primary"
+                  size="sm"
+                  onClick={() =>
+                    sendChat(
+                      '请帮我全面深挖 C 盘所有软件沉淀的缓存、旧更新包（*-updater）、浏览器离线数据（WebStorage/IndexedDB）、微信/QQ 媒体与聊天记录以及 .cache / AI 历史产物，按放心删/建议删/别乱删精简汇报，并把全部可清理子目录放进左侧「AI 推荐」。',
+                    )
+                  }
+                >
+                  让 AI 深挖 C 盘
+                </LiquidButton>
+              </div>
+            </div>
+          );
+        })()}
 
         <div className="view-footnote">
           提示：点击任意一项可展开查看路径；系统垃圾、软件缓存与无效快捷方式已合并展示，聊天记录与个人文件不会被自动勾选。

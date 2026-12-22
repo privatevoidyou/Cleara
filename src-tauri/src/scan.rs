@@ -1,9 +1,10 @@
 use crate::exec;
 use crate::model::{Category, CustomRule, ScanItem, ScanResult};
 use crate::util::{
-    canonical_key, expand, expand_env_strict, fmt_size, has_reparse_ancestor_or_self,
-    is_in_sync_root, is_protected_root_or_library, is_reparse_point,
-    rel_time, strict_path_string, to_mb, validate_local_abs_path, DirStat, Filter,
+    canonical_key, entry_is_reparse, expand, expand_env_strict, fmt_size,
+    has_reparse_ancestor_or_self, is_in_sync_root, is_protected_root_or_library, rel_time,
+    strict_path_string, to_mb, validate_local_abs_path, DirStat, Filter, SyncRootMatcher,
+    WhitelistMatcher,
 };
 use crate::win;
 use std::collections::HashSet;
@@ -95,6 +96,122 @@ fn r_builtin(
     }
 }
 
+/// 自动探测 %LOCALAPPDATA% 下所有 Electron / 桌面软件更新后遗留的 `*-updater` 安装包目录（仅含 installer.exe / pending\*.exe 等纯安装残余）
+pub fn discover_electron_updater_dirs() -> Vec<String> {
+    let mut out = Vec::new();
+    let Ok(la) = std::env::var("LOCALAPPDATA") else {
+        return out;
+    };
+    let base = PathBuf::from(&la);
+    if !base.is_dir() || has_reparse_ancestor_or_self(&base) {
+        return out;
+    }
+    let Ok(rd) = std::fs::read_dir(&base) else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if !p.is_dir() || crate::util::is_reparse_point(&p) {
+            continue;
+        }
+        let nm = e.file_name().to_string_lossy().to_string();
+        let low = nm.to_ascii_lowercase();
+        if !low.ends_with("-updater") || low.starts_with('.') {
+            continue;
+        }
+        if let Some(s) = strict_path_string(&p) {
+            if exec::forbidden_reason(&s).is_none() {
+                out.push(s);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// 快速发现 AppData\Roaming / Local 中规则列表未覆盖的其余 Electron / Chromium 桌面软件纯界面缓存目录（用于一键清理补盲）
+fn discover_extra_electron_cache_dirs(covered_prefixes: &[String]) -> Vec<String> {
+    const SKIP_VENDORS: &[&str] = &[
+        "microsoft", "windows", "packages", "temp", "cleaner", "cleara",
+        "io.github.privatevoidyou.cleara", "google", "mozilla", "bravesoftware",
+        "tencent", "kingsoft", "larkshell", "feishu", "dingtalk", "code", "cursor",
+        "windsurf", "trae", "obsidian", "notion", "discord", "slack", "figma",
+        "bilibili", "douyin", "jianyingpro", "netease", "baidu", "quarkclouddrive",
+        "quark", "adrive", "adobe", "jetbrains", "steam", "epicgameslauncher",
+        "nvidia", "nvidia corporation", "amd", "intel", "d3dscache", "crashdumps",
+        "pip", "uv", "npm-cache", "yarn", "nuget", "go-build", "telegram desktop",
+        "programs", "squirreltemp", "elevateddiagnostics", "kugou8", "thunder",
+        "thunder network", "antigravity", "roxybrowser", "orca", "unity", "pnpm-cache",
+        "pnpm",
+    ];
+    const SUBS: &[&str] = &[
+        "Cache",
+        "Code Cache",
+        "GPUCache",
+        "DawnWebGPUCache",
+        "DawnGraphiteCache",
+        "Crashpad",
+    ];
+    let mut out = Vec::new();
+    let mut seen: HashSet<String> = covered_prefixes
+        .iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    for env_key in ["APPDATA", "LOCALAPPDATA"] {
+        let Ok(v) = std::env::var(env_key) else { continue };
+        let base = PathBuf::from(&v);
+        if !base.is_dir() || has_reparse_ancestor_or_self(&base) {
+            continue;
+        }
+        let Ok(rd) = std::fs::read_dir(&base) else { continue };
+        for entry in rd.flatten() {
+            let app_dir = entry.path();
+            if !app_dir.is_dir() || crate::util::is_reparse_point(&app_dir) {
+                continue;
+            }
+            let low = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if low.starts_with('.') || low.ends_with("-updater") || SKIP_VENDORS.contains(&low.as_str()) {
+                continue;
+            }
+            for sub in SUBS {
+                let cand = app_dir.join(sub);
+                if cand.is_dir() && !crate::util::is_reparse_point(&cand) {
+                    if let Some(s) = strict_path_string(&cand) {
+                        let k = s.to_ascii_lowercase();
+                        if exec::forbidden_reason(&s).is_none() && seen.insert(k) {
+                            out.push(s);
+                        }
+                    }
+                }
+            }
+            // 也检查 Electron Partitions\*\Cache
+            let parts_dir = app_dir.join("Partitions");
+            if parts_dir.is_dir() && !crate::util::is_reparse_point(&parts_dir) {
+                if let Ok(prd) = std::fs::read_dir(&parts_dir) {
+                    for pe in prd.flatten().take(8) {
+                        let pp = pe.path();
+                        if !pp.is_dir() || crate::util::is_reparse_point(&pp) {
+                            continue;
+                        }
+                        for sub in ["Cache", "Code Cache", "GPUCache", "DawnWebGPUCache", "DawnGraphiteCache"] {
+                            let cand = pp.join(sub);
+                            if cand.is_dir() && !crate::util::is_reparse_point(&cand) {
+                                if let Some(s) = strict_path_string(&cand) {
+                                    let k = s.to_ascii_lowercase();
+                                    if exec::forbidden_reason(&s).is_none() && seen.insert(k) {
+                                        out.push(s);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 pub fn rules_with_custom(custom: &[CustomRule]) -> Vec<Rule> {
     let (wx_v3, wx_v4) = win::wechat_roots();
 
@@ -102,6 +219,10 @@ pub fn rules_with_custom(custom: &[CustomRule]) -> Vec<Rule> {
     let mut wx_cache: Vec<String> = vec![
         r"%APPDATA%\Tencent\WeChat\log".into(),
         r"%APPDATA%\Tencent\xwechat\log".into(),
+        r"%APPDATA%\Tencent\xwechat\radium\web\profiles_to_delete".into(),
+        r"%APPDATA%\Tencent\xwechat\radium\web\profiles\*\Cache".into(),
+        r"%APPDATA%\Tencent\xwechat\radium\web\profiles\*\Code Cache".into(),
+        r"%APPDATA%\Tencent\xwechat\radium\web\profiles\*\GPUCache".into(),
     ];
     for r in &wx_v3 {
         let base = r.to_string_lossy();
@@ -122,6 +243,7 @@ pub fn rules_with_custom(custom: &[CustomRule]) -> Vec<Rule> {
         steam_cache_pats.push(format!(r"{}\logs", base));
         steam_dl_pats.push(format!(r"{}\steamapps\downloading", base));
     }
+    let updater_dirs = discover_electron_updater_dirs();
 
     let mut list = vec![
         // ---- 系统与用户空间临时垃圾（零管理员权限、绝不碰 C:\Windows / ProgramData，安全可自动重建） ----
@@ -208,9 +330,11 @@ pub fn rules_with_custom(custom: &[CustomRule]) -> Vec<Rule> {
                 r"%LOCALAPPDATA%\Microsoft\Edge\User Data\*\DawnWebGPUCache".into(),
                 r"%LOCALAPPDATA%\Microsoft\Edge\User Data\*\DawnGraphiteCache".into(),
                 r"%LOCALAPPDATA%\Microsoft\Edge\User Data\*\Service Worker\CacheStorage".into(),
+                r"%LOCALAPPDATA%\Microsoft\Edge\User Data\*\Service Worker\ScriptCache".into(),
                 r"%LOCALAPPDATA%\Microsoft\Edge\User Data\component_crx_cache".into(),
                 r"%LOCALAPPDATA%\Microsoft\Edge\User Data\GrShaderCache".into(),
                 r"%LOCALAPPDATA%\Microsoft\Edge\User Data\ShaderCache".into(),
+                r"%LOCALAPPDATA%\Microsoft\Edge\User Data\Crashpad".into(),
             ],
             Filter::All,
             10,
@@ -229,9 +353,11 @@ pub fn rules_with_custom(custom: &[CustomRule]) -> Vec<Rule> {
                 r"%LOCALAPPDATA%\Google\Chrome\User Data\*\DawnWebGPUCache".into(),
                 r"%LOCALAPPDATA%\Google\Chrome\User Data\*\DawnGraphiteCache".into(),
                 r"%LOCALAPPDATA%\Google\Chrome\User Data\*\Service Worker\CacheStorage".into(),
+                r"%LOCALAPPDATA%\Google\Chrome\User Data\*\Service Worker\ScriptCache".into(),
                 r"%LOCALAPPDATA%\Google\Chrome\User Data\component_crx_cache".into(),
                 r"%LOCALAPPDATA%\Google\Chrome\User Data\GrShaderCache".into(),
                 r"%LOCALAPPDATA%\Google\Chrome\User Data\ShaderCache".into(),
+                r"%LOCALAPPDATA%\Google\Chrome\User Data\Crashpad".into(),
             ],
             Filter::All,
             10,
@@ -251,10 +377,19 @@ pub fn rules_with_custom(custom: &[CustomRule]) -> Vec<Rule> {
         r_builtin(
             "app_other_browsers",
             "app",
-            "其他浏览器缓存（360 / QQ / Brave）",
+            "其他浏览器缓存（夸克 / 360 / QQ / Brave）",
             "safe",
             "仅清理网页与脚本缓存，不影响登录状态、密码与收藏夹",
             vec![
+                r"%LOCALAPPDATA%\Quark\User Data\*\Cache".into(),
+                r"%LOCALAPPDATA%\Quark\User Data\*\Code Cache".into(),
+                r"%LOCALAPPDATA%\Quark\User Data\*\GPUCache".into(),
+                r"%LOCALAPPDATA%\Quark\User Data\*\DawnWebGPUCache".into(),
+                r"%LOCALAPPDATA%\Quark\User Data\*\DawnGraphiteCache".into(),
+                r"%LOCALAPPDATA%\Quark\User Data\*\Service Worker\CacheStorage".into(),
+                r"%LOCALAPPDATA%\Quark\User Data\component_crx_cache".into(),
+                r"%LOCALAPPDATA%\Quark\User Data\GrShaderCache".into(),
+                r"%LOCALAPPDATA%\Quark\User Data\ShaderCache".into(),
                 r"%LOCALAPPDATA%\BraveSoftware\Brave-Browser\User Data\*\Cache".into(),
                 r"%LOCALAPPDATA%\BraveSoftware\Brave-Browser\User Data\*\Code Cache".into(),
                 r"%LOCALAPPDATA%\BraveSoftware\Brave-Browser\User Data\*\GPUCache".into(),
@@ -264,6 +399,9 @@ pub fn rules_with_custom(custom: &[CustomRule]) -> Vec<Rule> {
                 r"%LOCALAPPDATA%\Tencent\QQBrowser\User Data\*\Cache".into(),
                 r"%LOCALAPPDATA%\Tencent\QQBrowser\User Data\*\Code Cache".into(),
                 r"%LOCALAPPDATA%\Opera Software\Opera Stable\Cache".into(),
+                r"%APPDATA%\RoxyBrowser\Cache".into(),
+                r"%APPDATA%\RoxyBrowser\Code Cache".into(),
+                r"%APPDATA%\RoxyBrowser\GPUCache".into(),
             ],
             Filter::All,
             10,
@@ -273,15 +411,28 @@ pub fn rules_with_custom(custom: &[CustomRule]) -> Vec<Rule> {
         r_builtin(
             "app_qq_cache",
             "app",
-            "QQ / 企业微信临时缓存",
+            "QQ / 腾讯会议 / WeGame 运行缓存",
             "suggest",
-            "仅清理运行日志与临时缓存，绝不删除聊天记录、图片和接收文件",
+            "仅清理运行日志、旧更新包与内置浏览器缓存，绝不删除聊天记录、图片、接收文件与游戏本体",
             vec![
                 r"%APPDATA%\Tencent\QQ\Temp".into(),
                 r"%APPDATA%\Tencent\Logs".into(),
                 r"%LOCALAPPDATA%\Tencent\QQ\Temp".into(),
+                r"%LOCALAPPDATA%\Tencent\QQGuild\Cache".into(),
+                r"%LOCALAPPDATA%\Tencent\QQGuild\Code Cache".into(),
+                r"%LOCALAPPDATA%\Tencent\QQGuild\GPUCache".into(),
                 r"%APPDATA%\Tencent\WXWork\Log".into(),
                 r"%APPDATA%\Tencent\WXWork\Temp".into(),
+                r"%APPDATA%\Tencent\WeGame\qbcore*\cache".into(),
+                r"%APPDATA%\Tencent\WeGame\qblink_update*".into(),
+                r"%APPDATA%\Tencent\WeGame\cache".into(),
+                r"%APPDATA%\Tencent\WeGame\log".into(),
+                r"%APPDATA%\Tencent\WeGame\temp".into(),
+                r"%APPDATA%\Tencent\WeMeet\Global\Logs".into(),
+                r"%APPDATA%\Tencent\WeMeet\Global\Upgrade".into(),
+                r"%APPDATA%\Tencent\WeMeet\Logs".into(),
+                r"%APPDATA%\Tencent\WeMeet\Cache".into(),
+                r"%APPDATA%\Tencent\WeMeet\Temp".into(),
             ],
             Filter::All,
             8,
@@ -326,11 +477,14 @@ pub fn rules_with_custom(custom: &[CustomRule]) -> Vec<Rule> {
             "app",
             "音乐软件播放缓存",
             "suggest",
-            "网易云音乐 / QQ 音乐的在线试听缓存（不触碰 Spotify 离线下载歌单），清理后联网播放可重新缓冲",
+            "网易云 / QQ 音乐 / 酷狗的在线试听与网页缓存（不触碰已下载曲库与 Spotify 离线歌单），联网可重新缓冲",
             vec![
                 r"%LOCALAPPDATA%\NetEase\CloudMusic\Cache".into(),
                 r"%APPDATA%\Tencent\QQMusic\Cache".into(),
                 r"%APPDATA%\Tencent\QQMusic\Log".into(),
+                r"%APPDATA%\KuGou8\Cache".into(),
+                r"%APPDATA%\KuGou8\CefCache*".into(),
+                r"%APPDATA%\KuGou8\OfflinePackage".into(),
             ],
             Filter::All,
             8,
@@ -361,14 +515,19 @@ pub fn rules_with_custom(custom: &[CustomRule]) -> Vec<Rule> {
         r_builtin(
             "app_netdisk_cache",
             "app",
-            "网盘客户端界面缓存",
+            "网盘与下载器界面缓存",
             "suggest",
-            "百度网盘 / 夸克网盘的日志与网页缓存，不影响云端与本地已下载文件",
+            "百度网盘 / 夸克网盘 / 迅雷的日志与网页缓存，不影响云端与本地已下载文件",
             vec![
                 r"%APPDATA%\baidu\BaiduNetdisk\logs".into(),
                 r"%LOCALAPPDATA%\QuarkCloudDrive\Cache".into(),
                 r"%LOCALAPPDATA%\QuarkCloudDrive\Code Cache".into(),
                 r"%LOCALAPPDATA%\QuarkCloudDrive\GPUCache".into(),
+                r"%APPDATA%\thunder\Cache".into(),
+                r"%APPDATA%\thunder\Code Cache".into(),
+                r"%APPDATA%\thunder\GPUCache".into(),
+                r"%LOCALAPPDATA%\Thunder Network\Thunder\Cache".into(),
+                r"%LOCALAPPDATA%\Thunder Network\Thunder\Temp".into(),
             ],
             Filter::All,
             8,
@@ -377,9 +536,9 @@ pub fn rules_with_custom(custom: &[CustomRule]) -> Vec<Rule> {
         r_builtin(
             "app_social_global",
             "app",
-            "Discord / Notion 界面缓存",
+            "Notion / Discord / 桌面应用界面缓存",
             "suggest",
-            "仅清理客户端网页缓存与日志，不影响账号登录与内容",
+            "仅清理客户端网页、着色器与分区渲染缓存，不影响账号登录与内容",
             vec![
                 r"%APPDATA%\discord\Cache".into(),
                 r"%APPDATA%\discord\Code Cache".into(),
@@ -387,6 +546,20 @@ pub fn rules_with_custom(custom: &[CustomRule]) -> Vec<Rule> {
                 r"%APPDATA%\Notion\Cache".into(),
                 r"%APPDATA%\Notion\Code Cache".into(),
                 r"%APPDATA%\Notion\GPUCache".into(),
+                r"%APPDATA%\Notion\Partitions\*\Cache".into(),
+                r"%APPDATA%\Notion\Partitions\*\Code Cache".into(),
+                r"%APPDATA%\Notion\Partitions\*\GPUCache".into(),
+                r"%APPDATA%\Notion\Partitions\*\DawnWebGPUCache".into(),
+                r"%APPDATA%\Notion\Partitions\*\DawnGraphiteCache".into(),
+                r"%APPDATA%\Notion\Partitions\*\Service Worker\CacheStorage".into(),
+                r"%APPDATA%\orca\Cache".into(),
+                r"%APPDATA%\orca\Code Cache".into(),
+                r"%APPDATA%\orca\GPUCache".into(),
+                r"%APPDATA%\Antigravity\Cache".into(),
+                r"%APPDATA%\Antigravity\CachedData".into(),
+                r"%APPDATA%\Antigravity\Code Cache".into(),
+                r"%APPDATA%\Antigravity\GPUCache".into(),
+                r"%APPDATA%\Antigravity\logs".into(),
             ],
             Filter::All,
             8,
@@ -442,10 +615,15 @@ pub fn rules_with_custom(custom: &[CustomRule]) -> Vec<Rule> {
         r_builtin(
             "app_npm",
             "app",
-            "npm / Yarn 下载缓存",
+            "npm / Yarn / pnpm / Cargo 下载缓存",
             "suggest",
-            "已下载的组件缓存包（已排除 pnpm 硬链接仓），需要时会自动重新下载",
-            vec![r"%LOCALAPPDATA%\npm-cache".into(), r"%LOCALAPPDATA%\Yarn\Cache".into()],
+            "已下载的组件压缩包缓存（已排除 pnpm 硬链接主仓），需要时会自动重新下载",
+            vec![
+                r"%LOCALAPPDATA%\npm-cache".into(),
+                r"%LOCALAPPDATA%\Yarn\Cache".into(),
+                r"%LOCALAPPDATA%\pnpm-cache".into(),
+                r"%USERPROFILE%\.cargo\registry\cache".into(),
+            ],
             Filter::All,
             10,
             true,
@@ -453,15 +631,49 @@ pub fn rules_with_custom(custom: &[CustomRule]) -> Vec<Rule> {
         r_builtin(
             "app_pip_uv",
             "app",
-            "Python pip / uv 下载缓存",
+            "Python pip / uv / Unity 缓存",
             "suggest",
-            "已下载的安装包缓存，不影响当前环境，需要时会自动重新下载",
-            vec![r"%LOCALAPPDATA%\pip\cache".into(), r"%LOCALAPPDATA%\uv\cache".into()],
+            "Python 安装包缓存与 Unity 渲染/资产本地缓存，不影响当前项目与环境，需要时自动重建",
+            vec![
+                r"%LOCALAPPDATA%\pip\cache".into(),
+                r"%LOCALAPPDATA%\uv\cache".into(),
+                r"%LOCALAPPDATA%\Unity\cache".into(),
+                r"%USERPROFILE%\AppData\LocalLow\Unity\Caches".into(),
+            ],
             Filter::All,
             10,
             true,
         ),
     ];
+
+    if !updater_dirs.is_empty() {
+        list.push(r_builtin(
+            "app_electron_updaters",
+            "app",
+            "软件自动更新残留安装包（*-updater）",
+            "safe",
+            "桌面软件更新完成后遗留在 C 盘 AppData\\Local 的旧版安装程序，删除后完全不影响软件运行",
+            updater_dirs,
+            Filter::All,
+            4,
+            true,
+        ));
+    }
+
+    let extra_electron = discover_extra_electron_cache_dirs(&[]);
+    if !extra_electron.is_empty() {
+        list.push(r_builtin(
+            "app_generic_electron",
+            "app",
+            "其他桌面软件界面与着色器缓存",
+            "suggest",
+            "自动识别的第三方桌面应用网页/GPU 渲染缓存（Cache / Code Cache / GPUCache），不影响登录态与数据",
+            extra_electron,
+            Filter::All,
+            8,
+            true,
+        ));
+    }
 
     list.push(r_builtin(
         "app_wechat_cache",
@@ -681,6 +893,7 @@ fn scan_big_files(
     if has_reparse_ancestor_or_self(&hp) {
         return (hits, false);
     }
+    let sync = SyncRootMatcher::current();
     let min_bytes = min_mb * 1024 * 1024;
     let walker = walkdir::WalkDir::new(&hp)
         .max_depth(8)
@@ -689,14 +902,14 @@ fn scan_big_files(
         .into_iter()
         .filter_entry(|e| {
             let ep = e.path();
-            if is_reparse_point(ep) || is_in_sync_root(ep) || matcher.matches_fast(ep) {
+            if entry_is_reparse(e) || sync.matches_fast(ep) || matcher.matches_fast(ep) {
                 return false;
             }
             if e.depth() > 0 && e.file_type().is_dir() {
                 let nm = e.file_name().to_string_lossy().to_ascii_lowercase();
                 if matches!(
                     nm.as_str(),
-                    "node_modules" | ".git" | ".cargo" | ".rustup" | "packages" | "cachestorage"
+                    "node_modules" | ".git" | ".cargo" | ".rustup" | "packages" | "cachestorage" | "cleara"
                 ) {
                     return false;
                 }
@@ -871,9 +1084,28 @@ pub fn run_scan_with_rules(
             let (items, done, truncated, matcher) = (&items, &done, &truncated, &matcher);
             s.spawn(move || {
                 if with_big {
-                    let (hits, tr) = scan_big_files(500, 40, Duration::from_secs(25), matcher);
+                    let (hits, tr) = scan_big_files(500, 40, Duration::from_secs(10), matcher);
                     *truncated.lock().unwrap_or_else(|e| e.into_inner()) = tr;
                     for (i, h) in hits.iter().enumerate() {
+                        let p_str = h.path.to_string_lossy().to_string();
+                        let ext_low = h
+                            .path
+                            .extension()
+                            .and_then(|s| s.to_str())
+                            .map(|s| s.to_ascii_lowercase())
+                            .unwrap_or_default();
+                        let is_vm_disk = matches!(
+                            ext_low.as_str(),
+                            "vhdx" | "vhd" | "vmdk" | "vdi" | "qcow2"
+                        );
+                        let is_chat_db = crate::exec::is_chat_db_path_str(&p_str);
+                        let why = if is_vm_disk {
+                            "高影响警告：这是虚拟机 / WSL2 / Docker 虚拟磁盘镜像，删除会导致对应环境及内部数据彻底丢失，请确认不再需要后再勾选".into()
+                        } else if is_chat_db {
+                            "高影响警告：这是微信 / QQ 本地文字聊天记录数据库，删除会清空对应账号的本地文字记录，请确认后再手动勾选".into()
+                        } else {
+                            "超过 500 MB 的本地大文件，确认不再需要后再手动勾选".into()
+                        };
                         items.lock().unwrap_or_else(|e| e.into_inner()).push(ScanItem {
                             id: format!("big_{}", i),
                             cat: "big".into(),
@@ -881,15 +1113,15 @@ pub fn run_scan_with_rules(
                                 .path
                                 .file_name()
                                 .map(|s| s.to_string_lossy().to_string())
-                                .unwrap_or_else(|| h.path.to_string_lossy().to_string()),
+                                .unwrap_or_else(|| p_str.clone()),
                             tot: fmt_size(h.bytes),
                             mb: to_mb(h.bytes),
                             files: 1,
                             risk: "caution".into(),
-                            path: h.path.to_string_lossy().to_string(),
+                            path: p_str,
                             acc: rel_time(h.last),
                             lock: LOCK_LAZY.to_string(),
-                            why: "超过 500 MB 的本地大文件，确认不再需要后再手动勾选".into(),
+                            why,
                             default_on: false,
                             pending: false,
                             samples: vec![],
@@ -948,6 +1180,7 @@ pub fn run_scan_with_rules(
     }
 }
 
+#[allow(dead_code)]
 pub fn files_for_item_with_rules(
     id: &str,
     cat: &str,
@@ -958,16 +1191,17 @@ pub fn files_for_item_with_rules(
     files_for_item_limited(id, cat, path, whitelist, custom_rules, None)
 }
 
-pub fn files_for_item_limited(
+pub fn files_for_item_with_ctx(
     id: &str,
     cat: &str,
     path: &str,
-    whitelist: &[String],
-    custom_rules: &[CustomRule],
+    matcher: &WhitelistMatcher,
+    sync: &SyncRootMatcher,
+    rules: &[Rule],
+    app_roots: &HashSet<String>,
     limit: Option<usize>,
 ) -> Vec<(PathBuf, u64)> {
     if cat == "lnk" && id == "lnk_broken" {
-        let matcher = crate::util::WhitelistMatcher::compile(whitelist);
         let iter = win::broken_shortcut_paths()
             .into_iter()
             .filter(|(p, _, _)| !matcher.matches_strict(p))
@@ -986,8 +1220,8 @@ pub fn files_for_item_limited(
         }
         let p = PathBuf::from(&clean);
         if has_reparse_ancestor_or_self(&p)
-            || is_in_sync_root(&p)
-            || crate::util::is_whitelisted(&p, whitelist)
+            || sync.matches_strict(&p)
+            || matcher.matches_strict(&p)
         {
             return vec![];
         }
@@ -995,33 +1229,41 @@ pub fn files_for_item_limited(
             return vec![];
         };
         if cat == "agent" {
-            let roots = crate::chat::installed_app_roots_pub();
             if !crate::chat::agent_path_allowed(&clean)
-                || crate::chat::is_installed_app_root(&clean, &roots)
+                || crate::chat::is_installed_app_root(&clean, app_roots)
             {
                 return vec![];
             }
         }
         if md.file_type().is_file() {
-            if cat == "agent" && !crate::chat::agent_descendant_allowed(&p) {
+            if cat == "agent" && !crate::chat::agent_descendant_allowed_fast(&p) {
                 return vec![];
             }
             return vec![(p, md.len())];
         }
         if cat == "agent" && md.file_type().is_dir() {
             let mut out = Vec::new();
-            let guard = |ep: &Path| !crate::chat::agent_descendant_allowed(ep);
-            crate::util::walk_files_capped(&p, &Filter::All, 8, whitelist, limit, Some(&guard), &mut out);
+            let guard = |ep: &Path| !crate::chat::agent_descendant_allowed_fast(ep);
+            crate::util::walk_files_with_matcher(
+                &p,
+                &Filter::All,
+                8,
+                matcher,
+                sync,
+                limit,
+                Some(&guard),
+                &mut out,
+            );
             return out;
         }
         return vec![];
     }
-    let Some(r) = rules_with_custom(custom_rules).into_iter().find(|r| r.id == id) else {
+    let Some(r) = rules.iter().find(|r| r.id == id) else {
         return vec![];
     };
     let mut out: Vec<(PathBuf, u64)> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
-    for root in expand_rule_paths(&r) {
+    for root in expand_rule_paths(r) {
         if let Some(max_n) = limit {
             if out.len() >= max_n {
                 break;
@@ -1029,9 +1271,10 @@ pub fn files_for_item_limited(
         }
         let rem = limit.map(|n| n.saturating_sub(out.len()));
         let mut tmp = Vec::new();
-        crate::util::walk_files_capped(&root, &r.filter, r.depth, whitelist, rem, None, &mut tmp);
+        crate::util::walk_files_with_matcher(&root, &r.filter, r.depth, matcher, sync, rem, None, &mut tmp);
         for (p, len) in tmp {
-            let key = canonical_key(&p);
+            // 根节点已核验无重解析祖先且遍历不跟随重解析点，按小写规范路径去重即可（避免每文件 canonicalize 开句柄风暴）
+            let key = p.to_string_lossy().to_ascii_lowercase();
             if seen.insert(key) {
                 out.push((p, len));
                 if let Some(max_n) = limit {
@@ -1043,6 +1286,29 @@ pub fn files_for_item_limited(
         }
     }
     out
+}
+
+pub fn files_for_item_limited(
+    id: &str,
+    cat: &str,
+    path: &str,
+    whitelist: &[String],
+    custom_rules: &[CustomRule],
+    limit: Option<usize>,
+) -> Vec<(PathBuf, u64)> {
+    let matcher = WhitelistMatcher::compile(whitelist);
+    let sync = SyncRootMatcher::current();
+    let rules = if cat == "big" || cat == "agent" || cat == "lnk" {
+        Vec::new()
+    } else {
+        rules_with_custom(custom_rules)
+    };
+    let app_roots = if cat == "agent" {
+        crate::chat::installed_app_roots_pub()
+    } else {
+        HashSet::new()
+    };
+    files_for_item_with_ctx(id, cat, path, &matcher, &sync, &rules, &app_roots, limit)
 }
 
 #[cfg(test)]

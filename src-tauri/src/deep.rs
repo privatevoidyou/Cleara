@@ -1,7 +1,7 @@
 //! 全盘深度清理引擎：
-//! - 跨全部本地固定盘符（C: / D: / E: / F: ...）扫描市面主流应用缓存、聊天媒体、旧安装包与大文件
-//! - 严守底线：绝不扫描或删除 C:\Windows / Program Files / ProgramData / 聊天数据库本体 / 云占位 / 软链接
-//! - 微信 / QQ / 企业微信 / 飞书 / 钉钉三层拆分：纯缓存（安全） / 媒体与接收文件（默认不勾选、按时间筛选、优先回收站） / 核心数据库（只读展示 + 官方内清指引）
+//! - 跨全部本地固定盘符（C: / D: / E: / F: ...）扫描市面主流应用缓存、聊天媒体、文字聊天记录数据库、旧安装包与大文件
+//! - 严守底线：绝不扫描或删除 C:\Windows / Program Files / ProgramData 微软组件 / 云占位 / 软链接
+//! - 微信 / QQ / 企业微信 / 飞书 / 钉钉三层清晰拆分：纯缓存（安全） / 媒体与接收文件（默认不勾选、按时间筛选、优先回收站） / 文字聊天记录数据库（默认不勾选、明确告知删后影响并把选择权交给用户）
 //! - 通用 Electron / Chromium 软件缓存自动嗅探，覆盖规则列表之外的新装与小众桌面软件
 
 use crate::exec;
@@ -9,9 +9,9 @@ use crate::model::{
     DeepAgeBuckets, DeepCleanItem, DeepDriveSummary, DeepGroupSummary, DeepRootStat, DeepScanResult,
 };
 use crate::util::{
-    canonical_key, expand, fmt_size, has_reparse_ancestor_or_self, is_cloud_attr,
+    canonical_key, entry_is_reparse, expand, fmt_size, has_reparse_ancestor_or_self, is_cloud_attr,
     is_fixed_drive_letter, is_in_sync_root, is_reparse_point, rel_time, strict_path_string, to_mb,
-    validate_local_abs_path, WhitelistMatcher,
+    validate_local_abs_path, SyncRootMatcher, WhitelistMatcher,
 };
 use crate::win;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -32,7 +32,7 @@ struct DeepSpec {
     id: String,
     group: &'static str,
     app_name: &'static str,
-    kind: &'static str, // cache | chat_media | installer | protected_db
+    kind: &'static str, // cache | chat_media | chat_db | ai_data | model_cache | web_data | installer | protected_db
     name: String,
     risk: &'static str,
     why: String,
@@ -40,6 +40,7 @@ struct DeepSpec {
     patterns: Vec<String>,
     extensions: Vec<String>,
     base_min_age_days: u64,
+    min_age_hours: u64,
     depth: usize,
     read_only: bool,
     prefer_recycle: bool,
@@ -65,7 +66,6 @@ fn drive_tag(drive: &str) -> String {
 }
 
 fn is_chat_db_path(path: &Path) -> bool {
-    let low = path.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
     let name = path
         .file_name()
         .and_then(|s| s.to_str())
@@ -80,7 +80,11 @@ fn is_chat_db_path(path: &Path) -> bool {
     {
         return true;
     }
-    low.contains("\\db_storage") || low.contains("\\nt_db") || low.contains("\\all_users")
+    if let Some(s) = strict_path_string(path) {
+        exec::is_chat_db_path_str(&s)
+    } else {
+        exec::is_chat_db_path_str(&path.to_string_lossy())
+    }
 }
 
 fn ext_matches(path: &Path, exts: &[String]) -> bool {
@@ -195,12 +199,15 @@ fn sanitize_id_slug(raw: &str) -> String {
                 '_'
             }
         })
-        .take(24)
+        .take(20)
         .collect();
-    if s.is_empty() {
-        "acct".into()
+    let hash = blake3::hash(raw.to_ascii_lowercase().as_bytes()).to_hex();
+    let short_hash = &hash.as_str()[..8];
+    let stem = s.trim_matches('_');
+    if stem.is_empty() {
+        format!("id_{}", short_hash)
     } else {
-        s
+        format!("{}_{}", stem, short_hash)
     }
 }
 
@@ -208,18 +215,22 @@ fn walk_deep_roots(
     roots: &[PathBuf],
     spec: &DeepSpec,
     matcher: &WhitelistMatcher,
+    sync: &SyncRootMatcher,
     budget: Duration,
 ) -> WalkSummary {
     let start = Instant::now();
     let now = SystemTime::now();
-    let min_age_secs = spec.base_min_age_days.saturating_mul(SECS_DAY);
+    let min_age_secs = spec
+        .base_min_age_days
+        .saturating_mul(SECS_DAY)
+        .max(spec.min_age_hours.saturating_mul(3600));
     let mut sum = WalkSummary::default();
     let mut top_files: Vec<(u64, String)> = Vec::new();
     let multi_root = roots.len() > 1;
     let mut seen_count = 0u64;
 
     for root in roots {
-        if has_reparse_ancestor_or_self(root) || is_in_sync_root(root) || matcher.matches_strict(root)
+        if has_reparse_ancestor_or_self(root) || sync.matches_strict(root) || matcher.matches_strict(root)
         {
             continue;
         }
@@ -232,12 +243,12 @@ fn walk_deep_roots(
             .into_iter()
             .filter_entry(|e| {
                 let ep = e.path();
-                if is_reparse_point(ep) || is_in_sync_root(ep) || matcher.matches_fast(ep) {
+                if entry_is_reparse(e) || sync.matches_fast(ep) || matcher.matches_fast(ep) {
                     return false;
                 }
                 if !spec.read_only && e.depth() > 0 && e.file_type().is_dir() {
                     if let Some(s) = strict_path_string(ep) {
-                        if exec::forbidden_reason(&s).is_some() {
+                        if exec::forbidden_reason_clean_fast(&s).is_some() {
                             return false;
                         }
                     }
@@ -259,7 +270,7 @@ fn walk_deep_roots(
                 continue;
             };
             if !spec.read_only {
-                if exec::forbidden_reason(&ep_str).is_some() {
+                if exec::forbidden_reason_clean_fast(&ep_str).is_some() {
                     continue;
                 }
                 if spec.kind == "chat_media" && is_chat_db_path(ep) {
@@ -339,8 +350,19 @@ fn walk_deep_roots(
 fn expand_spec_roots_by_drive(spec: &DeepSpec) -> BTreeMap<String, Vec<PathBuf>> {
     let mut by_drive: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
     let mut seen: HashSet<String> = HashSet::new();
+    let qq_classic_only = spec.id == "deep_qq_classic_db";
     for pat in &spec.patterns {
         for p in expand(pat) {
+            if qq_classic_only {
+                let leaf = p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.to_ascii_lowercase())
+                    .unwrap_or_default();
+                if matches!(leaf.as_str(), "all users" | "all_users" | "mobilefile") {
+                    continue;
+                }
+            }
             if has_reparse_ancestor_or_self(&p) || is_in_sync_root(&p) {
                 continue;
             }
@@ -392,6 +414,7 @@ fn build_deep_specs() -> Vec<DeepSpec> {
             patterns,
             extensions: vec![],
             base_min_age_days: 0,
+            min_age_hours: 0,
             depth: 10,
             read_only: false,
             prefer_recycle: false,
@@ -421,6 +444,7 @@ fn build_deep_specs() -> Vec<DeepSpec> {
             patterns,
             extensions: vec![],
             base_min_age_days: 0,
+            min_age_hours: 0,
             depth: 10,
             read_only: false,
             prefer_recycle: true,
@@ -434,7 +458,9 @@ fn build_deep_specs() -> Vec<DeepSpec> {
                    name: &str,
                    why: &str,
                    guide: &str,
-                   patterns: Vec<String>| {
+                   patterns: Vec<String>,
+                   extensions: Vec<String>,
+                   depth: usize| {
         if patterns.is_empty() {
             return;
         }
@@ -442,16 +468,17 @@ fn build_deep_specs() -> Vec<DeepSpec> {
             id: id.into(),
             group: "social",
             app_name,
-            kind: "protected_db",
+            kind: "chat_db",
             name: name.into(),
-            risk: "ban",
+            risk: "caution",
             why: why.into(),
             guide: guide.into(),
             patterns,
-            extensions: vec![],
+            extensions,
             base_min_age_days: 0,
-            depth: 6,
-            read_only: true,
+            min_age_hours: 0,
+            depth,
+            read_only: false,
             prefer_recycle: true,
             collect_age_buckets: false,
         });
@@ -465,6 +492,10 @@ fn build_deep_specs() -> Vec<DeepSpec> {
         r"%APPDATA%\Tencent\xwechat\update\download".into(),
         r"%APPDATA%\Tencent\xwechat\update\patch".into(),
         r"%APPDATA%\Tencent\WeChat\XPlugin\Plugins\WMPFRuntime\*\Cache".into(),
+        r"%APPDATA%\Tencent\xwechat\radium\web\profiles_to_delete".into(),
+        r"%APPDATA%\Tencent\xwechat\radium\web\profiles\*\Cache".into(),
+        r"%APPDATA%\Tencent\xwechat\radium\web\profiles\*\Code Cache".into(),
+        r"%APPDATA%\Tencent\xwechat\radium\web\profiles\*\GPUCache".into(),
     ];
     let mut wx_img = Vec::new();
     let mut wx_vid = Vec::new();
@@ -476,6 +507,8 @@ fn build_deep_specs() -> Vec<DeepSpec> {
         wx_cache.push(format!(r"{}\*\FileStorage\Cache", b));
         wx_img.push(format!(r"{}\*\FileStorage\MsgAttach", b));
         wx_img.push(format!(r"{}\*\FileStorage\Image", b));
+        wx_img.push(format!(r"{}\*\FileStorage\CustomEmotion", b));
+        wx_img.push(format!(r"{}\*\FileStorage\Voice", b));
         wx_vid.push(format!(r"{}\*\FileStorage\Video", b));
         wx_file.push(format!(r"{}\*\FileStorage\File", b));
         wx_sns.push(format!(r"{}\*\FileStorage\Sns", b));
@@ -486,6 +519,7 @@ fn build_deep_specs() -> Vec<DeepSpec> {
         wx_cache.push(format!(r"{}\*\cache", b));
         wx_img.push(format!(r"{}\*\msg\attach", b));
         wx_img.push(format!(r"{}\*\msg\image", b));
+        wx_img.push(format!(r"{}\*\msg\voice", b));
         wx_vid.push(format!(r"{}\*\msg\video", b));
         wx_file.push(format!(r"{}\*\msg\file", b));
         wx_db.push(format!(r"{}\*\db_storage", b));
@@ -500,12 +534,22 @@ fn build_deep_specs() -> Vec<DeepSpec> {
         "纯运行临时缓存、升级包和日志，清理后不影响聊天记录、图片、视频与登录状态",
         wx_cache,
     );
+    push_cache(
+        &mut specs,
+        "deep_wechat_v3_xplugin",
+        "social",
+        "微信旧版插件",
+        "微信 3.x 历史小程序运行插件（RadiumWMPF）",
+        "suggest",
+        "旧版微信 3.x 留下的小程序运行内核（常占 800 MB+）；已升级微信 4.x 后可放心清理，若仍用旧版需要时会自动重下",
+        vec![r"%APPDATA%\Tencent\WeChat\XPlugin\Plugins\RadiumWMPF".into()],
+    );
     push_media(
         &mut specs,
         "deep_wechat_img",
         "微信",
         "微信聊天图片与缩略图（MsgAttach / Image）",
-        "微信群聊与好友发送的历史图片与表情缩略图（支持按 90/180/365 天筛选；默认移入回收站可还原）",
+        "微信群聊与好友发送的历史图片与表情缩略图（支持按 90/180/365 天筛选；确认窗内可一键切换移入回收站）",
         "清理前建议先退出微信；如需按具体好友/群聊选择性清理，可打开微信 → 设置 → 通用设置 → 存储空间管理。",
         wx_img,
     );
@@ -514,7 +558,7 @@ fn build_deep_specs() -> Vec<DeepSpec> {
         "deep_wechat_video",
         "微信",
         "微信聊天视频（Video）",
-        "聊天中查看和缓存的短视频文件，通常占用数 GB 空间（支持按时间筛选；默认移入回收站）",
+        "聊天中查看和缓存的短视频文件，通常占用数 GB 空间（支持按时间筛选；确认窗内可一键切换移入回收站）",
         "重要视频请先点击「打开文件夹」备份后再清理，或使用时间筛选仅清半年前/一年前视频。",
         wx_vid,
     );
@@ -540,10 +584,12 @@ fn build_deep_specs() -> Vec<DeepSpec> {
         &mut specs,
         "deep_wechat_db",
         "微信",
-        "微信聊天核心数据库（只读保护）",
-        "存放文字聊天记录与消息索引的核心 SQLite 数据库；为防止微信启动崩溃或记录全灭，Cleara 硬禁止外部直接删除",
-        "如需清理文字聊天记录：打开微信 → 左下角「三」菜单 → 设置 → 通用设置 → 存储空间 → 管理，按联系人安全清空。",
+        "微信文字聊天记录（可按需清空）",
+        "存放该账号本地文字聊天记录的数据库（默认不勾选）。如果你不想保留旧记录或想彻底释放 C 盘空间，可手动勾选清理（不影响好友列表与账号本身，清理前请先退出微信）",
+        "若只想清部分好友/群聊，可打开微信 → 设置 → 通用设置 → 存储空间管理；在 Cleara 勾选会清空该账号全部本地文字记录，确认窗内可一键改移入回收站以便反悔。",
         wx_db,
+        vec![],
+        6,
     );
 
     // QQ / QQNT（跨全部盘符）
@@ -559,18 +605,23 @@ fn build_deep_specs() -> Vec<DeepSpec> {
     let mut qq_vid = Vec::new();
     let mut qq_file = Vec::new();
     let mut qq_db = Vec::new();
+    let mut qq_classic_db = Vec::new();
     for r in &qq_roots {
         let b = r.to_string_lossy();
         qq_cache.push(format!(r"{}\All Users\QQ\Misc", b));
         qq_cache.push(format!(r"{}\*\nt_qq\nt_data\Emoji", b));
         qq_cache.push(format!(r"{}\*\nt_qq\nt_data\Thumb", b));
+        qq_cache.push(format!(r"{}\*\nt_qq\nt_data\MarketFace", b));
         qq_img.push(format!(r"{}\*\Image", b));
+        qq_img.push(format!(r"{}\*\Audio", b));
         qq_img.push(format!(r"{}\*\nt_qq\nt_data\Pic", b));
+        qq_img.push(format!(r"{}\*\nt_qq\nt_data\Ptt", b));
         qq_vid.push(format!(r"{}\*\Video", b));
         qq_vid.push(format!(r"{}\*\nt_qq\nt_data\Video", b));
         qq_file.push(format!(r"{}\*\FileRecv", b));
         qq_file.push(format!(r"{}\*\nt_qq\nt_data\File", b));
         qq_db.push(format!(r"{}\*\nt_qq\nt_db", b));
+        qq_classic_db.push(format!(r"{}\*", b));
     }
     push_cache(
         &mut specs,
@@ -587,7 +638,7 @@ fn build_deep_specs() -> Vec<DeepSpec> {
         "deep_qq_img",
         "QQ / QQNT",
         "QQ 聊天图片缓存（Image / Pic）",
-        "QQ 群聊与私聊中缓存的历史图片（支持按 90/180/365 天筛选；默认移入回收站）",
+        "QQ 群聊与私聊中缓存的历史图片（支持按 90/180/365 天筛选；确认窗内可一键切换移入回收站）",
         "建议先退出 QQ 再清理，避免文件占用跳过。",
         qq_img,
     );
@@ -596,7 +647,7 @@ fn build_deep_specs() -> Vec<DeepSpec> {
         "deep_qq_video",
         "QQ / QQNT",
         "QQ 聊天短视频（Video）",
-        "QQ 聊天中接收和播放过的视频缓存（支持按时间筛选；默认移入回收站）",
+        "QQ 聊天中接收和播放过的视频缓存（支持按时间筛选；确认窗内可一键切换移入回收站）",
         "重要视频请先打开文件夹确认保留。",
         qq_vid,
     );
@@ -613,10 +664,23 @@ fn build_deep_specs() -> Vec<DeepSpec> {
         &mut specs,
         "deep_qq_db",
         "QQ / QQNT",
-        "QQ 聊天核心数据库（只读保护）",
-        "存放 QQ / QQNT 文字聊天记录的核心数据库；为防账号异常或软件闪退，禁止外部直接删除",
-        "如需清理文字消息：打开 QQ → 左下角设置 → 存储管理 → 聊天数据清理，在官方界面内安全清理。",
+        "QQ / QQNT 文字聊天记录（可按需清空）",
+        "存放 QQNT 本地文字聊天记录的数据库（默认不勾选）。如果你确实想清理该 QQ 号在本地堆积的聊天记录释放空间，可手动勾选清理（不影响好友列表与云端漫游，清理前请先退出 QQ）",
+        "若只想清部分好友/群聊，也可打开 QQ → 设置 → 存储管理 → 聊天数据清理；在 Cleara 勾选会清空该账号本地全部文字记录。",
         qq_db,
+        vec![],
+        6,
+    );
+    push_db(
+        &mut specs,
+        "deep_qq_classic_db",
+        "QQ / QQNT",
+        "旧版 QQ 本地聊天记录数据库（Msg3.0.db）",
+        "旧版 QQ 账号目录下的本地聊天记录数据库文件（默认不勾选）。如不再保留旧聊天记录或为历史残留账号，可手动勾选清理（清理前请先退出 QQ）",
+        "仅匹配账号目录顶层的 .db 聊天数据库文件，不影响其他子目录；确认窗内可一键切换移入回收站以便反悔。",
+        qq_classic_db,
+        vec!["db".into(), "db-wal".into(), "db-shm".into(), "db-journal".into()],
+        1,
     );
 
     // 飞书（Feishu / LarkShell）
@@ -702,10 +766,12 @@ fn build_deep_specs() -> Vec<DeepSpec> {
         &mut specs,
         "deep_wxwork_db",
         "企业微信",
-        "企业微信核心数据目录（只读保护）",
-        "包含企业微信聊天与工作台核心数据库，已锁定禁止外部删除",
-        "如需清理请打开企业微信 → 设置 → 文档/文件管理 → 清理缓存。",
+        "企业微信本地聊天记录（可按需清空）",
+        "存放企业微信本地聊天与工作台缓存数据库（默认不勾选）。确认无需保留旧记录且已退出企业微信时可手动勾选清理",
+        "也可在企业微信 → 设置 → 文档/文件管理 → 清理缓存中按需处理。",
         wxw_db,
+        vec![],
+        6,
     );
 
     let mut ding_cache = vec![
@@ -738,7 +804,7 @@ fn build_deep_specs() -> Vec<DeepSpec> {
         "deep_dingtalk_media",
         "钉钉",
         "钉钉本地媒体与接收文件",
-        "钉钉聊天本地缓存的图片、视频与附件（支持按时间筛选；默认移入回收站）",
+        "钉钉聊天本地缓存的图片、视频与附件（支持按时间筛选；确认窗内可一键切换移入回收站）",
         "也可在钉钉设置 → 通用 → 清理存储空间中管理。",
         ding_media,
     );
@@ -762,6 +828,11 @@ fn build_deep_specs() -> Vec<DeepSpec> {
             r"%APPDATA%\Tencent\WeMeet\Logs".into(),
             r"%APPDATA%\Tencent\WeMeet\Cache".into(),
             r"%APPDATA%\Tencent\WeMeet\Temp".into(),
+            r"%APPDATA%\Tencent\WeMeet\Global\Logs".into(),
+            r"%APPDATA%\Tencent\WeMeet\Global\Upgrade".into(),
+            r"%LOCALAPPDATA%\Tencent\QQGuild\Cache".into(),
+            r"%LOCALAPPDATA%\Tencent\QQGuild\Code Cache".into(),
+            r"%LOCALAPPDATA%\Tencent\QQGuild\GPUCache".into(),
         ],
     );
     push_cache(
@@ -797,9 +868,11 @@ fn build_deep_specs() -> Vec<DeepSpec> {
             r"%LOCALAPPDATA%\Microsoft\Edge\User Data\*\DawnWebGPUCache".into(),
             r"%LOCALAPPDATA%\Microsoft\Edge\User Data\*\DawnGraphiteCache".into(),
             r"%LOCALAPPDATA%\Microsoft\Edge\User Data\*\Service Worker\CacheStorage".into(),
+            r"%LOCALAPPDATA%\Microsoft\Edge\User Data\*\Service Worker\ScriptCache".into(),
             r"%LOCALAPPDATA%\Microsoft\Edge\User Data\component_crx_cache".into(),
             r"%LOCALAPPDATA%\Microsoft\Edge\User Data\GrShaderCache".into(),
             r"%LOCALAPPDATA%\Microsoft\Edge\User Data\ShaderCache".into(),
+            r"%LOCALAPPDATA%\Microsoft\Edge\User Data\Crashpad".into(),
         ],
     );
     push_cache(
@@ -817,9 +890,11 @@ fn build_deep_specs() -> Vec<DeepSpec> {
             r"%LOCALAPPDATA%\Google\Chrome\User Data\*\DawnWebGPUCache".into(),
             r"%LOCALAPPDATA%\Google\Chrome\User Data\*\DawnGraphiteCache".into(),
             r"%LOCALAPPDATA%\Google\Chrome\User Data\*\Service Worker\CacheStorage".into(),
+            r"%LOCALAPPDATA%\Google\Chrome\User Data\*\Service Worker\ScriptCache".into(),
             r"%LOCALAPPDATA%\Google\Chrome\User Data\component_crx_cache".into(),
             r"%LOCALAPPDATA%\Google\Chrome\User Data\GrShaderCache".into(),
             r"%LOCALAPPDATA%\Google\Chrome\User Data\ShaderCache".into(),
+            r"%LOCALAPPDATA%\Google\Chrome\User Data\Crashpad".into(),
         ],
     );
     push_cache(
@@ -839,11 +914,23 @@ fn build_deep_specs() -> Vec<DeepSpec> {
         &mut specs,
         "deep_cn_browsers",
         "browser",
-        "360 / QQ / 夸克 / 搜狗 / Brave / Opera",
+        "夸克 / 360 / QQ / Roxy / Brave / Opera",
         "国产与其他主流浏览器缓存",
         "safe",
-        "覆盖 360 极速/安全、QQ 浏览器、Brave、Opera、Vivaldi 等纯缓存目录，不影响账号密码",
+        "覆盖夸克、360、QQ 浏览器、RoxyBrowser、Brave、Opera、Vivaldi 等纯缓存目录，不影响账号密码",
         vec![
+            r"%LOCALAPPDATA%\Quark\User Data\*\Cache".into(),
+            r"%LOCALAPPDATA%\Quark\User Data\*\Code Cache".into(),
+            r"%LOCALAPPDATA%\Quark\User Data\*\GPUCache".into(),
+            r"%LOCALAPPDATA%\Quark\User Data\*\DawnWebGPUCache".into(),
+            r"%LOCALAPPDATA%\Quark\User Data\*\DawnGraphiteCache".into(),
+            r"%LOCALAPPDATA%\Quark\User Data\*\Service Worker\CacheStorage".into(),
+            r"%LOCALAPPDATA%\Quark\User Data\component_crx_cache".into(),
+            r"%LOCALAPPDATA%\Quark\User Data\GrShaderCache".into(),
+            r"%LOCALAPPDATA%\Quark\User Data\ShaderCache".into(),
+            r"%APPDATA%\RoxyBrowser\Cache".into(),
+            r"%APPDATA%\RoxyBrowser\Code Cache".into(),
+            r"%APPDATA%\RoxyBrowser\GPUCache".into(),
             r"%LOCALAPPDATA%\BraveSoftware\Brave-Browser\User Data\*\Cache".into(),
             r"%LOCALAPPDATA%\BraveSoftware\Brave-Browser\User Data\*\Code Cache".into(),
             r"%LOCALAPPDATA%\BraveSoftware\Brave-Browser\User Data\*\GPUCache".into(),
@@ -858,6 +945,32 @@ fn build_deep_specs() -> Vec<DeepSpec> {
             r"%LOCALAPPDATA%\SogouExplorer\Webkit\Cache".into(),
         ],
     );
+    // 浏览器大站网页离线存储（WebStorage / IndexedDB）：常占数 GB，绝不碰密码/书签/Cookie，但网页应用本地草稿可能重置，默认不勾
+    specs.push(DeepSpec {
+        id: "deep_browser_webdata".into(),
+        group: "browser",
+        app_name: "Edge / Chrome / 夸克",
+        kind: "web_data",
+        name: "浏览器网站离线存储与大站数据库（WebStorage / IndexedDB）".into(),
+        risk: "caution",
+        why: "网页 3D 工具、视频站与在线应用缓存在本地的大体积离线数据（常占 3～10 GB）。清理绝不删密码、书签和登录 Cookie，但个别网页工具未同步的本地草稿可能重置（清理前请先关闭浏览器）".into(),
+        guide: "默认不勾选；确认窗内可一键切换移入回收站，清理前先完全退出 Edge / Chrome 防止文件占用跳过。".into(),
+        patterns: vec![
+            r"%LOCALAPPDATA%\Microsoft\Edge\User Data\*\WebStorage".into(),
+            r"%LOCALAPPDATA%\Microsoft\Edge\User Data\*\IndexedDB".into(),
+            r"%LOCALAPPDATA%\Google\Chrome\User Data\*\WebStorage".into(),
+            r"%LOCALAPPDATA%\Google\Chrome\User Data\*\IndexedDB".into(),
+            r"%LOCALAPPDATA%\Quark\User Data\*\WebStorage".into(),
+            r"%LOCALAPPDATA%\Quark\User Data\*\IndexedDB".into(),
+        ],
+        extensions: vec![],
+        base_min_age_days: 0,
+        min_age_hours: 0,
+        depth: 10,
+        read_only: false,
+        prefer_recycle: true,
+        collect_age_buckets: false,
+    });
 
     // ==================== 3. 影音与创作 ====================
     push_cache(
@@ -928,8 +1041,23 @@ fn build_deep_specs() -> Vec<DeepSpec> {
             r"%APPDATA%\Tencent\QQMusic\Cache".into(),
             r"%APPDATA%\Tencent\QQMusic\Log".into(),
             r"%APPDATA%\KuGou8\Cache".into(),
+            r"%APPDATA%\KuGou8\CefCache*".into(),
+            r"%APPDATA%\KuGou8\OfflinePackage".into(),
             r"%LOCALAPPDATA%\SodaMusic\Cache".into(),
             r"%APPDATA%\SodaMusic\Cache".into(),
+        ],
+    );
+    push_cache(
+        &mut specs,
+        "deep_unity_cache",
+        "media",
+        "Unity / 游戏引擎",
+        "Unity 本地渲染与资产包缓存（LocalLow / Local）",
+        "suggest",
+        "Unity 游戏与编辑器在 C 盘 LocalLow\\Unity\\Caches 沉淀的临时缓存，清理后需要时自动重新生成",
+        vec![
+            r"%USERPROFILE%\AppData\LocalLow\Unity\Caches".into(),
+            r"%LOCALAPPDATA%\Unity\cache".into(),
         ],
     );
     push_cache(
@@ -981,6 +1109,7 @@ fn build_deep_specs() -> Vec<DeepSpec> {
             patterns: steam_dl,
             extensions: vec![],
             base_min_age_days: 0,
+            min_age_hours: 0,
             depth: 8,
             read_only: false,
             prefer_recycle: false,
@@ -1003,6 +1132,8 @@ fn build_deep_specs() -> Vec<DeepSpec> {
             r"%APPDATA%\Tencent\WeGame\log".into(),
             r"%APPDATA%\Tencent\WeGame\cache".into(),
             r"%APPDATA%\Tencent\WeGame\temp".into(),
+            r"%APPDATA%\Tencent\WeGame\qbcore*\cache".into(),
+            r"%APPDATA%\Tencent\WeGame\qblink_update*".into(),
             r"%LOCALAPPDATA%\Battle.net\Cache".into(),
             r"%LOCALAPPDATA%\Riot Games\Riot Client\Logs".into(),
             r"%LOCALAPPDATA%\EADesktop\cache".into(),
@@ -1054,6 +1185,11 @@ fn build_deep_specs() -> Vec<DeepSpec> {
             r"%APPDATA%\aDrive\logs".into(),
             r"%LOCALAPPDATA%\Thunder\Cache".into(),
             r"%LOCALAPPDATA%\Thunder\Logs".into(),
+            r"%LOCALAPPDATA%\Thunder Network\Thunder\Cache".into(),
+            r"%LOCALAPPDATA%\Thunder Network\Thunder\Temp".into(),
+            r"%APPDATA%\thunder\Cache".into(),
+            r"%APPDATA%\thunder\Code Cache".into(),
+            r"%APPDATA%\thunder\GPUCache".into(),
         ],
     );
 
@@ -1081,11 +1217,12 @@ fn build_deep_specs() -> Vec<DeepSpec> {
             kind: "installer",
             name: "30 天前的软件安装包与镜像（.exe / .msi / .iso）".into(),
             risk: "caution",
-            why: "下载目录中超过 30 天未动过的旧安装程序与系统镜像；装完软件后通常不再需要（默认移入回收站）".into(),
+            why: "下载目录中超过 30 天未动过的旧安装程序与系统镜像；装完软件后通常不再需要（确认窗内可一键切换移入回收站）".into(),
             guide: "若其中有绿色免安装软件或珍藏安装包，请先点击「打开文件夹」确认后再清理。".into(),
             patterns: dl_dirs,
             extensions: vec!["exe".into(), "msi".into(), "msix".into(), "iso".into(), "apk".into()],
             base_min_age_days: 30,
+            min_age_hours: 0,
             depth: 3,
             read_only: false,
             prefer_recycle: true,
@@ -1136,34 +1273,113 @@ fn build_deep_specs() -> Vec<DeepSpec> {
             r"%APPDATA%\Notion\Cache".into(),
             r"%APPDATA%\Notion\Code Cache".into(),
             r"%APPDATA%\Notion\GPUCache".into(),
+            r"%APPDATA%\Notion\Partitions\*\Cache".into(),
+            r"%APPDATA%\Notion\Partitions\*\Code Cache".into(),
+            r"%APPDATA%\Notion\Partitions\*\GPUCache".into(),
+            r"%APPDATA%\Notion\Partitions\*\DawnWebGPUCache".into(),
+            r"%APPDATA%\Notion\Partitions\*\DawnGraphiteCache".into(),
+            r"%APPDATA%\Notion\Partitions\*\Service Worker\CacheStorage".into(),
+            r"%APPDATA%\Antigravity\Cache".into(),
+            r"%APPDATA%\Antigravity\CachedData".into(),
+            r"%APPDATA%\Antigravity\Code Cache".into(),
+            r"%APPDATA%\Antigravity\GPUCache".into(),
+            r"%APPDATA%\Antigravity\logs".into(),
+            r"%APPDATA%\orca\Cache".into(),
+            r"%APPDATA%\orca\Code Cache".into(),
+            r"%APPDATA%\orca\GPUCache".into(),
         ],
     );
-    // AI CLI / Agent 长期积累的历史会话记忆与调试日志（严禁碰 auth.json / config.toml / settings.json，默认不勾选且优先回收站）
+    // AI CLI / Agent 长期积累的历史会话记忆、生成产物与调试日志（严禁碰 auth.json / config.toml / settings.json，单独归入 ai_data 绝不被批量聊天媒体连带勾选）
     specs.push(DeepSpec {
         id: "deep_ai_agent_history".into(),
-        group: "dev".into(),
+        group: "dev",
         app_name: "Codex / Claude / WorkBuddy",
-        kind: "chat_media",
-        name: "AI 工具历史对话记忆、会话快照与日志（.codex / .claude）".into(),
+        kind: "ai_data",
+        name: "AI 工具项目记忆、历史会话与产物（.codex / .claude / .workbuddy）".into(),
         risk: "caution",
-        why: "Codex CLI、Claude Code、WorkBuddy 长期积累的旧对话上下文与调试日志（常占数 GB C 盘空间）；底层已锁定保护登录凭据与 config.toml，清理后仅清空旧历史记录（默认移入回收站）".into(),
-        guide: "可用顶部时间筛选（如仅清 90 天前 / 180 天前）保留近期上下文，登录状态和配置文件绝不会被删。".into(),
+        why: "Codex CLI、Claude Code、WorkBuddy 长期积累的旧对话上下文、项目记忆（.claude\\projects）、生成产物与日志；清理会丢失对应历史会话与项目记忆（登录凭据和配置受底层保护不会被删）".into(),
+        guide: "默认绝不自动勾选、也不会被「全选聊天媒体」带走；可用顶部时间筛选仅清 90/180 天前旧记录，确认窗可一键改移入回收站。".into(),
         patterns: vec![
             r"%USERPROFILE%\.codex\sessions".into(),
             r"%USERPROFILE%\.codex\log".into(),
             r"%USERPROFILE%\.codex\tmp".into(),
+            r"%USERPROFILE%\.codex\.tmp".into(),
+            r"%USERPROFILE%\.codex\cache".into(),
+            r"%USERPROFILE%\.codex\visualizations".into(),
+            r"%USERPROFILE%\.codex\generated_images".into(),
             r"%USERPROFILE%\.claude\debug".into(),
             r"%USERPROFILE%\.claude\file-history".into(),
             r"%USERPROFILE%\.claude\todos".into(),
             r"%USERPROFILE%\.claude\projects".into(),
+            r"%USERPROFILE%\.workbuddy\logs".into(),
+            r"%USERPROFILE%\.workbuddy\cache".into(),
+            r"%USERPROFILE%\.workbuddy\blobs".into(),
             r"%USERPROFILE%\.workbuddy-ai\logs".into(),
         ],
         extensions: vec![],
         base_min_age_days: 0,
+        min_age_hours: 0,
         depth: 8,
         read_only: false,
         prefer_recycle: true,
         collect_age_buckets: true,
+    });
+    specs.push(DeepSpec {
+        id: "deep_antigravity_brain".into(),
+        group: "dev",
+        app_name: "Antigravity",
+        kind: "ai_data",
+        name: "Antigravity 历史任务记忆、截图与产物（.gemini\\antigravity\\brain）".into(),
+        risk: "caution",
+        why: "Antigravity 历次对话产生的历史文档、截图、录制与过程产物；清理将清空对应历史任务记忆（账号配置受底层保护不会被删）".into(),
+        guide: "默认绝不自动勾选；建议用顶部时间筛选仅清 90/180 天前的早期任务产物，确认窗内可一键改移入回收站。".into(),
+        patterns: vec![r"%USERPROFILE%\.gemini\antigravity\brain".into()],
+        extensions: vec![],
+        base_min_age_days: 0,
+        min_age_hours: 0,
+        depth: 8,
+        read_only: false,
+        prefer_recycle: true,
+        collect_age_buckets: true,
+    });
+    specs.push(DeepSpec {
+        id: "deep_dot_cache".into(),
+        group: "dev",
+        app_name: "本地模型与工具缓存（.cache）",
+        kind: "model_cache",
+        name: "本地大模型权重与通用下载缓存（%USERPROFILE%\\.cache）".into(),
+        risk: "caution",
+        why: "可能包含体积巨大的 HuggingFace / PyTorch / Whisper 本地模型权重与工具运行时缓存；删后需要重新下载（动辄数 GB～数十 GB），请按需手动勾选".into(),
+        guide: "默认绝不勾选，也不会被「一键勾选建议清理」顺手选中；如需只删个别模型，可点「打开所在文件夹」手动挑删。".into(),
+        patterns: vec![r"%USERPROFILE%\.cache".into()],
+        extensions: vec![],
+        base_min_age_days: 0,
+        min_age_hours: 0,
+        depth: 10,
+        read_only: false,
+        prefer_recycle: true,
+        collect_age_buckets: false,
+    });
+    specs.push(DeepSpec {
+        id: "deep_playwright_browsers".into(),
+        group: "dev",
+        app_name: "Playwright / Chromium 快照",
+        kind: "web_data",
+        name: "自动化工具下载的独立浏览器内核（ms-playwright / chromium-snapshots）".into(),
+        risk: "caution",
+        why: "开发测试或 AI 浏览器工具单独下载的 Chromium 内核副本（常占 1 GB+）；平时不用相关工具可清理，需要时会自动重下".into(),
+        guide: "不会影响你日常使用的 Edge / Chrome 浏览器；如近期要跑自动化脚本请先跳过。".into(),
+        patterns: vec![
+            r"%LOCALAPPDATA%\ms-playwright".into(),
+            r"%USERPROFILE%\.chromium-browser-snapshots".into(),
+        ],
+        extensions: vec![],
+        base_min_age_days: 0,
+        min_age_hours: 0,
+        depth: 8,
+        read_only: false,
+        prefer_recycle: true,
+        collect_age_buckets: false,
     });
     push_cache(
         &mut specs,
@@ -1190,6 +1406,7 @@ fn build_deep_specs() -> Vec<DeepSpec> {
         vec![
             r"%LOCALAPPDATA%\npm-cache".into(),
             r"%LOCALAPPDATA%\Yarn\Cache".into(),
+            r"%LOCALAPPDATA%\pnpm-cache".into(),
             r"%USERPROFILE%\.bun\install\cache".into(),
             r"%LOCALAPPDATA%\pip\cache".into(),
             r"%LOCALAPPDATA%\uv\cache".into(),
@@ -1198,20 +1415,41 @@ fn build_deep_specs() -> Vec<DeepSpec> {
             r"%USERPROFILE%\.cargo\registry\cache".into(),
         ],
     );
-    push_cache(
-        &mut specs,
-        "deep_user_temp",
-        "other_app",
-        "系统用户临时区",
-        "用户临时文件、缩略图与崩溃转储",
-        "safe",
-        "当前账户 Temp / CrashDumps / INetCache（零管理员权限，绝不碰 C:\\Windows）",
-        vec![
+    let updater_dirs = crate::scan::discover_electron_updater_dirs();
+    if !updater_dirs.is_empty() {
+        push_cache(
+            &mut specs,
+            "deep_electron_updaters",
+            "other_app",
+            "桌面软件旧更新包",
+            "C 盘软件自动更新残留安装包（*-updater）",
+            "safe",
+            "各类桌面应用更新完成后遗留在 AppData\\Local 的旧安装包（如 *-updater\\installer.exe / pending），删除完全不影响软件正常使用",
+            updater_dirs,
+        );
+    }
+    specs.push(DeepSpec {
+        id: "deep_user_temp".into(),
+        group: "other_app",
+        app_name: "系统用户临时区",
+        kind: "cache",
+        name: "用户临时文件与崩溃转储（2 小时前）".into(),
+        risk: "safe",
+        why: "当前账户 Temp / CrashDumps / INetCache（仅清理 2 小时前的临时文件以防误删正在安装或编译中的文件；绝不碰 C:\\Windows）".into(),
+        guide: String::new(),
+        patterns: vec![
             r"%LOCALAPPDATA%\Temp".into(),
             r"%LOCALAPPDATA%\CrashDumps".into(),
             r"%LOCALAPPDATA%\Microsoft\Windows\INetCache".into(),
         ],
-    );
+        extensions: vec![],
+        base_min_age_days: 0,
+        min_age_hours: 2,
+        depth: 10,
+        read_only: false,
+        prefer_recycle: false,
+        collect_age_buckets: false,
+    });
 
     specs
 }
@@ -1231,6 +1469,12 @@ fn discover_generic_electron_caches(
             if p.is_dir() && !has_reparse_ancestor_or_self(&p) {
                 roots_to_probe.push(p);
             }
+        }
+    }
+    if let Ok(up) = std::env::var("USERPROFILE") {
+        let ll = PathBuf::from(up).join(r"AppData\LocalLow");
+        if ll.is_dir() && !has_reparse_ancestor_or_self(&ll) {
+            roots_to_probe.push(ll);
         }
     }
     const SKIP_VENDORS: &[&str] = &[
@@ -1264,6 +1508,7 @@ fn discover_generic_electron_caches(
         "netease",
         "baidu",
         "quarkclouddrive",
+        "quark",
         "adrive",
         "adobe",
         "jetbrains",
@@ -1278,6 +1523,8 @@ fn discover_generic_electron_caches(
         "pip",
         "uv",
         "npm-cache",
+        "pnpm-cache",
+        "pnpm",
         "yarn",
         "nuget",
         "go-build",
@@ -1285,21 +1532,31 @@ fn discover_generic_electron_caches(
         "programs",
         "squirreltemp",
         "elevateddiagnostics",
+        "unity",
+        "kugou8",
+        "thunder",
+        "thunder network",
+        "antigravity",
+        "roxybrowser",
+        "orca",
     ];
     const CACHE_SUBDIRS: &[&str] = &[
         "Cache",
+        "Caches",
         "Code Cache",
         "GPUCache",
         "DawnWebGPUCache",
         "DawnGraphiteCache",
         "Crashpad",
+        "logs",
+        "Log",
     ];
 
     let mut seen_app: HashSet<String> = HashSet::new();
     for base in roots_to_probe {
         let Ok(rd) = std::fs::read_dir(&base) else { continue };
         for entry in rd.flatten() {
-            if start.elapsed() > budget || out.len() >= 24 {
+            if start.elapsed() > budget || out.len() >= 48 {
                 break;
             }
             let app_dir = entry.path();
@@ -1308,7 +1565,7 @@ fn discover_generic_electron_caches(
             }
             let raw_name = entry.file_name().to_string_lossy().to_string();
             let low_name = raw_name.to_ascii_lowercase();
-            if low_name.starts_with('.') || SKIP_VENDORS.contains(&low_name.as_str()) {
+            if low_name.starts_with('.') || low_name.ends_with("-updater") || SKIP_VENDORS.contains(&low_name.as_str()) {
                 continue;
             }
             if matcher.matches_fast(&app_dir) {
@@ -1328,11 +1585,39 @@ fn discover_generic_electron_caches(
                     }
                 }
             }
+            for container in ["Partitions", "User Data"] {
+                let cdir = app_dir.join(container);
+                if cdir.is_dir() && !is_reparse_point(&cdir) {
+                    if let Ok(crd) = std::fs::read_dir(&cdir) {
+                        for ce in crd.flatten().take(8) {
+                            let cp = ce.path();
+                            if !cp.is_dir() || is_reparse_point(&cp) {
+                                continue;
+                            }
+                            for sub in ["Cache", "Code Cache", "GPUCache", "DawnWebGPUCache", "DawnGraphiteCache"] {
+                                let c = cp.join(sub);
+                                if c.is_dir() && !is_reparse_point(&c) {
+                                    let key = canonical_key(&c);
+                                    if !already_covered.contains(&key) {
+                                        if let Some(cs) = strict_path_string(&c) {
+                                            if exec::forbidden_reason(&cs).is_none() {
+                                                cache_dirs.push(c);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if cache_dirs.is_empty() {
                 continue;
             }
-            let dedup_key = format!("{}:{}", drive_of(&app_dir), low_name);
-            if !seen_app.insert(dedup_key) {
+            let drv = drive_of(&app_dir);
+            let scope_tag = canonical_key(&base);
+            let dedup_key = format!("{}:{}:{}", drv, scope_tag, low_name);
+            if seen_app.contains(&dedup_key) {
                 continue;
             }
             let dummy = DeepSpec {
@@ -1347,16 +1632,18 @@ fn discover_generic_electron_caches(
                 patterns: vec![],
                 extensions: vec![],
                 base_min_age_days: 0,
+                min_age_hours: 0,
                 depth: 6,
                 read_only: false,
                 prefer_recycle: false,
                 collect_age_buckets: false,
             };
-            let st = walk_deep_roots(&cache_dirs, &dummy, matcher, Duration::from_millis(600));
+            let sync = SyncRootMatcher::current();
+            let st = walk_deep_roots(&cache_dirs, &dummy, matcher, &sync, Duration::from_millis(600));
             if st.bytes < AUTO_CACHE_MIN_BYTES || st.files == 0 {
                 continue;
             }
-            let drv = drive_of(&app_dir);
+            seen_app.insert(dedup_key);
             let root_strs: Vec<String> = cache_dirs
                 .iter()
                 .filter_map(|p| strict_path_string(p))
@@ -1364,11 +1651,7 @@ fn discover_generic_electron_caches(
             if root_strs.is_empty() {
                 continue;
             }
-            let safe_slug: String = low_name
-                .chars()
-                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-                .take(24)
-                .collect();
+            let safe_slug = sanitize_id_slug(&format!("{}|{}", scope_tag, low_name));
             let primary_path = st
                 .root_stats
                 .first()
@@ -1391,6 +1674,8 @@ fn discover_generic_electron_caches(
                 parent_group: String::new(),
                 extensions: vec![],
                 base_min_age_days: 0,
+                min_age_hours: 0,
+                max_depth: 6,
                 acc: rel_time(st.last),
                 why: "自动嗅探到的桌面软件 Chromium/Electron 纯渲染与脚本缓存，不影响账号与用户数据".into(),
                 read_only: false,
@@ -1596,6 +1881,7 @@ fn scan_all_drives_big_files(
         bytes: u64,
         files: u64,
         last: Option<SystemTime>,
+        matched_files: Vec<String>,
         top_files: Vec<(u64, String)>,
     }
 
@@ -1613,6 +1899,7 @@ fn scan_all_drives_big_files(
         .map(|lib| canonical_key(&lib.join("steamapps").join("common")))
         .collect();
     let app_roots = crate::chat::installed_app_roots_pub();
+    let sync = SyncRootMatcher::current();
 
     let disks = win::disks();
     for d in disks {
@@ -1643,7 +1930,7 @@ fn scan_all_drives_big_files(
                 .into_iter()
                 .filter_entry(|e| {
                     let ep = e.path();
-                    if is_reparse_point(ep) || is_in_sync_root(ep) || matcher.matches_fast(ep) {
+                    if entry_is_reparse(e) || sync.matches_fast(ep) || matcher.matches_fast(ep) {
                         return false;
                     }
                     if e.depth() > 0 && e.file_type().is_dir() {
@@ -1668,19 +1955,26 @@ fn scan_all_drives_big_files(
                                 | "nt_db"
                                 | "steamapps"
                                 | "windowsapps"
+                                | "wechat files"
+                                | "xwechat_files"
+                                | "tencent files"
+                                | ".cache"
+                                | ".gemini"
+                                | ".codex"
+                                | ".claude"
                         ) {
                             return false;
                         }
                         if let Some(s) = strict_path_string(ep) {
-                            if exec::forbidden_reason(&s).is_some()
+                            if exec::forbidden_reason_clean_fast(&s).is_some()
                                 || crate::chat::is_installed_app_root(&s, &app_roots)
                             {
                                 return false;
                             }
-                        }
-                        let ck = canonical_key(ep);
-                        if steam_common.iter().any(|sc| ck.starts_with(sc)) {
-                            return false;
+                            let low_dir = s.trim_end_matches('\\').to_ascii_lowercase();
+                            if steam_common.iter().any(|sc| low_dir.starts_with(sc)) {
+                                return false;
+                            }
                         }
                     }
                     true
@@ -1699,7 +1993,7 @@ fn scan_all_drives_big_files(
                 let Some(s) = strict_path_string(ep) else {
                     continue;
                 };
-                if exec::forbidden_reason(&s).is_some() || is_chat_db_path(ep) {
+                if exec::forbidden_reason_clean_fast(&s).is_some() || is_chat_db_path(ep) {
                     continue;
                 }
                 let Ok(md) = entry.metadata() else {
@@ -1727,6 +2021,7 @@ fn scan_all_drives_big_files(
                     });
                     g.bytes = g.bytes.saturating_add(sz);
                     g.files = g.files.saturating_add(1);
+                    g.matched_files.push(s.clone());
                     g.last = match (g.last, mtime) {
                         (Some(a), Some(b)) => Some(a.max(b)),
                         (Some(a), None) => Some(a),
@@ -1736,6 +2031,16 @@ fn scan_all_drives_big_files(
                         format_sample_with_size(&grp_dir, ep, sz, false)
                     });
                     continue;
+                }
+                // 避免与 deep_old_installers 重复统计下载目录中超过 30 天的旧安装包
+                if is_download_installer(ep) {
+                    let age_secs = mtime
+                        .and_then(|t| SystemTime::now().duration_since(t).ok())
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    if age_secs >= 30 * SECS_DAY {
+                        continue;
+                    }
                 }
                 hits.push((ep.to_path_buf(), sz, mtime));
             }
@@ -1779,6 +2084,8 @@ fn scan_all_drives_big_files(
                 parent_group: parent_dir,
                 extensions: vec![],
                 base_min_age_days: 0,
+                min_age_hours: 0,
+                max_depth: 1,
                 acc: rel_time(mtime),
                 why: if is_inst {
                     format!("下载目录中的大型安装包（{}），若软件已安装完毕可安全清理释放空间", fmt_size(bytes))
@@ -1790,7 +2097,7 @@ fn scan_all_drives_big_files(
                 },
                 read_only: false,
                 prefer_recycle: true,
-                guide: "建议先点击「打开所在文件夹」核实文件用途，并保持「移入回收站」以便随时后悔还原。".into(),
+                guide: "建议先点击「打开所在文件夹」核实文件用途；确认窗内可一键切换「移入回收站」以便随时反悔。".into(),
                 age_buckets: None,
                 samples: vec![format!("{} ({})", fname, fmt_size(bytes))],
             });
@@ -1819,19 +2126,21 @@ fn scan_all_drives_big_files(
             files: pg.files,
             risk: "ban".into(),
             path: pg.dir_str.clone(),
-            roots: vec![pg.dir_str],
+            roots: pg.matched_files,
             root_stats: vec![rs],
             parent_group: String::new(),
             extensions: vec![],
             base_min_age_days: 0,
+            min_age_hours: 0,
+            max_depth: 1,
             acc: rel_time(pg.last),
             why: format!(
-                "已自动识别为{}（共 {} 个大资源包），直接删除会导致游戏/程序损坏无法启动，Cleara 已锁定防误勾",
-                pg.kind_label, pg.files
+                "已自动识别为{}（共 {} 个大资源包/镜像文件），删除会导致对应游戏或虚拟机无法启动；如确认解锁清理，仅会删除列出的这 {} 个识别文件，绝不牵连同目录其他文件",
+                pg.kind_label, pg.files, pg.files
             ),
             read_only: true,
             prefer_recycle: true,
-            guide: "如不再游玩或无需保留该程序，请前往左侧「软件卸载」或对应启动器（WeGame / Steam / Epic）执行完整卸载。".into(),
+            guide: "建议优先前往左侧「软件卸载」或启动器完整卸载；如确需手动删这几个大包，解锁后仅会移除对应识别文件。".into(),
             age_buckets: None,
             samples,
         });
@@ -1851,6 +2160,7 @@ pub fn run_deep_scan(
     let done = AtomicUsize::new(0);
     let truncated = AtomicBool::new(false);
     let matcher = WhitelistMatcher::compile(whitelist);
+    let sync = SyncRootMatcher::current();
     let items: Mutex<Vec<DeepCleanItem>> = Mutex::new(Vec::new());
     let covered_roots: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
     let idx_cursor = AtomicUsize::new(0);
@@ -1865,12 +2175,13 @@ pub fn run_deep_scan(
 
     std::thread::scope(|s| {
         for _ in 0..workers {
-            let (specs, items, covered_roots, idx_cursor, matcher, truncated) = (
+            let (specs, items, covered_roots, idx_cursor, matcher, sync, truncated) = (
                 &specs,
                 &items,
                 &covered_roots,
                 &idx_cursor,
                 &matcher,
+                &sync,
                 &truncated,
             );
             s.spawn(move || loop {
@@ -1888,14 +2199,14 @@ pub fn run_deep_scan(
                             cov.insert(canonical_key(r));
                         }
                     }
-                    let budget = if spec.kind == "chat_media" || spec.read_only {
+                    let budget = if spec.kind == "chat_media" || spec.kind == "chat_db" || spec.read_only {
                         Duration::from_secs(6)
                     } else {
                         Duration::from_secs(4)
                     };
 
-                    // 对微信/QQ/企微/飞书聊天媒体与数据库按账号分组：多账号并存时独立拆分展示，彻底解决顶层体积与打开目录对不上的问题
-                    let split_by_acct = spec.kind == "chat_media" || spec.kind == "protected_db";
+                    // 对微信/QQ/企微/飞书聊天媒体与文字聊天记录按账号分组：多账号并存时独立拆分展示，彻底解决顶层体积与打开目录对不上的问题
+                    let split_by_acct = spec.kind == "chat_media" || spec.kind == "chat_db" || spec.kind == "protected_db";
                     let mut acct_groups: Vec<(String, Vec<PathBuf>)> = Vec::new();
                     if split_by_acct && roots.len() > 1 {
                         let mut map: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
@@ -1917,7 +2228,7 @@ pub fn run_deep_scan(
 
                     let mut walked: Vec<(String, Vec<PathBuf>, WalkSummary)> = Vec::new();
                     for (acc, grp_roots) in acct_groups {
-                        let sum = walk_deep_roots(&grp_roots, spec, matcher, budget);
+                        let sum = walk_deep_roots(&grp_roots, spec, matcher, sync, budget);
                         if sum.truncated {
                             truncated.store(true, Ordering::Relaxed);
                         }
@@ -1972,6 +2283,8 @@ pub fn run_deep_scan(
                             parent_group: acc,
                             extensions: spec.extensions.clone(),
                             base_min_age_days: spec.base_min_age_days,
+                            min_age_hours: spec.min_age_hours,
+                            max_depth: spec.depth,
                             acc: rel_time(sum.last),
                             why: spec.why.clone(),
                             read_only: spec.read_only,
@@ -2077,7 +2390,7 @@ pub fn run_deep_scan(
             total_cleanable_mb += it.mb;
             match it.kind.as_str() {
                 "cache" => safe_cache_mb += it.mb,
-                "chat_media" => chat_media_mb += it.mb,
+                "chat_media" | "chat_db" | "ai_data" | "model_cache" | "web_data" => chat_media_mb += it.mb,
                 "big_file" | "installer" => big_files_mb += it.mb,
                 _ => safe_cache_mb += it.mb,
             }
@@ -2090,7 +2403,7 @@ pub fn run_deep_scan(
                 ds.cleanable_mb += it.mb;
                 match it.kind.as_str() {
                     "cache" => ds.safe_mb += it.mb,
-                    "chat_media" => ds.media_mb += it.mb,
+                    "chat_media" | "chat_db" | "ai_data" | "model_cache" | "web_data" => ds.media_mb += it.mb,
                     "big_file" | "installer" => ds.big_mb += it.mb,
                     _ => ds.safe_mb += it.mb,
                 }
@@ -2129,24 +2442,34 @@ pub fn run_deep_scan(
     }
 }
 
-/// 为经过后端快照核验的 DeepCleanItem 枚举待清理普通文件（支持时间门槛与后缀过滤，严守全部防误删红线）
-pub fn files_for_deep_item(
+/// 为经过后端快照核验的 DeepCleanItem 枚举待清理普通文件（支持预编译上下文、时间门槛、后缀过滤与用户手动解锁）
+pub fn files_for_deep_item_with_ctx(
     item: &DeepCleanItem,
     req_min_age_days: u64,
-    whitelist: &[String],
+    matcher: &WhitelistMatcher,
+    sync: &SyncRootMatcher,
+    allow_locked: bool,
     limit: Option<usize>,
 ) -> Vec<(PathBuf, u64)> {
-    if item.read_only || item.kind == "protected_db" || item.kind == "game_body" {
+    if (item.read_only || item.kind == "protected_db" || item.kind == "game_body") && !allow_locked {
         return vec![];
     }
-    let effective_days = if item.kind == "chat_media" {
+    let effective_days = if item.kind == "chat_media" || item.kind == "ai_data" {
         item.base_min_age_days.max(req_min_age_days)
     } else {
         item.base_min_age_days
     };
-    let min_age_secs = effective_days.saturating_mul(SECS_DAY);
+    let min_age_secs = effective_days
+        .saturating_mul(SECS_DAY)
+        .max(item.min_age_hours.saturating_mul(3600));
     let now = SystemTime::now();
-    let matcher = WhitelistMatcher::compile(whitelist);
+    let max_depth = if item.max_depth > 0 {
+        item.max_depth
+    } else if item.id.starts_with("deep_qq_classic_db") {
+        1
+    } else {
+        10
+    };
     let mut out: Vec<(PathBuf, u64)> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
@@ -2164,7 +2487,7 @@ pub fn files_for_deep_item(
             continue;
         }
         let rp = PathBuf::from(&clean_root);
-        if has_reparse_ancestor_or_self(&rp) || is_in_sync_root(&rp) || matcher.matches_strict(&rp)
+        if has_reparse_ancestor_or_self(&rp) || sync.matches_strict(&rp) || matcher.matches_strict(&rp)
         {
             continue;
         }
@@ -2179,7 +2502,7 @@ pub fn files_for_deep_item(
             if item.kind == "chat_media" && is_chat_db_path(&rp) {
                 continue;
             }
-            let key = canonical_key(&rp);
+            let key = clean_root.to_ascii_lowercase();
             if seen.insert(key) {
                 out.push((rp, rmd.len()));
             }
@@ -2189,18 +2512,18 @@ pub fn files_for_deep_item(
             continue;
         }
         let walker = WalkDir::new(&rp)
-            .max_depth(10)
+            .max_depth(max_depth)
             .follow_links(false)
             .follow_root_links(false)
             .into_iter()
             .filter_entry(|e| {
                 let ep = e.path();
-                if is_reparse_point(ep) || is_in_sync_root(ep) || matcher.matches_fast(ep) {
+                if entry_is_reparse(e) || sync.matches_fast(ep) || matcher.matches_fast(ep) {
                     return false;
                 }
                 if e.depth() > 0 && e.file_type().is_dir() {
                     if let Some(s) = strict_path_string(ep) {
-                        if exec::forbidden_reason(&s).is_some() {
+                        if exec::forbidden_reason_clean_fast(&s).is_some() {
                             return false;
                         }
                     }
@@ -2221,7 +2544,7 @@ pub fn files_for_deep_item(
             let Some(ep_str) = strict_path_string(ep) else {
                 continue;
             };
-            if exec::forbidden_reason(&ep_str).is_some() {
+            if exec::forbidden_reason_clean_fast(&ep_str).is_some() {
                 continue;
             }
             if item.kind == "chat_media" && is_chat_db_path(ep) {
@@ -2246,13 +2569,38 @@ pub fn files_for_deep_item(
                     continue;
                 }
             }
-            let key = canonical_key(ep);
+            // 根节点已校验无重解析祖先且遍历跳过重解析点，按小写规范路径去重免去逐文件 canonicalize 开句柄
+            let key = ep_str.to_ascii_lowercase();
             if seen.insert(key) {
                 out.push((ep.to_path_buf(), md.len()));
             }
         }
     }
     out
+}
+
+/// 为经过后端快照核验的 DeepCleanItem 枚举待清理普通文件（支持时间门槛与后缀过滤，严守全部防误删红线）
+#[allow(dead_code)]
+pub fn files_for_deep_item(
+    item: &DeepCleanItem,
+    req_min_age_days: u64,
+    whitelist: &[String],
+    limit: Option<usize>,
+) -> Vec<(PathBuf, u64)> {
+    let matcher = WhitelistMatcher::compile(whitelist);
+    let sync = SyncRootMatcher::current();
+    files_for_deep_item_with_ctx(item, req_min_age_days, &matcher, &sync, false, limit)
+}
+
+/// 占用进程检测专用：允许对解锁后的高风险条目进行只读采样，避免误报「无占用」
+pub fn files_for_deep_item_for_locks(
+    item: &DeepCleanItem,
+    whitelist: &[String],
+    limit: Option<usize>,
+) -> Vec<(PathBuf, u64)> {
+    let matcher = WhitelistMatcher::compile(whitelist);
+    let sync = SyncRootMatcher::current();
+    files_for_deep_item_with_ctx(item, 0, &matcher, &sync, true, limit)
 }
 
 #[cfg(test)]
@@ -2309,6 +2657,8 @@ mod tests {
             parent_group: String::new(),
             extensions: vec![],
             base_min_age_days: 0,
+            min_age_hours: 0,
+            max_depth: 10,
             acc: "今天".into(),
             why: "test".into(),
             read_only: false,
@@ -2381,18 +2731,78 @@ mod tests {
             patterns: vec![],
             extensions: vec![],
             base_min_age_days: 0,
+            min_age_hours: 0,
             depth: 6,
             read_only: false,
             prefer_recycle: true,
             collect_age_buckets: true,
         };
         let matcher = WhitelistMatcher::compile(&[]);
-        let sum = walk_deep_roots(&[r_small.clone(), r_big.clone()], &spec, &matcher, Duration::from_secs(3));
+        let sync = SyncRootMatcher::current();
+        let sum = walk_deep_roots(&[r_small.clone(), r_big.clone()], &spec, &matcher, &sync, Duration::from_secs(3));
         assert_eq!(sum.root_stats.len(), 2);
         assert!(sum.root_stats[0].path.ends_with(r"wxid_main\msg\file"));
         assert!(sum.samples[0].contains("huge_video.mp4"));
         assert!(sum.samples[1].contains("mid_archive.zip"));
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn sanitize_slug_distinguishes_cjk_and_high_impact_specs_are_split() {
+        let s1 = sanitize_id_slug("腾讯文档");
+        let s2 = sanitize_id_slug("网易邮箱");
+        assert_ne!(s1, s2, "等长中文目录名不能碰撞为相同 ID");
+
+        let specs = build_deep_specs();
+        let ai_hist = specs.iter().find(|s| s.id == "deep_ai_agent_history").unwrap();
+        assert_eq!(ai_hist.kind, "ai_data");
+        let dot_cache = specs.iter().find(|s| s.id == "deep_dot_cache").unwrap();
+        assert_eq!(dot_cache.kind, "model_cache");
+        assert_eq!(dot_cache.risk, "caution");
+        let user_temp = specs.iter().find(|s| s.id == "deep_user_temp").unwrap();
+        assert!(user_temp.min_age_hours >= 2);
+
+        // 解锁 game_body 时仅删除 roots 中精确命中的大资源文件，绝不波及同目录其他文件
+        let dir = std::env::temp_dir().join(format!("cleaner-game-roots-{}", random_token_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pak = dir.join("game_chunk.pak");
+        let save = dir.join("user_save.dat");
+        std::fs::write(&pak, vec![1u8; 4096]).unwrap();
+        std::fs::write(&save, vec![2u8; 4096]).unwrap();
+        let gb_item = DeepCleanItem {
+            id: "deep_game_body_test".into(),
+            group: "big".into(),
+            app_name: "测试游戏".into(),
+            kind: "game_body".into(),
+            drive: drive_of(&dir),
+            name: "测试游戏大包".into(),
+            tot: "4.0 KB".into(),
+            mb: 0.01,
+            files: 1,
+            risk: "caution".into(),
+            path: dir.to_string_lossy().to_string(),
+            roots: vec![pak.to_string_lossy().to_string()],
+            root_stats: vec![],
+            parent_group: String::new(),
+            extensions: vec![],
+            base_min_age_days: 0,
+            min_age_hours: 0,
+            max_depth: 10,
+            acc: "今天".into(),
+            why: "test".into(),
+            read_only: true,
+            prefer_recycle: true,
+            guide: String::new(),
+            age_buckets: None,
+            samples: vec![],
+        };
+        let matcher = WhitelistMatcher::compile(&[]);
+        let sync = SyncRootMatcher::current();
+        assert!(files_for_deep_item_with_ctx(&gb_item, 0, &matcher, &sync, false, None).is_empty());
+        let unlocked = files_for_deep_item_with_ctx(&gb_item, 0, &matcher, &sync, true, None);
+        assert_eq!(unlocked.len(), 1);
+        assert!(unlocked[0].0.ends_with("game_chunk.pak"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

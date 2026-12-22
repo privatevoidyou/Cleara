@@ -8,6 +8,7 @@ import {
   type DiagnoseAction,
   type DiagnoseEntry,
   type NavSection,
+  type VirtualMemoryInfo,
 } from '../types';
 import { Icon } from './Icons';
 import { LiquidButton, LiquidSegmented } from './LiquidKit';
@@ -132,6 +133,44 @@ export function DiagnoseView() {
   const [hoverSeg, setHoverSeg] = useState<string | null>(null);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [vmState, setVmState] = useState<VirtualMemoryInfo | null>(null);
+  const [vmDrive, setVmDrive] = useState<string>('');
+  const [vmBusy, setVmBusy] = useState(false);
+
+  const vmInfo = vmState ?? diagnose?.virtualMemory ?? null;
+
+  useEffect(() => {
+    const src = diagnose?.virtualMemory ?? null;
+    if (src) {
+      setVmState(src);
+      setVmDrive((cur) =>
+        src.altDrives.length > 0 && !src.altDrives.some(([d]) => d === cur)
+          ? src.altDrives[0][0]
+          : cur,
+      );
+    }
+  }, [diagnose?.virtualMemory]);
+
+  const applyVmPreset = async (mode: 'c_small_alt_auto' | 'move_off_c' | 'auto') => {
+    if (vmBusy) return;
+    const chosen = vmDrive || vmInfo?.altDrives?.[0]?.[0] || diagnose?.bestAltDrive || null;
+    setVmBusy(true);
+    try {
+      const next = await api.configureVirtualMemory(mode, mode === 'auto' ? null : chosen);
+      setVmState(next);
+      toast_(
+        mode === 'auto'
+          ? '已恢复 Windows 自动管理虚拟内存，请点击开始菜单「重启」生效'
+          : mode === 'move_off_c'
+            ? `已配置虚拟内存迁至 ${chosen} 盘并解除 C 盘保底，请点开始菜单「重启」（非关机）立即生效`
+            : `已锁定 C 盘分页文件 1～2 GB 并由 ${chosen} 盘分担，请点开始菜单「重启」（非关机）立即生效`,
+      );
+    } catch (e) {
+      toast_(String(e));
+    } finally {
+      setVmBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (!diagnose && !diagnosing && !diagnoseError) {
@@ -441,6 +480,122 @@ export function DiagnoseView() {
                     <span className="diag-act-est">{act.estimateText}</span>
                   </div>
                   <p className="diag-act-why">{act.why}</p>
+                  {act.id === 'act_pagefile' && vmInfo ? (
+                    <div className="vm-box">
+                      <div className="vm-status-row">
+                        <span className={`vm-pill ${vmInfo.pendingReboot ? 'ok' : vmInfo.autoManaged ? 'warn' : 'ok'}`}>
+                          {vmInfo.pendingReboot
+                            ? '新配置已写入 · 重启后生效'
+                            : vmInfo.autoManaged
+                              ? '当前状态：系统自动管理'
+                              : '当前状态：已手动配置'}
+                        </span>
+                        {vmInfo.ramTotalMb > 0 ? (
+                          <span className="vm-pill">
+                            物理内存 {(vmInfo.ramTotalMb / 1024).toFixed(0)} GB · 已提交{' '}
+                            {(vmInfo.commitUsedMb / 1024).toFixed(1)} GB
+                          </span>
+                        ) : null}
+                        {vmInfo.pagefileOnOsVolume ? (
+                          <span className="vm-pill warn" title="注册表 PagefileOnOsVolume=1 会阻止直接把 C 盘设为无分页文件">
+                            系统盘强制保底已开
+                          </span>
+                        ) : null}
+                        {vmInfo.hiberbootEnabled ? (
+                          <span className="vm-pill" title="快速启动开启时，「关机」不会重置分页文件，必须点「重启」">
+                            须点「重启」（勿选关机）
+                          </span>
+                        ) : null}
+                      </div>
+
+                      {vmInfo.configuredEntries.length > 0 ? (
+                        <div className="vm-meta-line">
+                          <span>已登记规则：</span>
+                          <code>{vmInfo.configuredEntries.join('  |  ')}</code>
+                        </div>
+                      ) : null}
+
+                      {vmInfo.orphanPagefiles.length > 0 ? (
+                        <div className="vm-orphan-note">
+                          检测到其他盘存在历史废弃分页文件（未激活）：
+                          {vmInfo.orphanPagefiles
+                            .map(([p, sz]) => `${p} (${fmtBytes(sz)})`)
+                            .join('、')}
+                          。
+                        </div>
+                      ) : null}
+
+                      {vmInfo.altDrives.length > 0 || !vmInfo.autoManaged ? (
+                        <div className="vm-controls">
+                          {vmInfo.altDrives.length > 0 ? (
+                            <div className="vm-drive-pick">
+                              <span>分担分区：</span>
+                              {vmInfo.altDrives.map(([drv, freeGb]) => (
+                                <button
+                                  key={drv}
+                                  type="button"
+                                  className={`deep-gpill ${(vmDrive || vmInfo.altDrives[0][0]) === drv ? 'on' : ''}`}
+                                  disabled={vmBusy}
+                                  onClick={() => setVmDrive(drv)}
+                                >
+                                  <span>{drv.replace(/:$/, '')} 盘</span>
+                                  <em>剩 {freeGb.toFixed(0)} GB</em>
+                                </button>
+                              ))}
+                            </div>
+                          ) : null}
+                          <div className="vm-btn-row">
+                            {isElevated ? (
+                              <>
+                                {vmInfo.altDrives.length > 0 ? (
+                                  <>
+                                    <LiquidButton
+                                      variant="primary"
+                                      size="sm"
+                                      disabled={vmBusy}
+                                      onClick={() => void applyVmPreset('c_small_alt_auto')}
+                                    >
+                                      {vmBusy
+                                        ? '写入中…'
+                                        : `一键推荐：C 盘限 1~2 GB + ${(vmDrive || vmInfo.altDrives[0][0]).replace(/:$/, '')} 盘分担`}
+                                    </LiquidButton>
+                                    <LiquidButton
+                                      variant="glass"
+                                      size="sm"
+                                      disabled={vmBusy}
+                                      onClick={() => void applyVmPreset('move_off_c')}
+                                      title="将 C 盘设为无分页文件并自动关闭 PagefileOnOsVolume 强制保底（将不保存蓝屏转储）"
+                                    >
+                                      彻底迁离 C 盘（仅用 {(vmDrive || vmInfo.altDrives[0][0]).replace(/:$/, '')} 盘）
+                                    </LiquidButton>
+                                  </>
+                                ) : null}
+                                {!vmInfo.autoManaged ? (
+                                  <LiquidButton
+                                    variant={vmInfo.altDrives.length === 0 ? 'primary' : 'glass'}
+                                    size="sm"
+                                    disabled={vmBusy}
+                                    onClick={() => void applyVmPreset('auto')}
+                                  >
+                                    恢复系统自动管理
+                                  </LiquidButton>
+                                ) : null}
+                              </>
+                            ) : (
+                              <LiquidButton
+                                variant="primary"
+                                size="sm"
+                                onClick={() => void relaunchAdmin()}
+                              >
+                                <Icon name="shield" />
+                                以管理员重启后一键配置（避开系统老弹窗）
+                              </LiquidButton>
+                            )}
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
                   {act.command ? (
                     <details className="diag-adv-details">
                       <summary>进阶手动命令行操作（普通用户无需操作，点击展开）</summary>

@@ -1,9 +1,12 @@
-# Cleara 零成本双源发布与自动更新维护指南
+# Cleara 零成本三源发布与自动更新维护指南
 
-- **官方下载站（Cloudflare Pages 同域直下）**：`https://cleara-app.pages.dev`
-- **GitHub 开源仓库与 Releases**：`https://github.com/privatevoidyou/Cleara`
+- **官方下载站（Cloudflare Pages）**：`https://cleara-app.pages.dev`
+- **国内高速下载源（腾讯 CNB 公开仓库 Release）**：`https://cnb.cool/mitumao/Cleara`
+- **GitHub 开源主仓库与备用 Releases**：`https://github.com/privatevoidyou/Cleara`
 
-本方案采用 **单文件绿色便携版（约 11.6 MB，远低于 Cloudflare Pages 25 MiB 单文件上限）**，无需绑卡开通 R2 即可实现 **官网同域极速直下 + 软件内双源自动更新（GitHub 优先 → Cloudflare 自动兜底）+ 永久 ¥0 带宽费**。
+> 完整项目架构、当前开发状态与协作约定见 [docs/HANDOFF.md](./HANDOFF.md)。
+
+本方案采用 **单文件绿色便携版（约 11.7 MB，远低于 Cloudflare Pages 25 MiB 与 CNB 100 MB 单文件上限）**，无需绑卡开通 R2 即可实现 **官网 CF 秒开 + 腾讯 CNB 国内满速直下 + Cloudflare / GitHub 双重兜底 + 永久 ¥0 带宽费**。
 
 ---
 
@@ -21,7 +24,7 @@
    Set-Location src-tauri; cargo test -- --test-threads=1; Set-Location ..
    npm.cmd run tauri build -- --no-bundle
    ```
-3. 生成 `release-assets/` 并同步部署到 Cloudflare Pages（同域直下 + 国内更新镜像）：
+3. 生成 `release-assets/` 并复制到 `website/releases/latest/`：
    ```powershell
    $tag = "v0.7.0"
    $ver = $tag.TrimStart('v')
@@ -46,11 +49,19 @@
    Copy-Item $portablePath "website/releases/latest/Cleara-windows-x64-portable.exe" -Force
    Copy-Item "release-assets/SHA256SUMS.txt" "website/releases/latest/SHA256SUMS.txt" -Force
    Copy-Item "release-assets/latest.json" "website/releases/latest/latest.json" -Force
-
+   ```
+   > 注：`website/releases/` 与 `release-assets/` 均已加入 `.gitignore`，大体积二进制不会进入 Git 历史。
+4. 推送源码、标签与 Release 产物到 **腾讯 CNB（国内高速主下载）**：
+   ```powershell
+   $env:CNB_TOKEN = "你的CNB访问令牌" # 需权限：repo-code:rw、repo-release:rw
+   powershell -ExecutionPolicy Bypass -File scripts/publish-cnb.ps1 -Tag $tag -UpdateWebsiteConfig
+   ```
+   > 如需紧急回退至 Cloudflare 同域下载，只需将 `website/download-config.js` 的 `preferCnbDownload` 改回 `false` 并移除 `latest.json` 中的 `portable.cnbUrl` 即可。
+5. 部署官网与兜底镜像到 **Cloudflare Pages**：
+   ```powershell
    npx.cmd wrangler pages deploy website --project-name cleara-app --branch main --commit-dirty=true
    ```
-   > 注：`website/releases/` 已加入 `.gitignore`，大体积二进制不会进入 Git 历史。
-4. 推送代码与版本标签触发 GitHub Actions 云端构建发布 GitHub Release：
+6. 推送代码与版本标签到 **GitHub**（触发 GitHub Actions 发布 GitHub Release）：
    ```powershell
    git add -A
    git commit -m "chore(release): Cleara $tag"

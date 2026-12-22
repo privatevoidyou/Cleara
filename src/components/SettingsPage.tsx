@@ -26,8 +26,6 @@ import {
   type ModelInfo,
   type Settings,
   type SettingsTab as Tab,
-  type UpdateCheckResult,
-  type UpdateProgress,
 } from '../types';
 import { EffortControl } from './EffortControl';
 import { BrandMark, Icon } from './Icons';
@@ -48,7 +46,23 @@ const DEFAULTS: Settings = {
   theme: 'frost-light',
   minimizeToTray: true,
   updateMirrorUrl: '',
+  autoCheckUpdates: true,
+  lastUpdateCheckAt: 0,
 };
+
+function formatLastChecked(tsSec: number): string {
+  if (!tsSec || tsSec <= 0) return '尚未检查';
+  const diff = Math.max(0, Math.floor(Date.now() / 1000) - tsSec);
+  if (diff < 60) return '刚刚';
+  if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
+  return new Date(tsSec * 1000).toLocaleString('zh-CN', {
+    month: 'numeric',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
 
 interface TabGroup {
   cap: string;
@@ -128,6 +142,15 @@ export function SettingsPage() {
     refreshAgents,
     loadJournal,
     clearJournal,
+    appVersion,
+    updateInfo,
+    checkingUpdate,
+    applyingUpdate,
+    updateProg,
+    updateErr,
+    lastUpdateCheckAt,
+    checkForUpdates,
+    applyUpdate,
     toast_,
   } = useStore(
     useShallow((s) => ({
@@ -147,6 +170,15 @@ export function SettingsPage() {
       refreshAgents: s.refreshAgents,
       loadJournal: s.loadJournal,
       clearJournal: s.clearJournal,
+      appVersion: s.appVersion,
+      updateInfo: s.updateInfo,
+      checkingUpdate: s.checkingUpdate,
+      applyingUpdate: s.applyingUpdate,
+      updateProg: s.updateProg,
+      updateErr: s.updateErr,
+      lastUpdateCheckAt: s.lastUpdateCheckAt,
+      checkForUpdates: s.checkForUpdates,
+      applyUpdate: s.applyUpdate,
       toast_: s.toast_,
     })),
   );
@@ -172,12 +204,9 @@ export function SettingsPage() {
   const [lDir, setLDir] = useState('');
   const [wlInput, setWlInput] = useState('');
   const [openBatch, setOpenBatch] = useState<Record<string, boolean>>({});
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
-  const [updateErr, setUpdateErr] = useState<string | null>(null);
-  const [applyingUpdate, setApplyingUpdate] = useState(false);
-  const [updateProg, setUpdateProg] = useState<UpdateProgress | null>(null);
   const [showMirrorCfg, setShowMirrorCfg] = useState(false);
+  const [confirmClearLog, setConfirmClearLog] = useState(false);
+  const clearLogTimerRef = useRef<number | undefined>(undefined);
 
   const [rName, setRName] = useState('');
   const [rPattern, setRPattern] = useState('');
@@ -215,47 +244,67 @@ export function SettingsPage() {
   };
 
   const persistNow = useCallback(
-    (next: Settings, opts?: { silentError?: boolean }): Promise<boolean> => {
+    (next: Settings, opts?: { silentError?: boolean; scope?: 'all' | 'mirror' | 'ai' | 'other' }): Promise<boolean> => {
       window.clearTimeout(debounceRef.current);
       dirtyTextRef.current = false;
-      formRef.current = next;
-      setForm(next);
+      const scope = opts?.scope ?? 'all';
+      const savedBase = settings ?? DEFAULTS;
 
-      if (!isValidHttpsMirror(next.updateMirrorUrl)) {
-        const msg = '加速镜像地址格式无效，请输入完整的 https:// 域名（或留空）';
-        setSaveState('error');
-        setSaveErr(msg);
-        if (!opts?.silentError) {
-          toast_(`保存失败：${msg}`);
+      // 局部校验：若用户正在其他 Tab 修改无关开关（如托盘/删除方式/白名单），绝不被另一个 Tab 未填完的 URL 阻塞
+      const sanitized: Settings = { ...next };
+      if (!isValidHttpsMirror(sanitized.updateMirrorUrl)) {
+        if (scope === 'other' || scope === 'ai') {
+          sanitized.updateMirrorUrl = savedBase.updateMirrorUrl ?? '';
+        } else {
+          const msg = '加速镜像地址格式无效，请输入完整的 https:// 域名（或留空）';
+          setSaveState('error');
+          setSaveErr(msg);
+          if (!opts?.silentError) {
+            toast_(`保存失败：${msg}`);
+          }
+          return Promise.resolve(false);
         }
-        return Promise.resolve(false);
       }
 
-      // custom 模式若 URL 尚未输入完整，打字防抖期间暂不弹窗报错；主动保存/关闭时明确提醒
-      if (next.mode === 'custom' && !isLikelyValidUrl(next.baseUrl)) {
-        const msg = next.baseUrl.trim()
-          ? '请输入完整的 https:// 或本机 http://127.0.0.1 地址'
-          : '请填写完整的 AI 接口地址，或切回自动推荐模式';
-        setSaveState(opts?.silentError ? 'idle' : 'error');
-        setSaveErr(next.baseUrl.trim() || !opts?.silentError ? msg : null);
-        if (!opts?.silentError) {
-          toast_(`未保存：${msg}`);
+      if (sanitized.mode === 'custom' && !isLikelyValidUrl(sanitized.baseUrl)) {
+        if (scope === 'other' || scope === 'mirror') {
+          sanitized.mode = savedBase.mode;
+          sanitized.baseUrl = savedBase.baseUrl;
+        } else {
+          const msg = sanitized.baseUrl.trim()
+            ? '请输入完整的 https:// 或本机 http://127.0.0.1 地址'
+            : '请填写完整的 AI 接口地址，或切回自动推荐模式';
+          setSaveState(opts?.silentError ? 'idle' : 'error');
+          setSaveErr(sanitized.baseUrl.trim() || !opts?.silentError ? msg : null);
+          if (!opts?.silentError) {
+            toast_(`未保存：${msg}`);
+          }
+          return Promise.resolve(false);
         }
-        return Promise.resolve(false);
       }
       if (
-        (next.mode === 'magpie' || next.mode === 'ccswitch' || next.mode === 'ollama' || next.mode === 'lmstudio') &&
-        next.baseUrl.trim() &&
-        !isLikelyValidUrl(next.baseUrl)
+        (sanitized.mode === 'magpie' ||
+          sanitized.mode === 'ccswitch' ||
+          sanitized.mode === 'ollama' ||
+          sanitized.mode === 'lmstudio') &&
+        sanitized.baseUrl.trim() &&
+        !isLikelyValidUrl(sanitized.baseUrl)
       ) {
-        const msg = '本机网关地址格式有误，请输入完整地址或留空使用默认端口';
-        setSaveState(opts?.silentError ? 'idle' : 'error');
-        setSaveErr(msg);
-        if (!opts?.silentError) {
-          toast_(`未保存：${msg}`);
+        if (scope === 'other' || scope === 'mirror') {
+          sanitized.baseUrl = savedBase.baseUrl;
+        } else {
+          const msg = '本机网关地址格式有误，请输入完整地址或留空使用默认端口';
+          setSaveState(opts?.silentError ? 'idle' : 'error');
+          setSaveErr(msg);
+          if (!opts?.silentError) {
+            toast_(`未保存：${msg}`);
+          }
+          return Promise.resolve(false);
         }
-        return Promise.resolve(false);
       }
+
+      formRef.current = next;
+      setForm(next);
 
       const myVer = ++saveVerRef.current;
       setSaveState('saving');
@@ -264,7 +313,7 @@ export function SettingsPage() {
       let outcome = false;
       const job = saveChainRef.current.then(async () => {
         try {
-          const saved = await saveSettings(next);
+          const saved = await saveSettings(sanitized);
           outcome = true;
           if (myVer === saveVerRef.current) {
             setForm((cur) => {
@@ -272,7 +321,7 @@ export function SettingsPage() {
                 ...cur,
                 hasApiKey: saved.hasApiKey,
                 apiKeyHint: saved.apiKeyHint,
-                apiKey: cur.apiKey === next.apiKey ? '' : cur.apiKey,
+                apiKey: cur.apiKey === sanitized.apiKey ? '' : cur.apiKey,
                 clearApiKey: false,
                 theme: normalizeTheme(saved.theme),
               };
@@ -300,7 +349,7 @@ export function SettingsPage() {
       saveChainRef.current = job;
       return job.then(() => outcome);
     },
-    [saveSettings, toast_],
+    [saveSettings, settings, toast_],
   );
 
   const scheduleTextPersist = useCallback(
@@ -349,6 +398,8 @@ export function SettingsPage() {
         theme: normalizeTheme(settings.theme),
         minimizeToTray: settings.minimizeToTray ?? true,
         updateMirrorUrl: settings.updateMirrorUrl ?? '',
+        autoCheckUpdates: settings.autoCheckUpdates ?? true,
+        lastUpdateCheckAt: settings.lastUpdateCheckAt ?? 0,
         customRules: settings.customRules ?? [],
       };
       formRef.current = initForm;
@@ -389,6 +440,7 @@ export function SettingsPage() {
       document.removeEventListener('keydown', onKey);
       window.clearTimeout(debounceRef.current);
       window.clearTimeout(savedBadgeTimerRef.current);
+      window.clearTimeout(clearLogTimerRef.current);
     };
   }, [on, settingsTab, refreshAgents, handleClose]);
 
@@ -397,25 +449,6 @@ export function SettingsPage() {
     loadJournal();
     api.journalPath().then(setJPath).catch(() => {});
   }, [on, tab, loadJournal]);
-
-  useEffect(() => {
-    if (!on) return;
-    let alive = true;
-    let unlisten: (() => void) | undefined;
-    api
-      .onUpdateProgress((p) => {
-        if (alive) setUpdateProg(p);
-      })
-      .then((u) => {
-        if (alive) unlisten = u;
-        else u();
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-      unlisten?.();
-    };
-  }, [on]);
 
   // 左侧导航弹簧滑块：基于 offsetTop 布局坐标计算，彻底免疫弹窗入场 scale() 缩放动画导致的位移偏移
   useLayoutEffect(() => {
@@ -473,49 +506,27 @@ export function SettingsPage() {
 
   const handleCheckUpdate = async () => {
     if (checkingUpdate || applyingUpdate) return;
-    flushPendingText();
-    setCheckingUpdate(true);
-    setUpdateErr(null);
-    setUpdateProg(null);
-    try {
-      const res = await api.checkUpdate(formRef.current.updateMirrorUrl?.trim() || undefined);
-      setUpdateInfo(res);
-      if (res.hasUpdate) {
-        toast_(`发现新版本 ${res.tag}（${res.sourceLabel}）`);
-      } else {
-        toast_(`当前已是最新版本 v${res.currentVersion}`);
-      }
-    } catch (e) {
-      setUpdateErr(String(e));
-    } finally {
-      setCheckingUpdate(false);
-    }
+    await flushPendingText();
+    await checkForUpdates({
+      silent: false,
+      mirrorOverride: formRef.current.updateMirrorUrl?.trim() || undefined,
+    });
   };
 
   const handleApplyUpdate = async () => {
     if (!updateInfo || !updateInfo.downloadUrl || applyingUpdate) return;
-    setApplyingUpdate(true);
-    setUpdateErr(null);
-    setUpdateProg({ phase: 'downloading', downloadedBytes: 0, totalBytes: updateInfo.sizeBytes, percent: 0 });
-    try {
-      const res = await api.downloadAndApplyUpdate({
-        downloadUrl: updateInfo.downloadUrl,
-        expectedSha256: updateInfo.sha256,
-        fileName: updateInfo.fileName,
-        installKind: updateInfo.installKind,
-        mirrorOverride: formRef.current.updateMirrorUrl?.trim() || undefined,
-      });
-      toast_(res.message);
-    } catch (e) {
-      setUpdateErr(String(e));
-      setUpdateProg(null);
-    } finally {
-      setApplyingUpdate(false);
-    }
+    await flushPendingText();
+    await applyUpdate(formRef.current.updateMirrorUrl?.trim() || undefined);
   };
 
   const updateAndSave = <K extends keyof Settings>(k: K, v: Settings[K]): Promise<boolean> => {
-    return persistNow({ ...formRef.current, [k]: v });
+    const scope =
+      k === 'updateMirrorUrl'
+        ? 'mirror'
+        : k === 'mode' || k === 'baseUrl' || k === 'apiKey' || k === 'model' || k === 'reasoningEffort'
+          ? 'ai'
+          : 'other';
+    return persistNow({ ...formRef.current, [k]: v }, { scope });
   };
 
   const addWhitelist = () => {
@@ -574,7 +585,7 @@ export function SettingsPage() {
   };
 
   const test = async () => {
-    flushPendingText();
+    await flushPendingText();
     setTesting(true);
     setProbe(null);
     try {
@@ -708,6 +719,9 @@ export function SettingsPage() {
                     >
                       <Icon name={t.icon} />
                       <span>{t.name}</span>
+                      {t.id === 'about' && updateInfo?.hasUpdate ? (
+                        <i className="stab-dot" aria-label="有新版本" />
+                      ) : null}
                     </button>
                   ))}
                 </div>
@@ -878,7 +892,16 @@ export function SettingsPage() {
 
               {tab === 'agent' ? (
                 (() => {
-                  const autoTarget = resolveActiveProvider({ mode: 'auto', baseUrl: form.baseUrl }, agents);
+                  const autoTarget = resolveActiveProvider(
+                    {
+                      mode: 'auto',
+                      baseUrl: form.baseUrl,
+                      apiKey: form.apiKey,
+                      hasApiKey: form.hasApiKey,
+                      clearApiKey: form.clearApiKey,
+                    },
+                    agents,
+                  );
                   const formActive = resolveActiveProvider(form, agents);
                   const httpPool = probedModels ?? (settings?.mode === form.mode ? models : []);
                   const controls = resolveProviderModelControls(formActive, agents, httpPool, form.model);
@@ -1147,20 +1170,31 @@ export function SettingsPage() {
                         ) : null}
                       </section>
 
-                      {/* 本地网关连接参数（仅在选定 Magpie / CC Switch / Ollama / LM Studio 时展示） */}
-                      {form.mode === 'magpie' || form.mode === 'ccswitch' ? (
+                      {/* 本地网关连接参数（Magpie / CC Switch / Ollama / LM Studio 均支持自定义端口与连通性测试） */}
+                      {form.mode === 'magpie' ||
+                      form.mode === 'ccswitch' ||
+                      form.mode === 'ollama' ||
+                      form.mode === 'lmstudio' ? (
                         <section className="ssec glass-sheet">
                           <div className="ssec-head">
                             <div>
                               <h4>
                                 {form.mode === 'magpie'
                                   ? 'Magpie 本地网关 · 连接设置'
-                                  : 'CC Switch 本地代理 · 连接设置'}
+                                  : form.mode === 'ccswitch'
+                                    ? 'CC Switch 本地代理 · 连接设置'
+                                    : form.mode === 'ollama'
+                                      ? 'Ollama 本地模型 · 连接设置'
+                                      : 'LM Studio 本地模型 · 连接设置'}
                               </h4>
                               <p className="desc">
                                 {form.mode === 'magpie'
                                   ? '已自动读取本机 Magpie 监听端口；留空令牌默认使用 magpie。'
-                                  : '已自动读取 CC Switch 本地代理端口；留空令牌默认由代理自动接管。'}
+                                  : form.mode === 'ccswitch'
+                                    ? '已自动读取 CC Switch 本地代理端口；留空令牌默认由代理自动接管。'
+                                    : form.mode === 'ollama'
+                                      ? '默认连接 http://127.0.0.1:11434/v1；如修改过端口可在此自定义并测试。'
+                                      : '默认连接 http://127.0.0.1:1234/v1；请先在 LM Studio 中开启 Local Server。'}
                               </p>
                             </div>
                           </div>
@@ -1174,46 +1208,56 @@ export function SettingsPage() {
                                   scheduleTextPersist({ ...formRef.current, baseUrl: e.target.value })
                                 }
                                 onBlur={flushPendingText}
-                                placeholder={form.mode === 'magpie' ? MAGPIE_URL : CCSWITCH_URL}
+                                placeholder={
+                                  form.mode === 'magpie'
+                                    ? MAGPIE_URL
+                                    : form.mode === 'ccswitch'
+                                      ? CCSWITCH_URL
+                                      : form.mode === 'ollama'
+                                        ? OLLAMA_URL
+                                        : LMSTUDIO_URL
+                                }
                               />
                             </div>
-                            <div className="field">
-                              <label>访问令牌（可选 · DPAPI 加密保存）</label>
-                              <div className="api-key-row">
-                                <input
-                                  className="finp"
-                                  type="password"
-                                  value={form.apiKey}
-                                  onChange={(e) =>
-                                    scheduleTextPersist({
-                                      ...formRef.current,
-                                      apiKey: e.target.value,
-                                      clearApiKey: false,
-                                    })
-                                  }
-                                  onBlur={flushPendingText}
-                                  placeholder={
-                                    form.hasApiKey && !form.clearApiKey
-                                      ? `已加密保存（${form.apiKeyHint || '受账户保护'}）`
-                                      : form.mode === 'magpie'
-                                        ? '留空默认用 magpie'
-                                        : '留空默认用 PROXY_MANAGED'
-                                  }
-                                />
-                                {form.hasApiKey && !form.clearApiKey ? (
-                                  <LiquidButton
-                                    variant="glass"
-                                    size="sm"
-                                    onClick={() => {
-                                      persistNow({ ...formRef.current, apiKey: '', clearApiKey: true });
-                                      toast_('已清除访问令牌');
-                                    }}
-                                  >
-                                    清除
-                                  </LiquidButton>
-                                ) : null}
+                            {form.mode === 'magpie' || form.mode === 'ccswitch' ? (
+                              <div className="field">
+                                <label>访问令牌（可选 · DPAPI 加密保存）</label>
+                                <div className="api-key-row">
+                                  <input
+                                    className="finp"
+                                    type="password"
+                                    value={form.apiKey}
+                                    onChange={(e) =>
+                                      scheduleTextPersist({
+                                        ...formRef.current,
+                                        apiKey: e.target.value,
+                                        clearApiKey: false,
+                                      })
+                                    }
+                                    onBlur={flushPendingText}
+                                    placeholder={
+                                      form.hasApiKey && !form.clearApiKey
+                                        ? `已加密保存（${form.apiKeyHint || '受账户保护'}）`
+                                        : form.mode === 'magpie'
+                                          ? '留空默认用 magpie'
+                                          : '留空默认用 PROXY_MANAGED'
+                                    }
+                                  />
+                                  {form.hasApiKey && !form.clearApiKey ? (
+                                    <LiquidButton
+                                      variant="glass"
+                                      size="sm"
+                                      onClick={() => {
+                                        persistNow({ ...formRef.current, apiKey: '', clearApiKey: true });
+                                        toast_('已清除访问令牌');
+                                      }}
+                                    >
+                                      清除
+                                    </LiquidButton>
+                                  ) : null}
+                                </div>
                               </div>
-                            </div>
+                            ) : null}
                           </div>
                           <div className="probe">
                             <LiquidButton variant="glass" size="sm" onClick={test} disabled={testing}>
@@ -1223,7 +1267,7 @@ export function SettingsPage() {
                             {probe ? (
                               <span className={probe.ok ? 'ok' : 'bad'}>{probe.text}</span>
                             ) : (
-                              <span>可即时拉取该网关全部模型与推理强度档位</span>
+                              <span>可即时拉取该本地服务全部可用模型</span>
                             )}
                           </div>
                         </section>
@@ -1294,31 +1338,41 @@ export function SettingsPage() {
                                   className="finp"
                                   value={form.baseUrl}
                                   onChange={(e) => {
-                                    const nextUrl = e.target.value;
-                                    let hostChanged = false;
-                                    try {
-                                      const oldOrigin = new URL(formRef.current.baseUrl.trim()).origin.toLowerCase();
-                                      const newOrigin = new URL(nextUrl.trim()).origin.toLowerCase();
-                                      hostChanged = oldOrigin !== newOrigin;
-                                    } catch {
-                                      /* 输入中暂不判定 */
-                                    }
                                     scheduleTextPersist({
                                       ...formRef.current,
-                                      baseUrl: nextUrl,
-                                      apiKey: hostChanged ? '' : formRef.current.apiKey,
-                                      clearApiKey:
-                                        hostChanged && formRef.current.hasApiKey
-                                          ? true
-                                          : formRef.current.clearApiKey,
+                                      baseUrl: e.target.value,
                                     });
+                                  }}
+                                  onBlur={() => {
+                                    // 仅在失去焦点确认完成编辑后核对域名变化，防止打字改错别字瞬间误清空已存 API Key
+                                    let hostChanged = false;
+                                    try {
+                                      const savedUrl = (settings?.baseUrl ?? '').trim();
+                                      const curUrl = formRef.current.baseUrl.trim();
+                                      if (savedUrl && curUrl) {
+                                        hostChanged =
+                                          new URL(savedUrl).origin.toLowerCase() !==
+                                          new URL(curUrl).origin.toLowerCase();
+                                      }
+                                    } catch {
+                                      /* 地址未完整 */
+                                    }
                                     if (hostChanged && (formRef.current.apiKey || formRef.current.hasApiKey)) {
                                       setProbe(null);
                                       setProbedModels(null);
+                                      void persistNow(
+                                        {
+                                          ...formRef.current,
+                                          apiKey: '',
+                                          clearApiKey: true,
+                                        },
+                                        { scope: 'ai' },
+                                      );
                                       toast_('接口域名已变更，已自动清空旧 API Key 以防误发');
+                                    } else {
+                                      void flushPendingText();
                                     }
                                   }}
-                                  onBlur={flushPendingText}
                                   placeholder="https://api.deepseek.com/v1"
                                 />
                               </div>
@@ -1367,7 +1421,11 @@ export function SettingsPage() {
                               {probe ? (
                                 <span className={probe.ok ? 'ok' : 'bad'}>{probe.text}</span>
                               ) : (
-                                <span>豆包火山方舟可在上方模型框直接输入接入点 ID（ep-...）</span>
+                                <span>
+                                  {activePreset?.id === 'doubao'
+                                    ? '豆包火山方舟可在上方模型框直接输入接入点 ID（ep-...）'
+                                    : '填入 API Key 后点击即可校验连接并拉取模型列表'}
+                                </span>
                               )}
                             </div>
                           </div>
@@ -1389,6 +1447,7 @@ export function SettingsPage() {
                       <div style={{ width: 210, flexShrink: 0 }}>
                         <LiquidSegmented
                           height={32}
+                          fullWidth
                           value={form.deleteMode}
                           onChange={(m) => updateAndSave('deleteMode', m)}
                           options={[
@@ -1415,7 +1474,7 @@ export function SettingsPage() {
                     <div className="ssec-head">
                       <div>
                         <h4>路径白名单</h4>
-                        <p className="desc">命中白名单的目录与文件永不被扫描、查重或删除。</p>
+                        <p className="desc">命中白名单的目录与文件永不被扫描或删除（支持 %APPDATA% 等环境变量）。</p>
                       </div>
                       <span className="ssec-meta">{form.whitelist.length} 条</span>
                     </div>
@@ -1467,7 +1526,7 @@ export function SettingsPage() {
                       <div>
                         <h4>添加自定义清理目录</h4>
                         <p className="desc">
-                          补充常用软件的缓存路径；为防误删，不允许添加盘符根目录或个人库根目录，且默认不自动勾选。
+                          补充常用软件的缓存路径；为防误删，需至少 4 级绝对路径且不允许指向盘符根目录或个人库根目录，默认不自动勾选。
                         </p>
                       </div>
                     </div>
@@ -1510,7 +1569,7 @@ export function SettingsPage() {
                         className="finp sm"
                         value={rPattern}
                         onChange={(e) => setRPattern(e.target.value)}
-                        placeholder="例如 D:\DownloadCache\temp"
+                        placeholder="例如 D:\Tools\MyApp\Cache（至少 4 级路径）"
                       />
                     </div>
                     <div className="rule-grid" style={{ marginTop: 10 }}>
@@ -1636,11 +1695,11 @@ export function SettingsPage() {
                       </div>
                       <div className="safety-card">
                         <span className="safety-ico">
-                          <Icon name="shield" />
+                          <Icon name="alert" />
                         </span>
-                        <b>聊天数据库永久锁定</b>
+                        <b>非系统数据选择权归你（红叹号警示）</b>
                         <p>
-                          微信 / QQ / 飞书核心 SQLite 数据库永久只读；聊天媒体默认不勾选，优先移入回收站。
+                          微信 / QQ 文字聊天库、AI 项目记忆、本地大模型权重与游戏大包默认绝不勾选，并标红感叹号明示后果，经你二次确认后才清理。
                         </p>
                       </div>
                       <div className="safety-card">
@@ -1687,9 +1746,22 @@ export function SettingsPage() {
                         variant="danger"
                         size="sm"
                         disabled={journal.length === 0}
-                        onClick={() => clearJournal()}
+                        onClick={() => {
+                          if (!confirmClearLog) {
+                            setConfirmClearLog(true);
+                            window.clearTimeout(clearLogTimerRef.current);
+                            clearLogTimerRef.current = window.setTimeout(
+                              () => setConfirmClearLog(false),
+                              3500,
+                            );
+                            return;
+                          }
+                          window.clearTimeout(clearLogTimerRef.current);
+                          setConfirmClearLog(false);
+                          void clearJournal();
+                        }}
                       >
-                        清空日志
+                        {confirmClearLog ? '再次点击确认清空' : '清空日志'}
                       </LiquidButton>
                     </div>
                   </div>
@@ -1806,8 +1878,8 @@ export function SettingsPage() {
                         <b>当前运行权限</b>
                         <span>
                           {isElevated
-                            ? '当前处于管理员模式，清理受保护缓存与系统启动项无需重复授权'
-                            : '默认以普通用户运行（零 UAC 弹窗）；仅在清理受限目录或系统启动项时按需提权'}
+                            ? '当前处于管理员模式，修改系统级启动项、虚拟内存与深度内存回收无需重复授权（文件清理仍硬封死 C:\\Windows）'
+                            : '默认以普通用户运行（零 UAC 弹窗）；仅在修改系统启动项、虚拟内存或深度回收内存时按需提权，文件删除永不提权'}
                         </span>
                       </div>
                       {isElevated ? (
@@ -1852,7 +1924,7 @@ export function SettingsPage() {
                         <div>
                           <div className="upd-title-row">
                             <h4>Cleara</h4>
-                            <span className="ssec-meta">v0.7.0</span>
+                            <span className="ssec-meta">v{appVersion}</span>
                             <span className="tag safe">开源免费 · MIT</span>
                           </div>
                           <p className="desc">
@@ -1874,8 +1946,22 @@ export function SettingsPage() {
                     <div className="upd-channel-note">
                       <Icon name="shield" />
                       <span>
-                        双源智能更新：优先直连 GitHub Releases（支持系统代理），若网络不可达自动切换 Cloudflare 国内镜像，并强制 SHA-256 校验。
+                        双源并发更新：同时探测 GitHub Releases 与 Cloudflare / CNB 国内镜像，自动选用最新版本并强制 64 位 SHA-256 校验。
                       </span>
+                    </div>
+
+                    <div className="upd-auto-row">
+                      <div className="sg-copy">
+                        <b>每 24 小时自动检查更新</b>
+                        <span>
+                          后台静默检测新版本（上次检查：{formatLastChecked(lastUpdateCheckAt)}），仅在发现新版时在顶部轻提示，绝不自动下载或弹窗打扰
+                        </span>
+                      </div>
+                      <LiquidSwitch
+                        label="每 24 小时自动检查更新"
+                        checked={form.autoCheckUpdates ?? true}
+                        onChange={(v) => updateAndSave('autoCheckUpdates', v)}
+                      />
                     </div>
 
                     {updateInfo ? (
@@ -1934,7 +2020,7 @@ export function SettingsPage() {
                               {applyingUpdate
                                 ? '正在下载并校验…'
                                 : updateProg?.phase === 'ready'
-                                  ? '校验通过，已完成更新'
+                                  ? '已下载校验完成（点击重试）'
                                   : '立即下载并升级'}
                             </LiquidButton>
                             <LiquidButton

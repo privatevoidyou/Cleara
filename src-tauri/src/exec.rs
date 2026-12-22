@@ -4,8 +4,10 @@
 use crate::util::{
     canonical_key, has_reparse_ancestor_or_self, is_cloud_attr, is_fixed_drive_letter,
     is_in_sync_root, is_whitelisted, object_identity, object_identity_from_handle,
-    path_has_component_prefix, validate_local_abs_path, FileIdentity,
+    path_has_component_prefix, validate_local_abs_path, FileIdentity, SyncRootMatcher,
+    WhitelistMatcher,
 };
+use std::collections::{HashMap, HashSet};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
@@ -247,18 +249,17 @@ fn check_clean_forbidden(clean: &str) -> Option<&'static str> {
         return Some("系统核心文件，禁止操作");
     }
 
-    // 铁律保护：严禁删除微信 / QQ / 飞书 / 钉钉 / 企业微信 / Telegram 聊天核心数据库与账号登录配置（防软件崩溃与聊天记录毁损）
-    const CHAT_DB_FORBIDDEN_SEGS: &[&str] = &[
-        "\\db_storage",
-        "\\nt_db",
-        "\\all_users",
-        "\\all users",
+    // 保护聊天软件全局登录/路由配置与 Telegram 会话密钥（防破坏软件安装与全局路由），
+    // 但不硬封杀具体账号的微信/QQ/企微/飞书/钉钉文字聊天记录数据库——把是否清理聊天记录的选择权交给用户（默认不勾选 + 二次确认）。
+    const CHAT_CONFIG_FORBIDDEN_SEGS: &[&str] = &[
+        "\\all_users\\config",
+        "\\all users\\config",
         "\\telegram desktop\\tdata",
     ];
-    if CHAT_DB_FORBIDDEN_SEGS.iter().any(|seg| {
+    if CHAT_CONFIG_FORBIDDEN_SEGS.iter().any(|seg| {
         low.ends_with(seg) || low.contains(&format!("{seg}\\"))
     }) {
-        return Some("聊天软件核心数据库/账号配置目录，严禁删除以防软件崩溃");
+        return Some("聊天软件全局配置或登录会话密钥目录，已自动保护");
     }
     const CHAT_APP_MARKERS: &[&str] = &[
         "\\wechat files\\",
@@ -270,25 +271,8 @@ fn check_clean_forbidden(clean: &str) -> Option<&'static str> {
         "\\dingtalk\\",
     ];
     if CHAT_APP_MARKERS.iter().any(|m| low.contains(m)) {
-        let low_slash = format!("{low}\\");
-        if low_slash.contains("\\msg\\")
-            && !low_slash.contains("\\msg\\attach\\")
-            && !low_slash.contains("\\msg\\video\\")
-            && !low_slash.contains("\\msg\\file\\")
-            && !low_slash.contains("\\msg\\image\\")
-        {
-            return Some("微信聊天核心数据库目录，严禁直接删除（请在微信设置中清理）");
-        }
-        if name.ends_with(".db")
-            || name.ends_with(".db-wal")
-            || name.ends_with(".db-shm")
-            || name.ends_with(".db-journal")
-            || name.ends_with(".sqlite")
-            || name.ends_with(".sqlite3")
-            || name == "userdatainfo.ini"
-            || name == "3ebffe94.ini"
-        {
-            return Some("聊天软件核心数据库或配置文件，严禁直接删除");
+        if name == "userdatainfo.ini" || name == "3ebffe94.ini" {
+            return Some("聊天软件目录定位配置文件，已自动保护");
         }
     }
 
@@ -357,6 +341,65 @@ fn check_clean_forbidden(clean: &str) -> Option<&'static str> {
     None
 }
 
+/// 判断路径是否指向微信 / QQ / 企微 / 飞书 / 钉钉的本地文字聊天记录数据库（允许用户按需清理，但永不默认勾选且强制二次确认）
+pub fn is_chat_db_path_str(raw: &str) -> bool {
+    let low = raw.trim().replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase();
+    let slash = format!("{low}\\");
+    if slash.contains("\\db_storage\\") || slash.contains("\\nt_db\\") {
+        return true;
+    }
+    const CHAT_APP_MARKERS: &[&str] = &[
+        "\\wechat files\\",
+        "\\xwechat_files\\",
+        "\\tencent files\\",
+        "\\wxwork\\",
+        "\\larkshell\\",
+        "\\feishu\\",
+        "\\dingtalk\\",
+    ];
+    if !CHAT_APP_MARKERS.iter().any(|m| slash.contains(m)) {
+        return false;
+    }
+    if slash.contains("\\msg\\")
+        && !slash.contains("\\msg\\attach\\")
+        && !slash.contains("\\msg\\video\\")
+        && !slash.contains("\\msg\\file\\")
+        && !slash.contains("\\msg\\image\\")
+        && !slash.contains("\\msg\\voice\\")
+    {
+        return true;
+    }
+    if slash.contains("\\wxwork\\") && slash.contains("\\data\\") {
+        return true;
+    }
+    let name = low.rsplit('\\').next().unwrap_or("");
+    name.ends_with(".db")
+        || name.ends_with(".db-wal")
+        || name.ends_with(".db-shm")
+        || name.ends_with(".db-journal")
+        || name.ends_with(".sqlite")
+        || name.ends_with(".sqlite3")
+}
+
+/// 高速禁止区校验：用于已验证无重解析祖先的遍历子树（纯内存字符串校验，仅含 8.3 短名 `~` 时才展开真实路径）
+pub fn forbidden_reason_clean_fast(clean: &str) -> Option<&'static str> {
+    if let Some(r) = check_clean_forbidden(clean) {
+        return Some(r);
+    }
+    if clean.contains('~') {
+        let p = Path::new(clean);
+        if p.exists() {
+            let canon = canonical_key(p);
+            if canon.len() >= 3 && canon.as_bytes()[1] == b':' && canon.as_bytes()[2] == b'\\' {
+                if let Some(r) = check_clean_forbidden(&canon) {
+                    return Some(r);
+                }
+            }
+        }
+    }
+    None
+}
+
 pub fn forbidden_reason(path: &str) -> Option<&'static str> {
     let Ok(clean) = validate_local_abs_path(path) else {
         return Some("路径格式不合法或包含不支持的命名空间/跳转段");
@@ -375,6 +418,116 @@ pub fn forbidden_reason(path: &str) -> Option<&'static str> {
         }
     }
     None
+}
+
+/// 批量核验上下文：一次预编译白名单、云同步根、固定盘符表与已验证无重解析点的父目录缓存，
+/// 将每文件数十次 Win32 内核调用压缩到 1 次句柄查询，彻底消除大批量缓存清理时的卡顿。
+pub struct DeleteVerifyContext {
+    whitelist: WhitelistMatcher,
+    sync: SyncRootMatcher,
+    fixed_drives: HashMap<char, bool>,
+    clean_dirs: HashSet<String>,
+}
+
+impl DeleteVerifyContext {
+    pub fn new(whitelist: &[String]) -> Self {
+        Self::from_matchers(WhitelistMatcher::compile(whitelist), SyncRootMatcher::current())
+    }
+
+    pub fn from_matchers(whitelist: WhitelistMatcher, sync: SyncRootMatcher) -> Self {
+        Self {
+            whitelist,
+            sync,
+            fixed_drives: HashMap::new(),
+            clean_dirs: HashSet::new(),
+        }
+    }
+
+    fn is_fixed_drive(&mut self, drv: char) -> bool {
+        let key = drv.to_ascii_uppercase();
+        *self
+            .fixed_drives
+            .entry(key)
+            .or_insert_with(|| is_fixed_drive_letter(key))
+    }
+
+    fn verify_parent_no_reparse(&mut self, clean: &str) -> Result<(), String> {
+        let Some(parent) = Path::new(clean).parent() else {
+            return Err("路径缺少父目录".into());
+        };
+        let parent_key = parent.to_string_lossy().to_ascii_lowercase();
+        if self.clean_dirs.contains(&parent_key) {
+            return Ok(());
+        }
+        if has_reparse_ancestor_or_self(parent) {
+            return Err("路径或其上级目录包含符号链接/目录联接，已保守跳过".into());
+        }
+        // 同步缓存整条已确认干净的祖先链，避免同树下不同子目录重复从盘符根起逐级 stat
+        let mut cur = parent;
+        while cur.parent().is_some() {
+            let k = cur.to_string_lossy().to_ascii_lowercase();
+            if !self.clean_dirs.insert(k) {
+                break;
+            }
+            match cur.parent() {
+                Some(p) => cur = p,
+                None => break,
+            }
+        }
+        Ok(())
+    }
+
+    /// 句柄打开前的高速前置校验（纯内存 + 父目录缓存，零逐文件 canonicalize / 祖先重解析风暴）
+    pub fn verify_pre_handle(&mut self, raw: &str) -> Result<String, String> {
+        let clean = validate_local_abs_path(raw)?;
+        let drv_ch = clean.chars().next().unwrap_or(' ');
+        if !self.is_fixed_drive(drv_ch) {
+            return Err("目标不在本地固定磁盘上（已拒绝网络映射盘或可移动设备）".into());
+        }
+        if let Some(reason) = forbidden_reason_clean_fast(&clean) {
+            return Err(reason.into());
+        }
+        if self.whitelist.matches_clean_fast(&clean) {
+            return Err("命中用户白名单，已跳过".into());
+        }
+        if self.sync.matches_clean_fast(&clean) {
+            return Err("位于云同步目录（OneDrive）内，已保守跳过".into());
+        }
+        self.verify_parent_no_reparse(&clean)?;
+        Ok(clean)
+    }
+
+    /// 预览规划阶段单次句柄完成「非目录/非重解析/非云占位 + FileIdentity 冻结」核验
+    pub fn verify_and_identify_for_plan(&mut self, raw: &str) -> Result<(String, FileIdentity), String> {
+        let clean = self.verify_pre_handle(raw)?;
+        let p = Path::new(&clean);
+        let id = object_identity(p).ok_or_else(|| "文件已不存在或无法读取".to_string())?;
+        if (id.attributes & FILE_ATTRIBUTE_DIRECTORY) != 0 {
+            return Err("目标不是普通文件（拒绝递归删除目录）".into());
+        }
+        if (id.attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return Err("目标为重解析点，已跳过".into());
+        }
+        if is_cloud_attr(id.attributes) {
+            return Err("目标为云端占位文件，已保守跳过".into());
+        }
+        Ok((clean, id))
+    }
+
+    /// 回收站删除前的快速单句柄核验（支持比对预览期冻结的 FileIdentity）
+    pub fn verify_for_recycle(
+        &mut self,
+        raw: &str,
+        expected: Option<FileIdentity>,
+    ) -> Result<String, String> {
+        let (clean, cur) = self.verify_and_identify_for_plan(raw)?;
+        if let Some(exp) = expected {
+            if !identity_matches(cur, exp) {
+                return Err("文件在预览确认后发生过修改或替换，已保守跳过".into());
+            }
+        }
+        Ok(clean)
+    }
 }
 
 /// 删除前对单个普通文件执行全套保守验证（可选比对预览时冻结的 FileIdentity）
@@ -461,6 +614,8 @@ pub fn delete_to_recycle_bin_checked(
     delete_to_recycle_bin_checked_with_progress(targets, whitelist, &mut |_, _, _| {})
 }
 
+const RECYCLE_CHUNK_SIZE: usize = 200;
+
 pub fn delete_to_recycle_bin_checked_with_progress(
     targets: &[(String, Option<FileIdentity>)],
     whitelist: &[String],
@@ -478,97 +633,103 @@ pub fn delete_to_recycle_bin_checked_with_progress(
         }
     };
 
-    let mut verified: Vec<String> = Vec::new();
-    for (raw, exp) in targets {
-        match verify_regular_file_for_delete(raw, whitelist, *exp) {
-            Ok(clean) => verified.push(clean),
-            Err(why) => {
-                let skipped = record_issue(&mut out, raw.clone(), classify_verify_reason(raw, why));
-                on_step(raw, false, skipped);
+    let mut ctx = DeleteVerifyContext::new(whitelist);
+    let flags = FOF_ALLOWUNDO
+        | FOFX_RECYCLEONDELETE
+        | FOF_NOCONFIRMATION
+        | FOF_NOERRORUI
+        | FOF_SILENT;
+
+    // 分块送入 IFileOperation：保证大量文件移入回收站时进度条平滑推进，且单块受占不影响其他批次
+    for chunk in targets.chunks(RECYCLE_CHUNK_SIZE) {
+        let mut verified: Vec<String> = Vec::with_capacity(chunk.len());
+        for (raw, exp) in chunk {
+            match ctx.verify_for_recycle(raw, *exp) {
+                Ok(clean) => verified.push(clean),
+                Err(why) => {
+                    let skipped = record_issue(&mut out, raw.clone(), classify_verify_reason(raw, why));
+                    on_step(raw, false, skipped);
+                }
             }
         }
-    }
-    if verified.is_empty() {
-        return out;
-    }
+        if verified.is_empty() {
+            continue;
+        }
 
-    // 显式内层作用域，确保 IFileOperation 与 IShellItem 在 ComStaGuard drop 前释放
-    let mut queued_paths: Vec<String> = Vec::new();
-    {
-        let op: IFileOperation = match unsafe { CoCreateInstance(&FileOperation, None, CLSCTX_ALL) } {
-            Ok(op) => op,
-            Err(e) => {
-                out.failed.push(("-".into(), format!("创建文件操作对象失败：{e}")));
+        // 显式内层作用域，确保 IFileOperation 与 IShellItem 在 ComStaGuard drop 前释放
+        let mut queued_paths: Vec<String> = Vec::with_capacity(verified.len());
+        {
+            let op: IFileOperation = match unsafe { CoCreateInstance(&FileOperation, None, CLSCTX_ALL) } {
+                Ok(op) => op,
+                Err(e) => {
+                    out.failed.push(("-".into(), format!("创建文件操作对象失败：{e}")));
+                    return out;
+                }
+            };
+            if let Err(e) = unsafe { op.SetOperationFlags(flags) } {
+                out.failed.push(("-".into(), format!("设置强制回收站标志失败（已中止）：{e}")));
                 return out;
             }
-        };
-        let flags = FOF_ALLOWUNDO
-            | FOFX_RECYCLEONDELETE
-            | FOF_NOCONFIRMATION
-            | FOF_NOERRORUI
-            | FOF_SILENT;
-        if let Err(e) = unsafe { op.SetOperationFlags(flags) } {
-            out.failed.push(("-".into(), format!("设置强制回收站标志失败（已中止）：{e}")));
-            return out;
-        }
 
-        for p in &verified {
-            let h = HSTRING::from(p.as_str());
-            let parsed: Result<IShellItem, windows::core::Error> =
-                unsafe { SHCreateItemFromParsingName(&h, None) };
-            match parsed {
-                Ok(item) => {
-                    let sink: Option<&IFileOperationProgressSink> = None;
-                    match unsafe { op.DeleteItem(&item, sink) } {
-                        Ok(_) => queued_paths.push(p.clone()),
-                        Err(e) => {
-                            out.failed.push((p.clone(), format!("加入回收站队列失败：{e}")));
-                            on_step(p, false, false);
+            for p in &verified {
+                let h = HSTRING::from(p.as_str());
+                let parsed: Result<IShellItem, windows::core::Error> =
+                    unsafe { SHCreateItemFromParsingName(&h, None) };
+                match parsed {
+                    Ok(item) => {
+                        let sink: Option<&IFileOperationProgressSink> = None;
+                        match unsafe { op.DeleteItem(&item, sink) } {
+                            Ok(_) => queued_paths.push(p.clone()),
+                            Err(e) => {
+                                out.failed.push((p.clone(), format!("加入回收站队列失败：{e}")));
+                                on_step(p, false, false);
+                            }
                         }
                     }
-                }
-                Err(e) => {
-                    out.failed.push((p.clone(), format!("路径无效：{e}")));
-                    on_step(p, false, false);
+                    Err(e) => {
+                        out.failed.push((p.clone(), format!("路径无效：{e}")));
+                        on_step(p, false, false);
+                    }
                 }
             }
-        }
 
-        let mut aborted = false;
-        if !queued_paths.is_empty() {
-            if let Err(e) = unsafe { op.PerformOperations() } {
-                out.failed.push(("-".into(), format!("回收站操作未完全成功（可能回收站已禁用或文件过大）：{e}")));
+            let mut op_hard_err = false;
+            if !queued_paths.is_empty() {
+                if let Err(e) = unsafe { op.PerformOperations() } {
+                    op_hard_err = true;
+                    // 忽略常见的部分占用错误（逐文件核实状态，仍在磁盘的归为 in_use 跳过），仅记录真正失败
+                    let msg = format!("{e}");
+                    if !msg.contains("0x80270000") && !msg.contains("0x80070020") {
+                        out.failed.push(("-".into(), format!("回收站部分操作未完成（可能回收站空间不足或文件被占用）：{msg}")));
+                    }
+                }
             }
-            aborted = unsafe { op.GetAnyOperationsAborted() }
-                .map(|b| b.as_bool())
-                .unwrap_or(true);
-            if aborted {
-                out.failed.push(("-".into(), "系统回收站操作被中止或部分取消".into()));
-            }
-        }
-        drop(op);
+            drop(op);
 
-        for p in queued_paths {
-            match std::fs::symlink_metadata(&p) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound && !aborted => {
-                    on_step(&p, true, false);
-                    out.deleted.push(p);
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    on_step(&p, false, false);
-                    out.failed.push((p, "回收站操作曾报告中止，请前往回收站人工核实该文件状态".into()));
-                }
-                Ok(_) => {
-                    let skipped = record_issue(
-                        &mut out,
-                        p.clone(),
-                        DeleteIssue::InUse("正在被使用或暂无法移入回收站".into()),
-                    );
-                    on_step(&p, false, skipped);
-                }
-                Err(e) => {
-                    on_step(&p, false, false);
-                    out.failed.push((p, format!("无法确认回收站移除结果（已保守记为失败）：{e}")));
+            // SetOperationFlags 已强制启用 FOFX_RECYCLEONDELETE（拒绝静默永久删），
+            // 执行后已从原位置消失的文件即为成功移入回收站，仍留在磁盘的按被占用跳过。
+            for p in queued_paths {
+                match std::fs::symlink_metadata(&p) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        on_step(&p, true, false);
+                        out.deleted.push(p);
+                    }
+                    Ok(_) => {
+                        let skipped = record_issue(
+                            &mut out,
+                            p.clone(),
+                            DeleteIssue::InUse(if op_hard_err {
+                                "正在被使用、体积超回收站上限或暂无法移入回收站".into()
+                            } else {
+                                "正在被使用或暂无法移入回收站".into()
+                            }),
+                        );
+                        on_step(&p, false, skipped);
+                    }
+                    Err(e) => {
+                        on_step(&p, false, false);
+                        out.failed.push((p, format!("无法确认回收站移除结果（已保守记为失败）：{e}")));
+                    }
                 }
             }
         }
@@ -677,8 +838,14 @@ pub fn delete_permanently_checked_with_progress(
     on_step: &mut dyn FnMut(&str, bool, bool),
 ) -> DeleteOutcome {
     let mut out = DeleteOutcome::default();
+    if targets.is_empty() {
+        return out;
+    }
+    let mut ctx = DeleteVerifyContext::new(whitelist);
     for (raw, exp) in targets {
-        let clean = match verify_regular_file_for_delete(raw, whitelist, *exp) {
+        // 先经上下文高速校验路径红线/白名单/云目录/祖先重解析点，再由 unlink_verified_by_handle
+        // 单次打开句柄并直接在句柄上核验 FileIdentity / 非目录 / 非重解析点 / 非云占位，零重复开句柄。
+        let clean = match ctx.verify_pre_handle(raw) {
             Ok(c) => c,
             Err(why) => {
                 let skipped = record_issue(&mut out, raw.clone(), classify_verify_reason(raw, why));
@@ -730,9 +897,19 @@ mod tests {
         assert!(forbidden_reason(r"C:\Users\Demo\.ssh\id_ed25519").is_some());
         assert!(forbidden_reason(r"C:\Users\Demo\.codex\auth.json").is_some());
         assert!(forbidden_reason(r"C:\Users\Demo\.codex\sessions\2025\rollout.jsonl").is_none());
-        assert!(forbidden_reason(r"D:\WeChat Files\wxid_1\Msg\MicroMsg.db").is_some());
-        assert!(forbidden_reason(r"D:\xwechat_files\wxid_1\db_storage\message.db").is_some());
-        assert!(forbidden_reason(r"D:\Tencent Files\123456\nt_qq\nt_db\nt_msg.db").is_some());
+        // 聊天软件全局路由配置与 Telegram 登录密钥硬保护；账号级聊天记录数据库交由用户知情选择（默认不勾 + 二次确认）
+        assert!(forbidden_reason(r"C:\Users\Demo\AppData\Roaming\Tencent\WeChat\All Users\config\3ebffe94.ini").is_some());
+        assert!(forbidden_reason(r"C:\Users\Demo\AppData\Roaming\Telegram Desktop\tdata\key_datas").is_some());
+        assert!(forbidden_reason(r"D:\Tencent Files\All Users\QQ\Misc\temp.dat").is_none());
+        assert!(forbidden_reason(r"D:\WeChat Files\wxid_1\Msg\MicroMsg.db").is_none());
+        assert!(forbidden_reason(r"D:\xwechat_files\wxid_1\db_storage\message.db").is_none());
+        assert!(forbidden_reason(r"D:\Tencent Files\123456\nt_qq\nt_db\nt_msg.db").is_none());
+        assert!(is_chat_db_path_str(r"D:\WeChat Files\wxid_1\Msg\MicroMsg.db"));
+        assert!(is_chat_db_path_str(r"D:\xwechat_files\wxid_1\db_storage\message.db"));
+        assert!(is_chat_db_path_str(r"D:\Tencent Files\123456\nt_qq\nt_db\nt_msg.db"));
+        assert!(is_chat_db_path_str(r"C:\Users\Demo\Documents\Tencent Files\123456\Msg3.0.db"));
+        assert!(!is_chat_db_path_str(r"D:\WeChat Files\wxid_1\FileStorage\Video\2025-01\clip.mp4"));
+        assert!(!is_chat_db_path_str(r"D:\xwechat_files\wxid_1\msg\video\2025-01\clip.mp4"));
         assert!(forbidden_reason(r"D:\WeChat Files\wxid_1\FileStorage\Video\2025-01\clip.mp4").is_none());
         assert!(forbidden_reason(r"D:\xwechat_files\wxid_1\msg\video\2025-01\clip.mp4").is_none());
         assert!(forbidden_reason(r"C:\Users\Demo\AppData\Local\Temp\a.tmp").is_none());

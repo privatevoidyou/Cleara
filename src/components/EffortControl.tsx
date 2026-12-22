@@ -111,17 +111,19 @@ export function EffortControl({ levels, value, defaultLevel = '', modelLabel, on
         ? barCount
         : Math.max(1, Math.round(((globalIdx + 1) / totalCount) * barCount));
 
-  // 纯 GPU 合成层更新：仅操作 transform（零 layout / 零 repaint / 零卡顿）
+  // 纯 GPU 合成层更新：精准复刻 03 磨砂透光玻璃环 + 背光胶囊填充（零重排抖动）
   const applyVisual = useCallback((r: number, sx: number, sy: number) => {
     const fill = fillRef.current;
     const knob = knobRef.current;
+    const tEl = trackEl.current;
     if (!fill || !knob) return;
     const clamped = Math.min(1, Math.max(0, r));
     const travel = travelRef.current;
-    const fillOffset = -(1 - clamped) * travel;
     const knobX = clamped * travel;
-    const dragScale = draggingRef.current ? 1.06 : 1;
-    fill.style.transform = `translate3d(${fillOffset.toFixed(2)}px, 0, 0)`;
+    const dragScale = draggingRef.current ? 1.07 : 1;
+    const maxFillW = tEl ? Math.max(28, tEl.clientWidth - 8) : travel + 28;
+    const fillW = Math.min(maxFillW, Math.max(28, knobX + 28));
+    fill.style.width = `${fillW.toFixed(2)}px`;
     knob.style.transform = `translate3d(${knobX.toFixed(2)}px, -50%, 0) scale(${(sx * dragScale).toFixed(4)}, ${(sy * dragScale).toFixed(4)})`;
   }, []);
 
@@ -186,7 +188,7 @@ export function EffortControl({ levels, value, defaultLevel = '', modelLabel, on
     if (!open || !rect) return;
     const tEl = trackEl.current;
     if (tEl) {
-      travelRef.current = Math.max(0, tEl.clientWidth - 32);
+      travelRef.current = Math.max(0, tEl.clientWidth - 36);
     }
     if (draggingRef.current) return;
 
@@ -270,6 +272,10 @@ export function EffortControl({ levels, value, defaultLevel = '', modelLabel, on
       {open && rect
         ? createPortal(
             <div className={`eff-card sci-eff popover-surface tone-${toneCls}`} ref={card} style={style}>
+              <div className={`sci-card-aura ${isCosmic ? 'on' : ''}`} aria-hidden="true" />
+              <div className={`sci-card-sheen ${isCosmic ? 'on' : ''}`} aria-hidden="true" />
+              <div className={`sci-card-backlight ${isCosmic ? 'on' : ''}`} aria-hidden="true" />
+
               {isCustom ? (
                 <button
                   type="button"
@@ -283,9 +289,11 @@ export function EffortControl({ levels, value, defaultLevel = '', modelLabel, on
               ) : null}
 
               <div className="sci-eff-head">
-                <div className={`sci-eff-tier tone-${toneCls}`}>{activeWord}</div>
-                <div className="sci-eff-model">
-                  {modelLabel} · {tierSummary}
+                <div className="sci-eff-titleline">
+                  <span className={`sci-eff-tier tone-${toneCls}`}>{activeWord}</span>
+                  <span className="sci-eff-model">
+                    {modelLabel} · {tierSummary}
+                  </span>
                 </div>
                 <div className="sci-eff-hint">
                   {activeKey ? (EFFORT_HINT[activeKey] ?? '拖动或点击刻度即刻生效') : '跟随模型默认思考深度'}
@@ -307,7 +315,7 @@ export function EffortControl({ levels, value, defaultLevel = '', modelLabel, on
                     onPointerDown={(e) => {
                       e.currentTarget.setPointerCapture(e.pointerId);
                       draggingRef.current = true;
-                      travelRef.current = Math.max(0, e.currentTarget.clientWidth - 32);
+                      travelRef.current = Math.max(1, e.currentTarget.clientWidth - 36);
                       dragRectRef.current = rail.current?.getBoundingClientRect() ?? null;
                       updateDragPointer(e.clientX);
                     }}
@@ -349,6 +357,14 @@ export function EffortControl({ levels, value, defaultLevel = '', modelLabel, on
                       }
                       setDragIdx(null);
                     }}
+                    onWheel={(e) => {
+                      if (draggingRef.current || n <= 1) return;
+                      const dir = e.deltaY < 0 || e.deltaX > 0 ? 1 : -1;
+                      const baseIdx = trackIdx < 0 ? 0 : trackIdx;
+                      const nextIdx = Math.max(0, Math.min(n - 1, baseIdx + dir));
+                      const lv = trackLevels[nextIdx];
+                      if (lv && lv !== value) onChange(lv);
+                    }}
                     onKeyDown={(e) => {
                       const rawIdx = activeKey ? levels.indexOf(activeKey) : -1;
                       if (e.key === 'ArrowRight') {
@@ -362,94 +378,20 @@ export function EffortControl({ levels, value, defaultLevel = '', modelLabel, on
                       }
                     }}
                   >
-                    <div className={`sci-track-glow ${isCosmic ? 'on' : ''}`} aria-hidden="true" />
-
-                    <div className="sci-capsule-clip">
-                      <div ref={fillRef} className="sci-fill" />
-
-                      {/* 满格流光溢彩星云层：固定在轨道坐标系内，绝不随滑块拖动位移；纯 GPU transform + opacity 合成 */}
-                      <div className={`sci-cosmic-stage ${isCosmic ? 'on' : ''}`} aria-hidden="true">
-                        <div className="sci-aurora-flow" />
-                        <div className="sci-aurora-sheen" />
-                        <svg
-                          className="sci-stars-svg layer-a"
-                          viewBox="0 0 260 32"
-                          preserveAspectRatio="none"
-                        >
-                          <path
-                            d="M24 5.5 Q24 9.5 28 9.5 Q24 9.5 24 13.5 Q24 9.5 20 9.5 Q24 9.5 24 5.5 Z"
-                            fill="#ffffff"
-                            stroke="none"
-                            opacity="0.95"
-                          />
-                          <path
-                            d="M116 14.5 Q116 18 119.5 18 Q116 18 116 21.5 Q116 18 112.5 18 Q116 18 116 14.5 Z"
-                            fill="#f5d0fe"
-                            stroke="none"
-                            opacity="0.92"
-                          />
-                          <path
-                            d="M196 6.5 Q196 10.5 200 10.5 Q196 10.5 196 14.5 Q196 10.5 192 10.5 Q196 10.5 196 6.5 Z"
-                            fill="#ffffff"
-                            stroke="none"
-                            opacity="0.96"
-                          />
-                          <circle cx="44" cy="22" r="1.2" fill="#ffffff" stroke="none" opacity="0.88" />
-                          <circle cx="72" cy="9" r="1.35" fill="#e0f2fe" stroke="none" opacity="0.90" />
-                          <circle cx="96" cy="24" r="0.95" fill="#ffffff" stroke="none" opacity="0.78" />
-                          <circle cx="144" cy="8" r="1.15" fill="#ffffff" stroke="none" opacity="0.86" />
-                          <circle cx="168" cy="23" r="1.3" fill="#f3e8ff" stroke="none" opacity="0.90" />
-                          <circle cx="216" cy="21" r="1.05" fill="#ffffff" stroke="none" opacity="0.84" />
-                        </svg>
-                        <svg
-                          className="sci-stars-svg layer-b"
-                          viewBox="0 0 260 32"
-                          preserveAspectRatio="none"
-                        >
-                          <path
-                            d="M64 17 Q64 20 67 20 Q64 20 64 23 Q64 20 61 20 Q64 20 64 17 Z"
-                            fill="#bae6fd"
-                            stroke="none"
-                            opacity="0.90"
-                          />
-                          <path
-                            d="M158 10 Q158 13.5 161.5 13.5 Q158 13.5 158 17 Q158 13.5 154.5 13.5 Q158 13.5 158 10 Z"
-                            fill="#ffffff"
-                            stroke="none"
-                            opacity="0.92"
-                          />
-                          <circle cx="14" cy="20" r="1.0" fill="#bae6fd" stroke="none" opacity="0.80" />
-                          <circle cx="36" cy="13" r="0.85" fill="#ffffff" stroke="none" opacity="0.72" />
-                          <circle cx="84" cy="16" r="1.1" fill="#ffffff" stroke="none" opacity="0.82" />
-                          <circle cx="130" cy="24" r="1.25" fill="#fae8ff" stroke="none" opacity="0.88" />
-                          <circle cx="182" cy="18" r="0.95" fill="#ffffff" stroke="none" opacity="0.80" />
-                          <circle cx="208" cy="13" r="1.15" fill="#e9d5ff" stroke="none" opacity="0.88" />
-                          <circle cx="224" cy="24" r="0.9" fill="#ffffff" stroke="none" opacity="0.76" />
-                        </svg>
-                        <div className="sci-cosmic-rim" />
-                      </div>
-
-                      <div className={`sci-dots-layer ${isCosmic ? 'hidden' : ''}`} ref={rail} aria-hidden="true">
-                        {trackLevels.map((lv, i) => {
-                          const passed = trackIdx >= 0 && i <= trackIdx;
-                          const isDef = lv === defaultLevel;
-                          return (
-                            <span
-                              key={lv}
-                              className={`sci-dot ${passed ? 'lit' : ''} ${isDef ? 'def' : ''}`}
-                              style={{ left: `${levelPosition(i, n)}%` }}
-                            />
-                          );
-                        })}
+                    <div className="sci-fill-clip" aria-hidden="true">
+                      <div ref={fillRef} className={`sci-fill ${isCosmic ? 'cosmic' : ''}`} />
+                      <div className={`sci-stars ${isCosmic ? 'on' : ''}`}>
+                        <span className="sci-star" style={{ left: '16%', top: '7px' }}>✦</span>
+                        <span className="sci-star sm" style={{ left: '46%', top: '13px' }}>✦</span>
+                        <span className="sci-star d2" style={{ left: '72%', top: '6px' }}>✦</span>
                       </div>
                     </div>
 
-                    <div className="sci-knob-rail" aria-hidden="true">
+                    <div className="sci-knob-rail" ref={rail} aria-hidden="true">
                       <div ref={knobRef} className={`sci-knob ${isCosmic ? 'cosmic' : ''}`} />
                     </div>
                   </div>
 
-                  {/* 刻度文字与滑轨圆点同坐标系对齐，绝不偏移到右侧按钮下方 */}
                   <div className="sci-mini-stops">
                     {trackLevels.map((lv, i) => {
                       const isCur = !isPersistentActive && i === trackIdx;

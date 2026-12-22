@@ -56,7 +56,10 @@ const DeepRow = memo(function DeepRow({
   compactInFolder?: boolean;
 }) {
   const checked = useStore((s) => !!s.deepChecked[item.id]);
+  const unlocked = useStore((s) => !!s.deepUnlocked[item.id]);
+  const deleteMode = useStore((s) => s.settings?.deleteMode ?? s.deepDeleteMode);
   const toggleDeep = useStore((s) => s.toggleDeep);
+  const toggleDeepUnlock = useStore((s) => s.toggleDeepUnlock);
   const setCat = useStore((s) => s.setCat);
   const sendChat = useStore((s) => s.sendChat);
   const toast_ = useStore((s) => s.toast_);
@@ -65,16 +68,18 @@ const DeepRow = memo(function DeepRow({
   const [locks, setLocks] = useState<string[] | null>(null);
   const [loadingLocks, setLoadingLocks] = useState(false);
 
+  const supportsAge = item.kind === 'chat_media' || item.kind === 'ai_data';
   const metrics = deepItemMetrics(item, ageDays);
-  const emptyForAge = !item.readOnly && item.kind === 'chat_media' && metrics.files === 0;
-  const locked = item.readOnly || busy || emptyForAge;
+  const effectivelyReadOnly = item.readOnly && !unlocked;
+  const emptyForAge = !effectivelyReadOnly && supportsAge && metrics.files === 0;
+  const locked = effectivelyReadOnly || busy || emptyForAge;
 
   useEffect(() => {
-    if (!open || locks !== null || item.readOnly) return;
+    if (!open || locks !== null || effectivelyReadOnly) return;
     let alive = true;
     setLoadingLocks(true);
     api
-      .locksForItem(item.id, item.kind === 'chat_media' ? 'deep_media' : 'deep', item.path)
+      .locksForItem(item.id, supportsAge ? 'deep_media' : 'deep', item.path)
       .then((r) => {
         if (!alive) return;
         setLocks(r);
@@ -88,22 +93,38 @@ const DeepRow = memo(function DeepRow({
     return () => {
       alive = false;
     };
-  }, [open, locks, item.readOnly, item.id, item.kind, item.path]);
+  }, [open, locks, effectivelyReadOnly, supportsAge, item.id, item.path]);
+
+  const highRiskExcl =
+    item.kind === 'chat_db' ||
+    item.kind === 'ai_data' ||
+    item.kind === 'model_cache' ||
+    (item.kind === 'game_body' && unlocked);
 
   const tag =
     item.kind === 'game_body'
-      ? { cls: 'mute', text: '游戏/软件本体 · 请走卸载' }
-      : item.readOnly
-        ? { cls: 'mute', text: '核心数据库 · 已锁定' }
-        : item.kind === 'chat_media'
-          ? { cls: 'caution', text: '聊天媒体 · 按需选' }
-          : item.kind === 'big_file'
-            ? { cls: 'caution', text: '大文件 · 请核实' }
-            : item.kind === 'installer'
-              ? { cls: 'caution', text: '旧安装包' }
-              : item.risk === 'safe'
-                ? { cls: 'safe', text: '放心清理' }
-                : { cls: 'suggest', text: '建议清理' };
+      ? unlocked
+        ? { cls: 'ban', text: '已解锁 · 慎删', excl: true }
+        : { cls: 'mute', text: '游戏/虚拟盘 · 默认锁', excl: false }
+      : item.kind === 'chat_db'
+        ? { cls: 'ban', text: '文字聊天库 · 慎删', excl: true }
+        : item.kind === 'ai_data'
+          ? { cls: 'ban', text: 'AI 记忆/会话 · 慎删', excl: true }
+          : item.kind === 'model_cache'
+            ? { cls: 'ban', text: '含大模型权重 · 慎删', excl: true }
+            : item.kind === 'web_data'
+              ? { cls: 'caution', text: '离线数据 · 按需选', excl: false }
+              : effectivelyReadOnly
+                ? { cls: 'mute', text: '高风险 · 默认锁定', excl: false }
+                : item.kind === 'chat_media'
+                  ? { cls: 'caution', text: '聊天媒体 · 按需选', excl: false }
+                  : item.kind === 'big_file'
+                    ? { cls: 'caution', text: '大文件 · 请核实', excl: false }
+                    : item.kind === 'installer'
+                      ? { cls: 'caution', text: '旧安装包', excl: false }
+                      : item.risk === 'safe'
+                        ? { cls: 'safe', text: '放心清理', excl: false }
+                        : { cls: 'suggest', text: '建议清理', excl: false };
 
   const openPath = (e: React.MouseEvent, target: string) => {
     e.stopPropagation();
@@ -111,12 +132,13 @@ const DeepRow = memo(function DeepRow({
   };
 
   const rootStats = item.rootStats && item.rootStats.length > 0 ? item.rootStats : null;
+  const showHighWarn = highRiskExcl && checked && !locked;
 
   return (
     <div
-      className={`sheet-item ${open ? 'open' : ''} ${item.readOnly ? 'is-ro' : ''} ${
+      className={`sheet-item ${open ? 'open' : ''} ${effectivelyReadOnly ? 'is-ro' : ''} ${
         compactInFolder ? 'deep-sub-item' : ''
-      }`}
+      } ${showHighWarn ? 'is-high-checked' : ''}`}
     >
       <div className="sheet-item-inner">
         <div
@@ -135,27 +157,27 @@ const DeepRow = memo(function DeepRow({
             className="cb-hit"
             disabled={locked}
             aria-label={
-              item.readOnly
-                ? `${item.name} 已受保护锁定`
+              effectivelyReadOnly
+                ? `${item.name} 默认锁定，展开后可按需解锁`
                 : emptyForAge
                   ? `${item.name} 在所选时间范围内无匹配文件`
                   : `勾选 ${item.name}`
             }
             aria-pressed={checked && !locked}
           >
-            {item.readOnly ? (
+            {effectivelyReadOnly ? (
               <span
                 className="cb ro-lock"
-                title={
-                  item.kind === 'game_body'
-                    ? '游戏或软件核心资源已锁定保护，请通过软件卸载移除'
-                    : '聊天核心数据库已锁定保护，严禁外部删除'
-                }
+                title="默认锁定防误删；如确实不再需要，展开后可点击「解锁以勾选」"
               >
                 <Icon name="shield" />
               </span>
             ) : (
-              <span className={`cb ${checked && !locked ? 'checked' : ''}`}>
+              <span
+                className={`cb ${checked && !locked ? 'checked' : ''} ${
+                  showHighWarn ? 'is-high' : ''
+                }`}
+              >
                 <Icon name="check" />
               </span>
             )}
@@ -182,9 +204,32 @@ const DeepRow = memo(function DeepRow({
           </div>
 
           <span className={`hrow-size ${emptyForAge ? 'deep-zero' : ''}`}>{metrics.sizeText}</span>
-          <span className={`tag ${tag.cls}`}>{tag.text}</span>
+          <span
+            className={`tag ${tag.cls}`}
+            title={highRiskExcl ? item.why : undefined}
+          >
+            {tag.excl ? <Icon name="alert" /> : null}
+            {tag.text}
+          </span>
           <Icon name="chev" className="hrow-chev" />
         </div>
+
+        {highRiskExcl ? (
+          <div className={`high-warn-drawer ${showHighWarn ? 'open' : ''}`}>
+            <div className="high-warn-drawer-inner">
+              <div className="high-warn-callout">
+                <Icon name="alert" />
+                <span>
+                  <b>高影响提醒：</b>
+                  {item.why}
+                  {deleteMode === 'permanent'
+                    ? '（当前为彻底删除，确认窗可一键改移回收站）'
+                    : '（将移入回收站，可随时还原）'}
+                </span>
+              </div>
+            </div>
+          </div>
+        ) : null}
 
         {open ? (
           <div className="hrow-detail">
@@ -192,7 +237,11 @@ const DeepRow = memo(function DeepRow({
               <span>所在位置</span>
               <span>
                 {item.drive} · {GROUP_LABELS[item.group] ?? item.group} · 最后修改 {item.acc}
-                {item.preferRecycle && !item.readOnly ? ' · 默认移入回收站可找回' : ''}
+                {!item.readOnly
+                  ? deleteMode === 'recycle'
+                    ? ' · 移入回收站（可找回）'
+                    : ' · 彻底删除（确认窗可秒切回收站）'
+                  : ''}
               </span>
             </div>
 
@@ -229,7 +278,7 @@ const DeepRow = memo(function DeepRow({
               </div>
             )}
 
-            {!item.readOnly ? (
+            {!effectivelyReadOnly ? (
               <div className="dline">
                 <span>占用进程</span>
                 <span>
@@ -283,6 +332,20 @@ const DeepRow = memo(function DeepRow({
                 >
                   <Icon name="move" />
                   前往软件卸载
+                </LiquidButton>
+              ) : null}
+              {item.readOnly ? (
+                <LiquidButton
+                  variant="glass"
+                  size="sm"
+                  disabled={busy}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleDeepUnlock(item.id);
+                  }}
+                >
+                  <Icon name="shield" />
+                  {unlocked ? '恢复锁定保护' : '仍要清理（解锁以勾选）'}
                 </LiquidButton>
               ) : null}
               <LiquidButton
@@ -409,9 +472,11 @@ export function DeepCleanView() {
     deepProgress,
     deepError,
     deepChecked,
+    deepUnlocked,
     deepAgeDays,
-    deepDeleteMode,
+    deleteMode,
     planning,
+    planProgress,
     cleaning,
     cleanProgress,
     lastClean,
@@ -421,8 +486,8 @@ export function DeepCleanView() {
     selectDeepSafeOnly,
     clearDeepChecked,
     setDeepAgeDays,
-    setDeepDeleteMode,
     openDeepConfirm,
+    cancelPlan,
   } = useStore(
     useShallow((s) => ({
       deepScan: s.deepScan,
@@ -430,9 +495,11 @@ export function DeepCleanView() {
       deepProgress: s.deepProgress,
       deepError: s.deepError,
       deepChecked: s.deepChecked,
+      deepUnlocked: s.deepUnlocked,
       deepAgeDays: s.deepAgeDays,
-      deepDeleteMode: s.deepDeleteMode,
+      deleteMode: s.settings?.deleteMode ?? s.deepDeleteMode,
       planning: s.planning,
+      planProgress: s.planProgress,
       cleaning: s.cleaning,
       cleanProgress: s.cleanProgress,
       lastClean: s.lastClean,
@@ -442,8 +509,8 @@ export function DeepCleanView() {
       selectDeepSafeOnly: s.selectDeepSafeOnly,
       clearDeepChecked: s.clearDeepChecked,
       setDeepAgeDays: s.setDeepAgeDays,
-      setDeepDeleteMode: s.setDeepDeleteMode,
       openDeepConfirm: s.openDeepConfirm,
+      cancelPlan: s.cancelPlan,
     })),
   );
 
@@ -451,6 +518,15 @@ export function DeepCleanView() {
   const [groupFilter, setGroupFilter] = useState<string>('all');
   const [query, setQuery] = useState('');
   const [showProtected, setShowProtected] = useState(false);
+  const [collapsedTiers, setCollapsedTiers] = useState<{
+    cache: boolean;
+    media: boolean;
+    big: boolean;
+  }>({ cache: false, media: false, big: false });
+
+  const toggleTier = (tier: 'cache' | 'media' | 'big') => {
+    setCollapsedTiers((prev) => ({ ...prev, [tier]: !prev[tier] }));
+  };
 
   const busy = deepScanning || planning || cleaning;
   const hasSearch = query.trim().length > 0;
@@ -499,7 +575,13 @@ export function DeepCleanView() {
       if (it.readOnly || it.kind === 'protected_db' || it.kind === 'game_body') {
         prot.push(it);
         pMb += it.mb;
-      } else if (it.kind === 'chat_media') {
+      } else if (
+        it.kind === 'chat_media' ||
+        it.kind === 'chat_db' ||
+        it.kind === 'ai_data' ||
+        it.kind === 'model_cache' ||
+        it.kind === 'web_data'
+      ) {
         const m = deepItemMetrics(it, deepAgeDays);
         medias.push(it);
         mMb += m.mb;
@@ -563,8 +645,10 @@ export function DeepCleanView() {
       let recTotal = 0;
       let recChecked = 0;
       for (const it of deepScan.items) {
-        if (it.readOnly) continue;
-        const isRec = it.kind === 'cache' && (it.risk === 'safe' || it.risk === 'suggest');
+        if (it.readOnly && !deepUnlocked[it.id]) continue;
+        const inDriveScope = driveFilter === 'ALL' || it.drive.toUpperCase() === driveFilter;
+        const isRec =
+          inDriveScope && !it.readOnly && it.kind === 'cache' && (it.risk === 'safe' || it.risk === 'suggest');
         if (isRec) {
           recTotal += 1;
           if (deepChecked[it.id]) recChecked += 1;
@@ -574,7 +658,7 @@ export function DeepCleanView() {
         if (m.files <= 0 || m.bytes <= 0) continue;
         cnt += 1;
         mb += m.mb;
-        if (it.kind === 'chat_media') media = true;
+        if (it.kind === 'chat_media' || it.kind === 'ai_data') media = true;
       }
       return {
         selectedCount: cnt,
@@ -583,27 +667,85 @@ export function DeepCleanView() {
         recommendedTotalCount: recTotal,
         allRecommendedChecked: recTotal > 0 && recChecked === recTotal,
       };
-    }, [deepScan, deepChecked, deepAgeDays]);
+    }, [deepScan, deepChecked, deepUnlocked, deepAgeDays, driveFilter]);
 
   const cacheSectionIds = useMemo(() => cacheItems.map((it) => it.id), [cacheItems]);
   const allCacheSectionChecked =
     cacheSectionIds.length > 0 && cacheSectionIds.every((id) => !!deepChecked[id]);
+  const cacheCheckedStats = useMemo(() => {
+    let count = 0;
+    let mb = 0;
+    for (const it of cacheItems) {
+      if (deepChecked[it.id]) {
+        count += 1;
+        mb += it.mb;
+      }
+    }
+    return { count, mb };
+  }, [cacheItems, deepChecked]);
 
   const mediaSelectableIds = useMemo(
     () =>
       mediaItems
-        .filter((it) => deepItemMetrics(it, deepAgeDays).files > 0)
+        // 「全选本区」仅批量勾选聊天图片/视频/文件，绝不自动替用户勾文字聊天记录数据库（需人工逐项勾选）
+        .filter((it) => it.kind === 'chat_media' && deepItemMetrics(it, deepAgeDays).files > 0)
         .map((it) => it.id),
     [mediaItems, deepAgeDays],
   );
   const allMediaSectionChecked =
     mediaSelectableIds.length > 0 && mediaSelectableIds.every((id) => !!deepChecked[id]);
+  const mediaCheckedStats = useMemo(() => {
+    let count = 0;
+    let mb = 0;
+    for (const it of mediaItems) {
+      if (!deepChecked[it.id]) continue;
+      const m = deepItemMetrics(it, deepAgeDays);
+      if (m.files > 0 && m.bytes > 0) {
+        count += 1;
+        mb += m.mb;
+      }
+    }
+    return { count, mb };
+  }, [mediaItems, deepChecked, deepAgeDays]);
+
+  const bigCheckedStats = useMemo(() => {
+    let count = 0;
+    let mb = 0;
+    for (const it of bigItems) {
+      if (deepChecked[it.id]) {
+        count += 1;
+        mb += it.mb;
+      }
+    }
+    return { count, mb };
+  }, [bigItems, deepChecked]);
+
+  const activeTierKeys = useMemo(() => {
+    const keys: ('cache' | 'media' | 'big')[] = [];
+    if (cacheItems.length > 0) keys.push('cache');
+    if (mediaItems.length > 0) keys.push('media');
+    if (bigFolderGroups.length > 0) keys.push('big');
+    return keys;
+  }, [cacheItems.length, mediaItems.length, bigFolderGroups.length]);
+
+  const allTiersCollapsed =
+    activeTierKeys.length > 0 && activeTierKeys.every((k) => collapsedTiers[k]);
+
+  const setAllTiersCollapsed = (collapse: boolean) => {
+    setCollapsedTiers({ cache: collapse, media: collapse, big: collapse });
+  };
+
+  const isCacheOpen = hasSearch || !collapsedTiers.cache;
+  const isMediaOpen = hasSearch || !collapsedTiers.media;
+  const isBigOpen = hasSearch || !collapsedTiers.big;
 
   const scanPct =
     deepProgress.total > 0 ? Math.min(100, Math.round((deepProgress.done / deepProgress.total) * 100)) : 8;
 
   const visibleDriveCards = deepScan?.drives ?? [];
-  const hasAnyChatMedia = (deepScan?.items ?? []).some((it) => it.kind === 'chat_media');
+  const hasAnyChatMedia = (deepScan?.items ?? []).some(
+    (it) => it.kind === 'chat_media' || it.kind === 'ai_data',
+  );
 
   return (
     <div className="view-pad deep-view">
@@ -614,15 +756,20 @@ export function DeepCleanView() {
             深度清理
             <span className="deep-safe-chip">
               <Icon name="shield" />
-              零管理员 · 锁定聊天记录与游戏本体
+              零管理员 · 聊天记录默认不勾，可按需清理
             </span>
           </h2>
           <p>
             跨全部本地磁盘（{(disks.length > 0 ? disks.map((d) => d.drive) : ['C:']).join(' / ')}）专项排查多账号微信/QQ
-            聊天大图视频、大型软件缓存与 200 MB+ 大文件，按安全等级分四区清晰把关。
+            聊天记录与大图视频、大型软件缓存与 200 MB+ 大文件，按风险清晰分区，把清理选择权交给你。
           </p>
         </div>
         <div className="view-head-acts">
+          {planning ? (
+            <LiquidButton variant="glass" size="sm" onClick={cancelPlan}>
+              取消核对
+            </LiquidButton>
+          ) : null}
           {deepScan && !busy ? (
             <LiquidButton variant="glass" size="sm" onClick={() => void startDeepScan()}>
               <Icon name="refresh" />
@@ -656,6 +803,31 @@ export function DeepCleanView() {
           )}
         </div>
       </div>
+
+      {/* 核对中实时进度条 */}
+      {planning ? (
+        <div className="deep-progress-card glass-card">
+          <div className="deep-prog-head">
+            <b>正在核对待清理文件：{planProgress?.itemName || '准备中'}</b>
+            <span>
+              {planProgress && planProgress.totalItems > 0
+                ? `第 ${planProgress.doneItems} / ${planProgress.totalItems} 项 · 已统计 ${planProgress.files.toLocaleString()} 个文件（${fmtBytes(planProgress.bytes)}）`
+                : '正在统计待清理文件…'}
+            </span>
+          </div>
+          <div className="meter">
+            <i
+              style={{
+                width: `${
+                  planProgress && planProgress.totalItems > 0
+                    ? Math.max(8, Math.min(100, (planProgress.doneItems / planProgress.totalItems) * 100))
+                    : 15
+                }%`,
+              }}
+            />
+          </div>
+        </div>
+      ) : null}
 
       {/* 清理中实时进度条 */}
       {cleaning && cleanProgress ? (
@@ -691,7 +863,12 @@ export function DeepCleanView() {
           <Icon name="check" />
           <span>
             刚刚{lastClean.deleteMode === 'recycle' ? '已移入回收站' : '已彻底释放'}{' '}
-            <b>{fmtBytes(lastClean.freedBytes)}</b>（{lastClean.deletedFiles.toLocaleString()} 个文件）
+            <strong className="deep-done-size">{fmtBytes(lastClean.freedBytes)}</strong>（{lastClean.deletedFiles.toLocaleString()} 个文件）
+            {lastClean.cFreeBeforeGb !== undefined &&
+            lastClean.cFreeAfterGb !== undefined &&
+            lastClean.cFreeAfterGb - lastClean.cFreeBeforeGb >= 0.05
+              ? ` · C 盘可用空间 ${lastClean.cFreeBeforeGb} GB → ${lastClean.cFreeAfterGb} GB`
+              : ''}
             {lastClean.skippedCount ? ` · 自动跳过 ${lastClean.skippedCount} 个占用文件` : ''}
           </span>
         </div>
@@ -739,9 +916,9 @@ export function DeepCleanView() {
               <div className="deep-pledge-ico">
                 <Icon name="undo" />
               </div>
-              <b>聊天记录按时间清理可反悔</b>
+              <b>聊天记录与 AI 记忆按需自选</b>
               <p>
-                核心文字聊天数据库只读锁定绝不硬删；聊天视频与接收文件默认不勾选，支持仅清 90/180/365 天前旧文件并移入回收站。
+                微信/QQ 文字聊天库、AI 项目记忆、大模型缓存全部默认不勾选并标红感叹号明示后果；删不删由你拍板，确认窗可一键改移入回收站。
               </p>
             </HoloFoilCard>
           </div>
@@ -801,7 +978,7 @@ export function DeepCleanView() {
                   onClick={() => setDriveFilter(d.drive.toUpperCase())}
                 >
                   <div className="deep-dc-top">
-                    <b>{d.drive} 盘</b>
+                    <b>{d.drive.replace(/:$/, '')} 盘</b>
                     <span>剩 {d.freeGb} GB</span>
                   </div>
                   <div className="deep-dc-val">
@@ -851,7 +1028,7 @@ export function DeepCleanView() {
                 <input
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="搜应用或文件夹名（如微信、QQ、飞书、Downloads）…"
+                  placeholder="搜索应用、目录或文件名…"
                 />
                 {query ? (
                   <button type="button" className="boost-clr" onClick={() => setQuery('')}>
@@ -861,54 +1038,61 @@ export function DeepCleanView() {
               </div>
 
               {hasAnyChatMedia ? (
-                <div className="deep-age-ctrl" title="仅影响微信/QQ/飞书/企微/钉钉的聊天图片、视频与接收文件">
-                  <span className="deep-ctrl-lbl">聊天媒体时间</span>
-                  <LiquidSegmented
-                    height={28}
-                    value={String(deepAgeDays) as '0' | '90' | '180' | '365'}
-                    onChange={(v) => setDeepAgeDays(Number(v) as DeepAgeFilter)}
-                    options={AGE_OPTIONS}
-                  />
+                <div className="deep-subbar-ctrls">
+                  <div
+                    className="deep-age-ctrl"
+                    title="按文件修改时间筛选聊天图片/视频/接收文件及 AI 历史会话记忆（不影响纯运行缓存）"
+                  >
+                    <span className="deep-ctrl-lbl">时间筛选</span>
+                    <LiquidSegmented
+                      height={30}
+                      value={String(deepAgeDays) as '0' | '90' | '180' | '365'}
+                      onChange={(v) => setDeepAgeDays(Number(v) as DeepAgeFilter)}
+                      options={AGE_OPTIONS}
+                    />
+                  </div>
                 </div>
               ) : null}
-
-              <div className="deep-mode-ctrl" title="建议开启「移入回收站」，误删媒体或大文件可随时找回">
-                <LiquidSegmented
-                  height={28}
-                  value={deepDeleteMode}
-                  onChange={(m) => setDeepDeleteMode(m)}
-                  options={[
-                    { value: 'recycle', label: '移入回收站(推荐)' },
-                    { value: 'permanent', label: '彻底删除' },
-                  ]}
-                />
-              </div>
             </div>
 
             <div className="deep-action-bar">
               <div className="deep-sel-summary">
-                已勾选 <b>{selectedCount}</b> 项，预计释放 <b>{fmtSize(selectedMb)}</b>
+                <span>
+                  已勾选 <b>{selectedCount}</b> 项，预计释放
+                </span>
+                <strong className={`deep-sel-size ${selectedMb > 0 ? 'has-val' : ''}`}>
+                  {fmtSize(selectedMb)}
+                </strong>
                 {hasChatMediaSelected && deepAgeDays > 0 ? (
-                  <span className="deep-age-badge">聊天媒体仅清 {deepAgeDays} 天前</span>
+                  <span className="deep-age-badge">媒体/会话仅清 {deepAgeDays} 天前</span>
                 ) : null}
-                {deepDeleteMode === 'recycle' ? (
-                  <span className="deep-recycle-badge">回收站保护开启</span>
+                {deleteMode === 'recycle' ? (
+                  <span className="deep-recycle-badge">移入回收站</span>
                 ) : null}
               </div>
               <div className="sec-acts">
+                {activeTierKeys.length > 1 && !hasSearch ? (
+                  <button
+                    type="button"
+                    className="link-btn"
+                    onClick={() => setAllTiersCollapsed(!allTiersCollapsed)}
+                  >
+                    {allTiersCollapsed ? '展开全部分区' : '折叠全部分区'}
+                  </button>
+                ) : null}
                 {recommendedTotalCount > 0 ? (
                   <button
                     type="button"
                     className={`deep-rec-btn ${allRecommendedChecked ? 'done' : ''}`}
                     disabled={busy}
-                    onClick={selectDeepSafeOnly}
-                    title="一键勾选全部可安全自动重建的软件缓存（不会勾选聊天图片文件与大文件）"
+                    onClick={() => selectDeepSafeOnly(driveFilter)}
+                    title="一键勾选当前盘符范围内全部可安全自动重建的软件缓存（不会勾选聊天记录、网页离线数据与大文件）"
                   >
                     <Icon name={allRecommendedChecked ? 'check' : 'spark'} />
                     <span>
                       {allRecommendedChecked
-                        ? `已选全部建议缓存 (${recommendedTotalCount})`
-                        : `一键勾选建议清理 (${recommendedTotalCount})`}
+                        ? `已选${driveFilter === 'ALL' ? '全部' : ` ${driveFilter.replace(/:$/, '')} 盘`}建议缓存 (${recommendedTotalCount})`
+                        : `一键勾选${driveFilter === 'ALL' ? '' : ` ${driveFilter.replace(/:$/, '')} 盘`}建议清理 (${recommendedTotalCount})`}
                     </span>
                   </button>
                 ) : null}
@@ -934,19 +1118,43 @@ export function DeepCleanView() {
             </div>
           ) : (
             <div className="deep-tier-stack">
-              {/* 第一区：🟢 安全与建议缓存 */}
+              {/* 第一区：安全与建议缓存（可折叠） */}
               {cacheItems.length > 0 ? (
-                <section className="clean-group-block">
-                  <div className="sec-head">
-                    <h3>
+                <section className={`clean-group-block deep-tier-block ${isCacheOpen ? 'open' : 'collapsed'}`}>
+                  <div
+                    className="deep-tier-head"
+                    role="button"
+                    tabIndex={0}
+                    aria-expanded={isCacheOpen}
+                    onClick={() => toggleTier('cache')}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        toggleTier('cache');
+                      }
+                    }}
+                  >
+                    <div className="deep-tier-title-wrap">
+                      <Icon name="chev" className={`deep-tier-chev ${isCacheOpen ? 'open' : ''}`} />
                       <span className="deep-tier-dot safe" aria-hidden="true" />
-                      安全与建议缓存
-                      <span>
-                        {fmtSize(cacheTotalMb)} · 共 {cacheItems.length} 项 ·
-                        纯运行缓存，清理后不影响聊天记录、账号登录与个人文件
-                      </span>
-                    </h3>
-                    <div className="sec-acts">
+                      <div className="deep-tier-copy">
+                        <div className="deep-tier-mainline">
+                          <h3>安全与建议缓存</h3>
+                          <span className="deep-tier-meta">
+                            {fmtSize(cacheTotalMb)} · 共 {cacheItems.length} 项
+                          </span>
+                          {cacheCheckedStats.count > 0 ? (
+                            <span className="deep-tier-sel-pill">
+                              已选 {cacheCheckedStats.count} 项 · {fmtSize(cacheCheckedStats.mb)}
+                            </span>
+                          ) : null}
+                        </div>
+                        <span className="deep-tier-desc">
+                          纯运行缓存，清理后不影响聊天记录、账号登录与个人文件
+                        </span>
+                      </div>
+                    </div>
+                    <div className="sec-acts" onClick={(e) => e.stopPropagation()}>
                       {!busy ? (
                         <button
                           type="button"
@@ -960,30 +1168,63 @@ export function DeepCleanView() {
                             : `全选本区缓存 (${cacheItems.length})`}
                         </button>
                       ) : null}
+                      <button
+                        type="button"
+                        className="deep-tier-fold-btn"
+                        onClick={() => toggleTier('cache')}
+                      >
+                        {isCacheOpen ? '收起' : '展开'}
+                      </button>
                     </div>
                   </div>
-                  <div className="glass-sheet">
-                    {cacheItems.map((it) => (
-                      <DeepRow key={it.id} item={it} ageDays={deepAgeDays} busy={busy} />
-                    ))}
-                  </div>
+                  {isCacheOpen ? (
+                    <div className="glass-sheet">
+                      {cacheItems.map((it) => (
+                        <DeepRow key={it.id} item={it} ageDays={deepAgeDays} busy={busy} />
+                      ))}
+                    </div>
+                  ) : null}
                 </section>
               ) : null}
 
-              {/* 第二区：🟡 聊天图片、视频与接收文件 */}
+              {/* 第二区：聊天图片、视频与接收文件（可折叠） */}
               {mediaItems.length > 0 ? (
-                <section className="clean-group-block">
-                  <div className="sec-head">
-                    <h3>
+                <section className={`clean-group-block deep-tier-block ${isMediaOpen ? 'open' : 'collapsed'}`}>
+                  <div
+                    className="deep-tier-head"
+                    role="button"
+                    tabIndex={0}
+                    aria-expanded={isMediaOpen}
+                    onClick={() => toggleTier('media')}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        toggleTier('media');
+                      }
+                    }}
+                  >
+                    <div className="deep-tier-title-wrap">
+                      <Icon name="chev" className={`deep-tier-chev ${isMediaOpen ? 'open' : ''}`} />
                       <span className="deep-tier-dot media" aria-hidden="true" />
-                      聊天图片、视频与接收文件
-                      <span>
-                        {fmtSize(mediaTotalMb)}
-                        {deepAgeDays > 0 ? `（${deepAgeDays} 天前）` : ''} · 共 {mediaItems.length}{' '}
-                        项 · 默认不勾选，点击可查看各目录大小与最大文件
-                      </span>
-                    </h3>
-                    <div className="sec-acts">
+                      <div className="deep-tier-copy">
+                        <div className="deep-tier-mainline">
+                          <h3>聊天记录、AI 记忆与个人数据</h3>
+                          <span className="deep-tier-meta">
+                            {fmtSize(mediaTotalMb)}
+                            {deepAgeDays > 0 ? `（媒体/会话仅计 ${deepAgeDays} 天前）` : ''} · 共 {mediaItems.length} 项
+                          </span>
+                          {mediaCheckedStats.count > 0 ? (
+                            <span className="deep-tier-sel-pill">
+                              已选 {mediaCheckedStats.count} 项 · {fmtSize(mediaCheckedStats.mb)}
+                            </span>
+                          ) : null}
+                        </div>
+                        <span className="deep-tier-desc">
+                          默认均不勾选；红叹号项（文字聊天库、AI 记忆、大模型权重）需手动逐项勾选，不会被批量全选带走
+                        </span>
+                      </div>
+                    </div>
+                    <div className="sec-acts" onClick={(e) => e.stopPropagation()}>
                       {mediaSelectableIds.length > 0 && !busy ? (
                         <button
                           type="button"
@@ -993,57 +1234,101 @@ export function DeepCleanView() {
                           }
                         >
                           {allMediaSectionChecked
-                            ? '取消本区全选'
-                            : `全选本区 (${mediaSelectableIds.length})`}
+                            ? '取消媒体全选'
+                            : `全选聊天媒体 (${mediaSelectableIds.length})`}
                         </button>
                       ) : null}
+                      <button
+                        type="button"
+                        className="deep-tier-fold-btn"
+                        onClick={() => toggleTier('media')}
+                      >
+                        {isMediaOpen ? '收起' : '展开'}
+                      </button>
                     </div>
                   </div>
-                  <div className="glass-sheet">
-                    {mediaItems.map((it) => (
-                      <DeepRow key={it.id} item={it} ageDays={deepAgeDays} busy={busy} />
-                    ))}
-                  </div>
+                  {isMediaOpen ? (
+                    <div className="glass-sheet">
+                      {mediaItems.map((it) => (
+                        <DeepRow key={it.id} item={it} ageDays={deepAgeDays} busy={busy} />
+                      ))}
+                    </div>
+                  ) : null}
                 </section>
               ) : null}
 
-              {/* 第三区：🟠 旧安装包与全盘大文件（按文件夹归组） */}
+              {/* 第三区：旧安装包与全盘大文件（可折叠） */}
               {bigFolderGroups.length > 0 ? (
-                <section className="clean-group-block">
-                  <div className="sec-head">
-                    <h3>
+                <section className={`clean-group-block deep-tier-block ${isBigOpen ? 'open' : 'collapsed'}`}>
+                  <div
+                    className="deep-tier-head"
+                    role="button"
+                    tabIndex={0}
+                    aria-expanded={isBigOpen}
+                    onClick={() => toggleTier('big')}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        toggleTier('big');
+                      }
+                    }}
+                  >
+                    <div className="deep-tier-title-wrap">
+                      <Icon name="chev" className={`deep-tier-chev ${isBigOpen ? 'open' : ''}`} />
                       <span className="deep-tier-dot big" aria-hidden="true" />
-                      旧安装包与全盘大文件（按文件夹归组）
-                      <span>
-                        {fmtSize(bigTotalMb)} · {bigFolderGroups.length} 个文件夹共 {bigItems.length}{' '}
-                        个文件 · 游戏核心包已自动排除并锁定保护
-                      </span>
-                    </h3>
+                      <div className="deep-tier-copy">
+                        <div className="deep-tier-mainline">
+                          <h3>旧安装包与全盘大文件</h3>
+                          <span className="deep-tier-meta">
+                            {fmtSize(bigTotalMb)} · {bigFolderGroups.length} 个文件夹共 {bigItems.length} 个文件
+                          </span>
+                          {bigCheckedStats.count > 0 ? (
+                            <span className="deep-tier-sel-pill">
+                              已选 {bigCheckedStats.count} 项 · {fmtSize(bigCheckedStats.mb)}
+                            </span>
+                          ) : null}
+                        </div>
+                        <span className="deep-tier-desc">
+                          按文件夹归组 · 游戏核心包已自动排除并锁定保护
+                        </span>
+                      </div>
+                    </div>
+                    <div className="sec-acts" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        className="deep-tier-fold-btn"
+                        onClick={() => toggleTier('big')}
+                      >
+                        {isBigOpen ? '收起' : '展开'}
+                      </button>
+                    </div>
                   </div>
-                  <div className="glass-sheet">
-                    {bigFolderGroups.map((grp) =>
-                      grp.items.length === 1 ? (
-                        <DeepRow
-                          key={grp.items[0].id}
-                          item={grp.items[0]}
-                          ageDays={deepAgeDays}
-                          busy={busy}
-                        />
-                      ) : (
-                        <BigFolderCard
-                          key={grp.key}
-                          group={grp}
-                          ageDays={deepAgeDays}
-                          busy={busy}
-                          defaultOpen={hasSearch || bigFolderGroups.length <= 3}
-                        />
-                      ),
-                    )}
-                  </div>
+                  {isBigOpen ? (
+                    <div className="glass-sheet">
+                      {bigFolderGroups.map((grp) =>
+                        grp.items.length === 1 ? (
+                          <DeepRow
+                            key={grp.items[0].id}
+                            item={grp.items[0]}
+                            ageDays={deepAgeDays}
+                            busy={busy}
+                          />
+                        ) : (
+                          <BigFolderCard
+                            key={grp.key}
+                            group={grp}
+                            ageDays={deepAgeDays}
+                            busy={busy}
+                            defaultOpen={hasSearch || bigFolderGroups.length <= 3}
+                          />
+                        ),
+                      )}
+                    </div>
+                  ) : null}
                 </section>
               ) : null}
 
-              {/* 第四区：🔒 受保护的聊天核心数据库与游戏/软件本体（默认折叠） */}
+              {/* 第四区：🔒 默认锁定的游戏核心包与虚拟磁盘（默认折叠，展开可按需手动解锁） */}
               {protectedItems.length > 0 ? (
                 <div className="reg-disclosure deep-prot-disclosure">
                   <button
@@ -1053,8 +1338,8 @@ export function DeepCleanView() {
                     aria-expanded={showProtected || hasSearch}
                   >
                     <span>
-                      已自动锁定保护 {protectedItems.length} 项聊天核心数据库与游戏/软件本体（共{' '}
-                      {fmtSize(protectedTotalMb)} · 严禁误删，点击查看官方清理或卸载指引）
+                      默认锁定防误删 {protectedItems.length} 项游戏核心包与虚拟磁盘（共{' '}
+                      {fmtSize(protectedTotalMb)} · 建议走软件卸载，如确需清理可展开手动解锁）
                     </span>
                     <Icon name="chev" className="reg-chev" />
                   </button>
@@ -1071,7 +1356,7 @@ export function DeepCleanView() {
           )}
 
           <div className="view-footnote">
-            安全提示：聊天核心数据库与游戏核心资源包（如英雄联盟 .wad.client、穿越火线 .rez、Unreal .pak）均已硬锁定防误删；清理微信/QQ/飞书媒体前建议先退出对应软件。
+            安全提示：微信/QQ/企微文字聊天记录与媒体默认不勾选，你可以按账号自行决定是否清理（清理前建议先退出对应软件）；游戏核心包与虚拟磁盘默认锁定防误删，确有残留时可展开手动解锁。
           </div>
         </>
       )}

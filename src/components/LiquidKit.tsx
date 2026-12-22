@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useLayoutEffect, useRef } from 'react';
 import {
   applyPointerGlow,
   prefersReducedMotion,
@@ -15,6 +15,7 @@ export interface SegOption<T extends string> {
 
 /**
  * 速度拉伸液态页签（Apple / Lost Cat 07 号手感）：
+ * - 动态测量激活项真实几何位置与宽度，支持任意不等长选项且零挤压重叠
  * - 阻尼弹簧滑块 + 实时速度拉长变扁（Squash & Stretch）
  * - 支持直接跨格狂点或按住拖滑切换
  */
@@ -23,6 +24,7 @@ export function LiquidSegmented<T extends string>({
   value,
   onChange,
   width,
+  fullWidth = false,
   height = 32,
 }: {
   options: SegOption<T>[];
@@ -31,74 +33,146 @@ export function LiquidSegmented<T extends string>({
   theme?: ThemeId;
   height?: number;
   width?: number;
+  fullWidth?: boolean;
 }) {
-  const n = Math.max(1, options.length);
   const idx = Math.max(0, options.findIndex((o) => o.value === value));
   const barRef = useRef<HTMLDivElement>(null);
   const thumbRef = useRef<HTMLSpanElement>(null);
-  const springRef = useRef({ pos: idx, vel: 0, target: idx });
+  const btnRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const springRef = useRef({
+    x: 0,
+    vx: 0,
+    w: 0,
+    vw: 0,
+    targetX: 0,
+    targetW: 0,
+    ready: false,
+  });
   const rafRef = useRef<number | null>(null);
   const draggingRef = useRef(false);
 
-  useEffect(() => {
+  const measureActive = useCallback((): { x: number; w: number } | null => {
+    const btn = btnRefs.current[idx];
+    if (!btn) return null;
+    const x = btn.offsetLeft;
+    const w = btn.offsetWidth;
+    if (w <= 0) return null;
+    return { x, w };
+  }, [idx]);
+
+  const applyThumb = (el: HTMLSpanElement, x: number, w: number, sx = 1, sy = 1) => {
+    el.style.width = `${w.toFixed(2)}px`;
+    el.style.transform = `translate3d(${x.toFixed(2)}px, 0, 0) scaleX(${sx.toFixed(4)}) scaleY(${sy.toFixed(4)})`;
+    el.style.opacity = '1';
+  };
+
+  useLayoutEffect(() => {
     const el = thumbRef.current;
-    if (!el) return;
-    springRef.current.target = idx;
+    const bar = barRef.current;
+    if (!el || !bar) return;
 
-    if (prefersReducedMotion()) {
-      springRef.current.pos = idx;
-      springRef.current.vel = 0;
-      el.style.transform = `translate3d(${idx * 100}%, 0, 0)`;
-      return;
-    }
-
-    let last = performance.now();
-    const tick = (now: number) => {
-      const dt = (now - last) / 1000;
-      last = now;
+    const syncTarget = (snapImmediate: boolean) => {
+      const m = measureActive();
+      if (!m) return;
       const cur = springRef.current;
-      const next = stepSpring(cur, cur.target, dt, 430, 30);
-      cur.pos = next.pos;
-      cur.vel = next.vel;
-      const { sx, sy } = stretchFromVelocity(next.vel, 0.2);
-      el.style.transform = `translate3d(${(next.pos * 100).toFixed(3)}%, 0, 0) scaleX(${sx.toFixed(4)}) scaleY(${sy.toFixed(4)})`;
-      if (!next.settled) {
-        rafRef.current = requestAnimationFrame(tick);
-      } else {
-        el.style.transform = `translate3d(${cur.target * 100}%, 0, 0)`;
-        rafRef.current = null;
+      cur.targetX = m.x;
+      cur.targetW = m.w;
+
+      if (!cur.ready || snapImmediate || prefersReducedMotion()) {
+        cur.x = m.x;
+        cur.w = m.w;
+        cur.vx = 0;
+        cur.vw = 0;
+        cur.ready = true;
+        applyThumb(el, m.x, m.w);
+        return;
       }
+
+      if (rafRef.current !== null) return;
+      let last = performance.now();
+      const tick = (now: number) => {
+        const dt = (now - last) / 1000;
+        last = now;
+        const st = springRef.current;
+        const nx = stepSpring({ pos: st.x, vel: st.vx }, st.targetX, dt, 430, 30);
+        const nw = stepSpring({ pos: st.w, vel: st.vw }, st.targetW, dt, 430, 32);
+        st.x = nx.pos;
+        st.vx = nx.vel;
+        st.w = nw.pos;
+        st.vw = nw.vel;
+        const normVel = st.targetW > 0 ? nx.vel / Math.max(48, st.targetW) : 0;
+        const { sx, sy } = stretchFromVelocity(normVel, 0.16);
+        applyThumb(el, st.x, Math.max(12, st.w), sx, sy);
+        if (!nx.settled || !nw.settled) {
+          rafRef.current = requestAnimationFrame(tick);
+        } else {
+          st.x = st.targetX;
+          st.w = st.targetW;
+          st.vx = 0;
+          st.vw = 0;
+          applyThumb(el, st.targetX, st.targetW);
+          rafRef.current = null;
+        }
+      };
+      rafRef.current = requestAnimationFrame(tick);
     };
 
-    if (rafRef.current === null) {
-      rafRef.current = requestAnimationFrame(tick);
+    syncTarget(false);
+
+    let ro: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        syncTarget(true);
+      });
+      ro.observe(bar);
     }
+
     return () => {
+      ro?.disconnect();
       if (rafRef.current !== null) {
         cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
       }
     };
-  }, [idx, n]);
+  }, [idx, options.length, width, fullWidth, measureActive]);
 
   const pickByClientX = (clientX: number) => {
-    const bar = barRef.current;
-    if (!bar || options.length === 0) return;
-    const rect = bar.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const ratio = Math.max(0, Math.min(0.9999, (clientX - rect.left) / rect.width));
-    const hit = options[Math.floor(ratio * options.length)];
+    if (options.length === 0) return;
+    let bestIdx = -1;
+    for (let i = 0; i < options.length; i += 1) {
+      const btn = btnRefs.current[i];
+      if (!btn) continue;
+      const r = btn.getBoundingClientRect();
+      if (clientX >= r.left && clientX <= r.right) {
+        bestIdx = i;
+        break;
+      }
+    }
+    if (bestIdx < 0) {
+      const bar = barRef.current;
+      if (!bar) return;
+      const rect = bar.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const ratio = Math.max(0, Math.min(0.9999, (clientX - rect.left) / rect.width));
+      bestIdx = Math.floor(ratio * options.length);
+    }
+    const hit = options[bestIdx];
     if (hit && hit.value !== value) {
       onChange(hit.value);
     }
   };
 
+  const isStretched = typeof width === 'number' || fullWidth;
+
   return (
     <div
       ref={barRef}
-      className="seg-bar"
+      className={`seg-bar ${isStretched ? 'seg-stretch' : 'seg-auto'}`}
       role="tablist"
-      style={{ height, width: width ? `${width}px` : '100%' }}
+      style={{
+        height,
+        width: typeof width === 'number' ? `${width}px` : fullWidth ? '100%' : undefined,
+      }}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         draggingRef.current = true;
@@ -127,16 +201,16 @@ export function LiquidSegmented<T extends string>({
         ref={thumbRef}
         className="seg-thumb"
         aria-hidden="true"
-        style={{
-          width: `calc((100% - 6px) / ${n})`,
-          transform: `translate3d(${idx * 100}%, 0, 0)`,
-        }}
+        style={{ opacity: 0 }}
       />
-      {options.map((opt) => {
+      {options.map((opt, i) => {
         const active = opt.value === value;
         return (
           <button
             key={opt.value}
+            ref={(node) => {
+              btnRefs.current[i] = node;
+            }}
             type="button"
             role="tab"
             aria-selected={active}

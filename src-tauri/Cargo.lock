@@ -390,7 +390,7 @@ dependencies = [
 
 [[package]]
 name = "cleara"
-version = "0.7.0"
+version = "0.7.2"
 dependencies = [
  "blake3",
  "dirs",

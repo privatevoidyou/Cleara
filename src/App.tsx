@@ -4,14 +4,29 @@ import { BoosterView } from './components/BoosterView';
 import { ChatPanel } from './components/ChatPanel';
 import { ConfirmSheet } from './components/ConfirmSheet';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { Icon } from './components/Icons';
 import { Main } from './components/Main';
 import { SettingsPage } from './components/SettingsPage';
 import { Sidebar } from './components/Sidebar';
 import { TitleBar } from './components/TitleBar';
 import { ToastHost } from './components/ToastHost';
+import { prefersReducedMotion } from './lib/motion';
 import { applySkinToRoot, normalizeTheme } from './lib/skins';
 import { useStore } from './state/store';
 import type { ThemeId } from './types';
+
+function readSavedChatWidth(): number {
+  const maxW = Math.min(580, Math.max(280, window.innerWidth - 580));
+  try {
+    const saved = Number(window.localStorage.getItem('cleaner.chatWidth'));
+    if (Number.isFinite(saved) && saved >= 280) {
+      return Math.round(Math.min(maxW, Math.max(280, saved)));
+    }
+  } catch {
+    /* ignore */
+  }
+  return Math.round(Math.min(maxW, 376));
+}
 
 function shouldAllowNativeContextMenu(target: EventTarget | null): boolean {
   if (target instanceof HTMLElement) {
@@ -99,12 +114,72 @@ function MainApp() {
   const init = useStore((s) => s.init);
   const theme = useStore((s) => s.theme);
   const hasOverlay = useStore((s) => s.scene === 'settings' || s.sheet);
+  const chatCollapsed = useStore((s) => s.chatCollapsed);
+  const setChatCollapsed = useStore((s) => s.setChatCollapsed);
+  const toggleChatCollapsed = useStore((s) => s.toggleChatCollapsed);
+  const unreadProposals = useStore((s) => s.unreadProposals);
+  const sending = useStore((s) => s.sending);
   const started = useRef(false);
+  const chatMountedRef = useRef(false);
+  const chatSpringRafRef = useRef<number | null>(null);
   useSuppressNativeContextMenu();
 
   useEffect(() => {
     applySkinToRoot(theme);
   }, [theme]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        toggleChatCollapsed();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [toggleChatCollapsed]);
+
+  // 120fps 阻尼弹簧驱动右侧 AI 面板折叠 / 展开宽度
+  useEffect(() => {
+    const root = document.documentElement;
+    const target = chatCollapsed ? 0 : readSavedChatWidth();
+    if (chatSpringRafRef.current !== null) {
+      cancelAnimationFrame(chatSpringRafRef.current);
+      chatSpringRafRef.current = null;
+    }
+    if (!chatMountedRef.current || prefersReducedMotion()) {
+      chatMountedRef.current = true;
+      root.style.setProperty('--chat-w', `${target}px`);
+      return;
+    }
+    const rawCur = parseFloat(getComputedStyle(root).getPropertyValue('--chat-w'));
+    let cur = Number.isFinite(rawCur) ? rawCur : chatCollapsed ? readSavedChatWidth() : 0;
+    let vel = 0;
+    let last = performance.now();
+    const stiffness = 280;
+    const damping = 26;
+    const step = (now: number) => {
+      const dt = Math.min(0.032, (now - last) / 1000 || 0.016);
+      last = now;
+      const force = (target - cur) * stiffness;
+      vel = (vel + force * dt) * Math.exp(-damping * dt);
+      cur = Math.max(0, cur + vel * dt);
+      if (Math.abs(target - cur) < 0.6 && Math.abs(vel) < 1.2) {
+        root.style.setProperty('--chat-w', `${target}px`);
+        chatSpringRafRef.current = null;
+        return;
+      }
+      root.style.setProperty('--chat-w', `${cur.toFixed(1)}px`);
+      chatSpringRafRef.current = requestAnimationFrame(step);
+    };
+    chatSpringRafRef.current = requestAnimationFrame(step);
+    return () => {
+      if (chatSpringRafRef.current !== null) {
+        cancelAnimationFrame(chatSpringRafRef.current);
+        chatSpringRafRef.current = null;
+      }
+    };
+  }, [chatCollapsed]);
 
   useEffect(() => {
     if (started.current) return;
@@ -126,6 +201,7 @@ function MainApp() {
     };
     sub(api.onProgress((p) => useStore.setState({ progress: p })));
     sub(api.onDeepProgress((p) => useStore.setState({ deepProgress: p })));
+    sub(api.onPlanProgress((p) => useStore.setState({ planProgress: p })));
     sub(api.onCleanProgress((p) => useStore.getState().handleCleanProgress(p)));
     sub(api.onChatStream((ev) => useStore.getState().handleStreamEvent(ev)));
     sub(api.onDiagnoseProgress((p) => useStore.setState({ diagnoseProgress: p })));
@@ -140,8 +216,27 @@ function MainApp() {
       }),
     );
     sub(api.onAppBusy((msg) => useStore.getState().toast_(msg)));
+    sub(api.onUpdateProgress((p) => useStore.setState({ updateProg: p })));
+    const initTimer = window.setTimeout(() => {
+      void useStore.getState().maybeAutoCheckUpdates();
+    }, 4500);
+    // 常驻托盘场景下每 30 分钟轮询一次是否满 24 小时，并兼顾电脑休眠唤醒后聚焦窗口时补检
+    const autoCheckTimer = window.setInterval(() => {
+      void useStore.getState().maybeAutoCheckUpdates();
+    }, 30 * 60 * 1000);
+    const onWakeCheck = () => {
+      if (document.visibilityState === 'visible') {
+        void useStore.getState().maybeAutoCheckUpdates();
+      }
+    };
+    window.addEventListener('focus', onWakeCheck);
+    document.addEventListener('visibilitychange', onWakeCheck);
     return () => {
       disposed = true;
+      window.clearTimeout(initTimer);
+      window.clearInterval(autoCheckTimer);
+      window.removeEventListener('focus', onWakeCheck);
+      document.removeEventListener('visibilitychange', onWakeCheck);
       unsubs.forEach((fn) => fn());
     };
   }, []);
@@ -152,7 +247,7 @@ function MainApp() {
         <div className="app-backdrop" aria-hidden="true" />
         <div className={`app-window ${hasOverlay ? 'has-overlay' : ''}`}>
           <TitleBar />
-          <div className="app-body">
+          <div className={`app-body ${chatCollapsed ? 'chat-collapsed' : ''}`}>
             <Sidebar />
             <ErrorBoundary scope="main-view">
               <Main />
@@ -160,6 +255,22 @@ function MainApp() {
             <ErrorBoundary scope="chat-panel">
               <ChatPanel />
             </ErrorBoundary>
+            <button
+              type="button"
+              className={`chat-reopen-pill ${chatCollapsed ? 'show' : ''}`}
+              onClick={() => setChatCollapsed(false)}
+              title="展开右侧 AI 清理顾问 (Ctrl+J)"
+              aria-hidden={!chatCollapsed}
+              tabIndex={chatCollapsed ? 0 : -1}
+            >
+              <Icon name="spark" />
+              <span>呼出 AI 顾问</span>
+              {sending ? (
+                <span className="chat-reopen-badge live">分析中…</span>
+              ) : unreadProposals > 0 ? (
+                <span className="chat-reopen-badge">+{unreadProposals} 推荐</span>
+              ) : null}
+            </button>
           </div>
         </div>
         <ConfirmSheet />

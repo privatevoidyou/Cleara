@@ -122,7 +122,107 @@ fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
     None
 }
 
+fn friendly_startup_display_name(raw_name: &str, exe_path: &str) -> String {
+    let exe_low = Path::new(exe_path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let mapped = match exe_low.as_str() {
+        "hipstray.exe" | "usysdiag.exe" => Some("火绒安全软件"),
+        "securityhealthsystray.exe" => Some("Windows 安全中心"),
+        "rtkauduservice64.exe" | "rtkauduservice.exe" => Some("Realtek 高清音频服务"),
+        "hpseuhostlauncher.exe" => Some("HP 系统热键事件服务"),
+        "msedge.exe" => Some("Microsoft Edge"),
+        "chrome.exe" => Some("Google Chrome"),
+        "gameviewer.exe" => Some("UU 远程"),
+        "roxybrowser.exe" => Some("RoxyBrowser 浏览器"),
+        "quark.exe" => Some("夸克浏览器"),
+        "mumunxmain.exe" => Some("MuMu 模拟器"),
+        "mumunxservice.exe" => Some("MuMu 模拟器后台服务"),
+        "wechat.exe" | "weixin.exe" => Some("微信"),
+        "qq.exe" => Some("QQ"),
+        "feishu.exe" | "lark.exe" => Some("飞书"),
+        "dingtalk.exe" => Some("钉钉"),
+        "wxwork.exe" => Some("企业微信"),
+        "steam.exe" => Some("Steam"),
+        "cleara.exe" => Some("Cleara 电脑清理"),
+        _ => None,
+    };
+    if let Some(m) = mapped {
+        return m.to_string();
+    }
+    if !exe_path.is_empty() && Path::new(exe_path).is_file() {
+        if let Some(pe) = crate::booster::pe_display_name_cached(exe_path) {
+            let trimmed = pe.trim();
+            if !trimmed.is_empty() && trimmed.len() <= 64 {
+                return trimmed.to_string();
+            }
+        }
+    }
+    let rn_low = raw_name.to_ascii_lowercase();
+    if rn_low.starts_with("microsoftedgeautolaunch_") {
+        return "Microsoft Edge".into();
+    }
+    if rn_low.starts_with("quarkupdater") {
+        return "夸克自动更新".into();
+    }
+    if let Some(rest) = raw_name.strip_prefix("electron.app.") {
+        if !rest.is_empty() {
+            return rest.to_string();
+        }
+    }
+    raw_name.to_string()
+}
+
+fn classify_startup_category(
+    name: &str,
+    display_name: &str,
+    exe_path: &str,
+    cmd: &str,
+    target_exists: bool,
+    protected: bool,
+) -> &'static str {
+    if !target_exists {
+        return "orphan";
+    }
+    if protected {
+        return "security";
+    }
+    let text = format!(
+        "{} {} {} {}",
+        name.to_ascii_lowercase(),
+        display_name.to_ascii_lowercase(),
+        exe_path.to_ascii_lowercase(),
+        cmd.to_ascii_lowercase()
+    );
+    if [
+        "huorong", "火绒", "sysdiag", "hipstray", "360tray", "360sd", "defender", "security",
+        "antivirus", "avp", "realtek", "dolby", "nahimic", "nvidia", "intel", "amd", "hpseu",
+        "driver", "audio", "触控板", "声卡", "安全",
+    ]
+    .iter()
+    .any(|k| text.contains(k))
+    {
+        return "security";
+    }
+    if [
+        "updater", "update.exe", "autoupdate", "更新", "service", "daemon", "helper", "launcher",
+        "agent", "monitor", "tray",
+    ]
+    .iter()
+    .any(|k| text.contains(k))
+        && !["cleara", "steam", "wechat", "weixin", "qq", "feishu", "clash", "edge", "chrome", "quark"]
+            .iter()
+            .any(|k| text.contains(k))
+    {
+        return "updater";
+    }
+    "app"
+}
+
 pub fn list_startup_items() -> Vec<StartupItem> {
+    let _com = crate::exec::ComStaGuard::enter().ok();
     let mut out = Vec::new();
     let reg_specs = [
         ("hkcu", HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", STARTUP_APPROVED_RUN, "HKCU\\...\\Run", "user", false),
@@ -141,10 +241,35 @@ pub fn list_startup_items() -> Vec<StartupItem> {
                 _ => continue,
             };
             let enabled = is_approved_enabled(&root, app_sub, &name);
+            let exe_path = extract_startup_exe(&cmd);
+            let target_exists = command_target_exists(&cmd);
+            let prot = protected_startup_reason(&name, &cmd);
+            let display_name = friendly_startup_display_name(&name, &exe_path);
+            let category = classify_startup_category(
+                &name,
+                &display_name,
+                &exe_path,
+                &cmd,
+                target_exists,
+                prot.is_some(),
+            )
+            .to_string();
+            let icon_data = if !exe_path.is_empty() && Path::new(&exe_path).is_file() {
+                crate::booster::extract_icon_spec_data_url(&exe_path)
+            } else {
+                String::new()
+            };
             out.push(StartupItem {
                 id: format!("reg:{}:{}", tag, name),
                 name,
-                target_exists: command_target_exists(&cmd),
+                display_name,
+                exe_path,
+                icon_data,
+                category,
+                protected: prot.is_some(),
+                protected_reason: prot.unwrap_or("").to_string(),
+                duplicate: false,
+                target_exists,
                 command: cmd,
                 location: loc.into(),
                 scope: scope.into(),
@@ -207,24 +332,69 @@ pub fn list_startup_items() -> Vec<StartupItem> {
             };
             let approved_on = is_approved_enabled(&root, STARTUP_APPROVED_FOLDER, &display);
             let clean_name = strip_suffix_ci(&display, ".lnk").unwrap_or(&display).to_string();
+            let p_str = p.to_string_lossy().to_string();
+            let resolved_exe = if display.to_ascii_lowercase().ends_with(".lnk") {
+                crate::win::resolve_lnk_target(&p).unwrap_or_else(|| p_str.clone())
+            } else {
+                p_str.clone()
+            };
+            let target_exists = Path::new(&resolved_exe).exists();
+            let prot = protected_startup_reason(&clean_name, &resolved_exe);
+            let display_name = friendly_startup_display_name(&clean_name, &resolved_exe);
+            let category = classify_startup_category(
+                &clean_name,
+                &display_name,
+                &resolved_exe,
+                &resolved_exe,
+                target_exists,
+                prot.is_some(),
+            )
+            .to_string();
+            let icon_data = if Path::new(&resolved_exe).is_file() {
+                crate::booster::extract_icon_spec_data_url(&resolved_exe)
+            } else {
+                crate::booster::extract_icon_spec_data_url(&p_str)
+            };
             out.push(StartupItem {
                 id: format!("dir:{}:{}", tag, fname),
                 name: clean_name,
-                command: p.to_string_lossy().to_string(),
+                display_name,
+                exe_path: resolved_exe,
+                icon_data,
+                category,
+                protected: prot.is_some(),
+                protected_reason: prot.unwrap_or("").to_string(),
+                duplicate: false,
+                command: p_str,
                 location: loc.into(),
                 scope: scope.into(),
                 kind: "folder".into(),
                 enabled: ext_enabled && approved_on,
                 needs_admin: needs_admin && !crate::win::is_elevated(),
-                target_exists: true,
+                target_exists,
             });
+        }
+    }
+
+    // 检测指向同一个可执行程序的重复开机自启项（如 com.roxybrowser.app 与 electron.app.RoxyBrowser）
+    let mut exe_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for item in &out {
+        let k = item.exe_path.trim().replace('/', "\\").to_ascii_lowercase();
+        if !k.is_empty() && k.ends_with(".exe") {
+            *exe_counts.entry(k).or_insert(0) += 1;
+        }
+    }
+    for item in &mut out {
+        let k = item.exe_path.trim().replace('/', "\\").to_ascii_lowercase();
+        if exe_counts.get(&k).copied().unwrap_or(0) >= 2 {
+            item.duplicate = true;
         }
     }
 
     out.sort_by(|a, b| {
         b.enabled
             .cmp(&a.enabled)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()))
     });
     out
 }
@@ -384,5 +554,25 @@ mod tests {
         assert!(protected_startup_reason("SecurityHealth", r"C:\Windows\System32\SecurityHealthSystray.exe").is_some());
         assert!(protected_startup_reason("RtkAudUService", r"C:\Windows\System32\RtkAudUService64.exe").is_some());
         assert!(protected_startup_reason("Spotify", r"C:\Users\me\AppData\Roaming\Spotify\Spotify.exe").is_none());
+    }
+
+    #[test]
+    fn classifies_startup_categories_and_friendly_names() {
+        assert_eq!(
+            classify_startup_category("Osmium", "Osmium Updater", r"C:\Users\me\Osmium\Osmium.Updater.exe", "", true, false),
+            "updater"
+        );
+        assert_eq!(
+            classify_startup_category("sysdiag", "火绒安全软件", r"C:\Program Files\Huorong\Sysdiag\bin\hipstray.exe", "", true, false),
+            "security"
+        );
+        assert_eq!(
+            classify_startup_category("OldApp", "OldApp", r"C:\Missing\old.exe", "", false, false),
+            "orphan"
+        );
+        assert_eq!(
+            friendly_startup_display_name("MicrosoftEdgeAutoLaunch_3077891796A18346", r"C:\Missing\msedge.exe"),
+            "Microsoft Edge"
+        );
     }
 }

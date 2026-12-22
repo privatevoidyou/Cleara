@@ -1,6 +1,6 @@
 use crate::model::{
     DiagnoseAction, DiagnoseEntry, DiagnoseGroup, DiskDiagnoseResult, DiskInfo, ScanProgress,
-    SnapshotDiffSummary,
+    SnapshotDiffSummary, VirtualMemoryInfo,
 };
 use crate::util::{
     atomic_write_bytes, fmt_size, has_reparse_ancestor_or_self, is_reparse_point, now_secs,
@@ -16,6 +16,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use walkdir::WalkDir;
+use winreg::enums::*;
+use winreg::RegKey;
 
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
 const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
@@ -303,6 +305,293 @@ fn walk_dir_stats(
         }
     }
     out
+}
+
+const MEM_MGMT_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management";
+const POWER_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Power";
+
+fn clean_nt_pagefile_path(raw: &str) -> String {
+    let s = raw.trim();
+    if let Some(rest) = s.strip_prefix(r"\??\") {
+        rest.to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+fn parse_paging_entry_drive_and_max(entry: &str) -> Option<(String, Option<u64>)> {
+    let parts: Vec<&str> = entry.split_whitespace().collect();
+    let p = parts.first()?;
+    if p.len() >= 2 && p.as_bytes()[1] == b':' {
+        let drv = p[..2].to_ascii_uppercase();
+        let max_mb = parts.get(2).and_then(|s| s.parse::<u64>().ok());
+        Some((drv, max_mb))
+    } else {
+        None
+    }
+}
+
+fn query_memory_commit_mb() -> (u64, u64, u64) {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut ms = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GlobalMemoryStatusEx(&mut ms) }.is_ok() {
+        let ram_mb = ms.ullTotalPhys / (1024 * 1024);
+        let limit_mb = ms.ullTotalPageFile / (1024 * 1024);
+        let used_mb = ms.ullTotalPageFile.saturating_sub(ms.ullAvailPageFile) / (1024 * 1024);
+        (ram_mb, used_mb, limit_mb)
+    } else {
+        (0, 0, 0)
+    }
+}
+
+/// 读取 Windows 真实虚拟内存注册表状态、提交用量、PagefileOnOsVolume、快速启动及非系统盘历史废弃分页文件
+pub fn get_virtual_memory_info() -> VirtualMemoryInfo {
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let mut configured_entries: Vec<String> = Vec::new();
+    let mut active_entries: Vec<String> = Vec::new();
+    let mut pagefile_on_os_volume = false;
+    if let Ok(mm) = hklm.open_subkey(MEM_MGMT_KEY) {
+        if let Ok(list) = mm.get_value::<Vec<String>, _>("PagingFiles") {
+            configured_entries = list
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+        }
+        if let Ok(list) = mm.get_value::<Vec<String>, _>("ExistingPageFiles") {
+            active_entries = list
+                .into_iter()
+                .map(|s| clean_nt_pagefile_path(&s))
+                .filter(|s| !s.is_empty())
+                .collect();
+        }
+        pagefile_on_os_volume = mm.get_value::<u32, _>("PagefileOnOsVolume").unwrap_or(0) != 0;
+    }
+    let hiberboot_enabled = hklm
+        .open_subkey(POWER_KEY)
+        .ok()
+        .and_then(|k| k.get_value::<u32, _>("HiberbootEnabled").ok())
+        .map(|v| v != 0)
+        .unwrap_or(false);
+
+    let auto_managed = configured_entries.is_empty()
+        || configured_entries
+            .iter()
+            .any(|s| s.to_ascii_lowercase().starts_with("?:\\"));
+
+    let root_c = read_root_special_files(Path::new(r"C:\"));
+    let c_pagefile_bytes = root_c.get("pagefile.sys").copied().unwrap_or(0);
+
+    let active_lower: HashSet<String> = active_entries
+        .iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+
+    let disks = win::disks();
+    let mut alt_drives: Vec<(String, f64)> = disks
+        .iter()
+        .filter(|d| !d.drive.eq_ignore_ascii_case("C:") && d.fs.eq_ignore_ascii_case("NTFS") && d.free_gb >= 25.0)
+        .map(|d| (d.drive.clone(), d.free_gb))
+        .collect();
+    alt_drives.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+    let mut orphan_pagefiles: Vec<(String, u64)> = Vec::new();
+    for d in &disks {
+        if d.drive.eq_ignore_ascii_case("C:") {
+            continue;
+        }
+        let root_p = PathBuf::from(format!("{}\\", d.drive));
+        let specials = read_root_special_files(&root_p);
+        if let Some(&sz) = specials.get("pagefile.sys") {
+            if sz > 0 {
+                let full = format!(r"{}\pagefile.sys", d.drive);
+                if !active_lower.contains(&full.to_ascii_lowercase()) {
+                    orphan_pagefiles.push((full, sz));
+                }
+            }
+        }
+    }
+
+    let pending_reboot = if auto_managed {
+        c_pagefile_bytes == 0 && !active_entries.is_empty()
+    } else {
+        let mut cfg_drives: HashSet<String> = HashSet::new();
+        let mut c_cfg_max_mb: Option<u64> = None;
+        for e in &configured_entries {
+            if let Some((drv, max_mb)) = parse_paging_entry_drive_and_max(e) {
+                if drv == "C:" {
+                    c_cfg_max_mb = max_mb;
+                }
+                cfg_drives.insert(drv);
+            }
+        }
+        let act_drives: HashSet<String> = active_entries
+            .iter()
+            .filter_map(|p| {
+                if p.len() >= 2 && p.as_bytes()[1] == b':' {
+                    Some(p[..2].to_ascii_uppercase())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let c_mb_now = c_pagefile_bytes / (1024 * 1024);
+        let c_shrinking = match c_cfg_max_mb {
+            Some(max_m) if max_m > 0 => c_mb_now > max_m.saturating_add(512),
+            _ => false,
+        };
+        cfg_drives != act_drives || c_shrinking || (!cfg_drives.contains("C:") && c_pagefile_bytes > 0)
+    };
+
+    let (ram_total_mb, commit_used_mb, commit_limit_mb) = query_memory_commit_mb();
+    VirtualMemoryInfo {
+        auto_managed,
+        configured_entries,
+        active_entries,
+        c_pagefile_bytes,
+        pagefile_on_os_volume,
+        hiberboot_enabled,
+        ram_total_mb,
+        commit_used_mb,
+        commit_limit_mb,
+        pending_reboot,
+        orphan_pagefiles,
+        alt_drives,
+    }
+}
+
+/// 严格按白名单方案修改 Windows 虚拟内存注册表配置（需管理员权限，重启后生效）
+pub fn configure_virtual_memory(mode: &str, target_drive: Option<&str>) -> Result<VirtualMemoryInfo, String> {
+    if !win::is_elevated() {
+        return Err("修改虚拟内存需要管理员权限；请先点击「管理员重启」后再执行一键配置。".into());
+    }
+    let resolve_alt = |raw: Option<&str>| -> Result<String, String> {
+        let disks = win::disks();
+        let chosen = match raw.map(|s| s.trim().trim_end_matches('\\').trim_end_matches(':')) {
+            Some(s) if s.len() == 1 => {
+                let ch = s.chars().next().unwrap().to_ascii_uppercase();
+                let want = format!("{}:", ch);
+                disks
+                    .into_iter()
+                    .find(|d| d.drive.eq_ignore_ascii_case(&want))
+                    .ok_or_else(|| format!("找不到目标磁盘 {}", want))?
+            }
+            _ => disks
+                .into_iter()
+                .filter(|d| !d.drive.eq_ignore_ascii_case("C:") && d.fs.eq_ignore_ascii_case("NTFS"))
+                .max_by(|a, b| a.free_gb.total_cmp(&b.free_gb))
+                .ok_or_else(|| "未检测到可用的其他 NTFS 固定分区".to_string())?,
+        };
+        if chosen.drive.eq_ignore_ascii_case("C:") {
+            return Err("分担盘不能选择系统盘 C:".into());
+        }
+        if !chosen.fs.eq_ignore_ascii_case("NTFS") {
+            return Err(format!("{} 盘文件系统为 {}，虚拟内存仅支持 NTFS 分区", chosen.drive, chosen.fs));
+        }
+        if chosen.free_gb < 25.0 {
+            return Err(format!("{} 盘剩余空间不足 25 GB（当前 {:.1} GB），建议换空间更大的分区", chosen.drive, chosen.free_gb));
+        }
+        Ok(chosen.drive.to_ascii_uppercase())
+    };
+
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let key = hklm
+        .open_subkey_with_flags(MEM_MGMT_KEY, KEY_SET_VALUE | KEY_QUERY_VALUE)
+        .map_err(|e| format!("无法打开虚拟内存注册表项（请确认已用管理员权限运行）：{e}"))?;
+
+    match mode {
+        "c_small_alt_auto" => {
+            let drv = resolve_alt(target_drive)?;
+            let entries = vec![
+                r"C:\pagefile.sys 1024 2048".to_string(),
+                format!(r"{}\pagefile.sys 0 0", drv),
+            ];
+            key.set_value("PagingFiles", &entries)
+                .map_err(|e| format!("写入 PagingFiles 失败：{e}"))?;
+            crate::logger::info(&format!("virtual_memory configured: c_small_alt_auto -> {:?}", entries));
+        }
+        "move_off_c" => {
+            let drv = resolve_alt(target_drive)?;
+            let entries = vec![format!(r"{}\pagefile.sys 0 0", drv)];
+            key.set_value("PagingFiles", &entries)
+                .map_err(|e| format!("写入 PagingFiles 失败：{e}"))?;
+            key.set_value("PagefileOnOsVolume", &0u32)
+                .map_err(|e| format!("更新 PagefileOnOsVolume 失败：{e}"))?;
+            crate::logger::info(&format!("virtual_memory configured: move_off_c -> {:?}, PagefileOnOsVolume=0", entries));
+        }
+        "auto" => {
+            let entries = vec![r"?:\pagefile.sys".to_string()];
+            key.set_value("PagingFiles", &entries)
+                .map_err(|e| format!("恢复自动管理失败：{e}"))?;
+            key.set_value("PagefileOnOsVolume", &1u32)
+                .map_err(|e| format!("恢复 PagefileOnOsVolume 失败：{e}"))?;
+            crate::logger::info("virtual_memory restored to automatic management");
+        }
+        _ => return Err("不支持的虚拟内存配置模式".into()),
+    }
+
+    Ok(get_virtual_memory_info())
+}
+
+/// 扫描 C:\Windows\System32\DriverStore\FileRepository 中重复堆积的历史旧驱动包（纯只读统计，严禁手动删除文件）
+fn scan_duplicate_driver_store(sys_root: &Path) -> (u64, usize) {
+    let repo = sys_root.join(r"System32\DriverStore\FileRepository");
+    if !repo.is_dir() || has_reparse_ancestor_or_self(&repo) {
+        return (0, 0);
+    }
+    let Ok(rd) = std::fs::read_dir(&repo) else {
+        return (0, 0);
+    };
+    let mut by_prefix: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    for e in rd.flatten() {
+        let p = e.path();
+        if !p.is_dir() || is_reparse_point(&p) {
+            continue;
+        }
+        let nm = e.file_name().to_string_lossy().to_ascii_lowercase();
+        let prefix = nm
+            .split_once("_amd64_")
+            .or_else(|| nm.split_once("_x86_"))
+            .or_else(|| nm.split_once("_arm64_"))
+            .map(|(head, _)| head.to_string());
+        if let Some(pref) = prefix {
+            by_prefix.entry(pref).or_default().push(p);
+        }
+    }
+    let mut dup_groups = 0usize;
+    let mut reclaim_bytes = 0u64;
+    let t0 = Instant::now();
+    let budget = Duration::from_secs(2);
+    for (_, dirs) in by_prefix {
+        if dirs.len() < 2 {
+            continue;
+        }
+        if t0.elapsed() > budget {
+            break;
+        }
+        let mut sizes: Vec<(u64, u64)> = Vec::with_capacity(dirs.len());
+        for d in &dirs {
+            let mtime = std::fs::symlink_metadata(d)
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|dur| dur.as_secs())
+                .unwrap_or(0);
+            let st = walk_dir_stats(d, &[], 0, t0, budget, Duration::from_millis(250));
+            sizes.push((mtime, st.bytes));
+        }
+        // 保留最新的一版驱动，其余旧版本计入预计可由官方工具回收的体积
+        sizes.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        let old_sum: u64 = sizes.iter().skip(1).map(|(_, sz)| *sz).sum();
+        if old_sum >= 30 * 1024 * 1024 {
+            dup_groups += 1;
+            reclaim_bytes = reclaim_bytes.saturating_add(old_sum);
+        }
+    }
+    (reclaim_bytes, dup_groups)
 }
 
 /// 使用目录枚举缓存读取 C:\ 根目录被内核独占的系统文件（pagefile.sys / hiberfil.sys / swapfile.sys）
@@ -1142,6 +1431,9 @@ struct ActionInputs<'a> {
     win_old_bytes: u64,
     win_update_dl_bytes: u64,
     winsxs_bytes: u64,
+    dup_driver_bytes: u64,
+    dup_driver_groups: usize,
+    vm_info: Option<&'a VirtualMemoryInfo>,
     best_alt_drive: &'a str,
     best_alt_free_gb: f64,
     chat_top: Option<&'a DiagnoseEntry>,
@@ -1156,17 +1448,36 @@ fn build_actions(inp: &ActionInputs<'_>) -> Vec<DiagnoseAction> {
     let mut actions = Vec::new();
     const GB: u64 = 1024 * 1024 * 1024;
 
-    if inp.pagefile_bytes >= 4 * GB {
-        let (title, steps) = if !inp.best_alt_drive.is_empty() && inp.best_alt_free_gb >= 25.0 {
+    let vm_needs_panel = inp.vm_info.map(|v| {
+        !v.auto_managed || v.pending_reboot || !v.orphan_pagefiles.is_empty()
+    }).unwrap_or(false);
+    if inp.pagefile_bytes >= 4 * GB || vm_needs_panel {
+        let vm_auto = inp.vm_info.map(|v| v.auto_managed).unwrap_or(true);
+        let vm_pending = inp.vm_info.map(|v| v.pending_reboot).unwrap_or(false);
+        let vm_os_lock = inp.vm_info.map(|v| v.pagefile_on_os_volume).unwrap_or(false);
+        let (title, steps) = if inp.pagefile_bytes < 4 * GB && !vm_auto {
             (
-                format!("按需评估是否将虚拟内存改由 {} 盘分担", inp.best_alt_drive),
+                if vm_pending {
+                    "虚拟内存新配置已保存，重启电脑后生效".into()
+                } else {
+                    "当前虚拟内存已手动调整（可随时一键恢复系统自动管理）".into()
+                },
                 vec![
-                    "默认推荐保持 Windows「自动管理」；仅当 C 盘空间非常紧张且无需蓝屏完整转储时，再考虑调整".into(),
-                    "点击下方按钮打开「性能选项」，切到「高级」页并点击虚拟内存「更改」".into(),
-                    format!(
-                        "取消勾选「自动管理」后，可为 {} 盘（当前剩余 {:.1} GB）启用「系统管理的大小」，并按需缩小 C 盘分页文件（不建议在需排错或内存吃紧时彻底关闭 C 盘分页文件），确定后重启生效",
-                        inp.best_alt_drive, inp.best_alt_free_gb
-                    ),
+                    "如需切回 Windows 默认托管，直接点击上方「恢复系统自动管理」并重启即可".into(),
+                    "也可点击下方按钮打开系统「性能选项 → 高级 → 虚拟内存」复核当前分区设置".into(),
+                ],
+            )
+        } else if !inp.best_alt_drive.is_empty() && inp.best_alt_free_gb >= 25.0 {
+            (
+                if vm_pending {
+                    "虚拟内存新配置已保存，重启电脑后即可释放 C 盘".into()
+                } else {
+                    format!("将虚拟内存改由 {} 盘分担（C 盘立省空间）", inp.best_alt_drive)
+                },
+                vec![
+                    "直接使用上方 Cleara「一键配置」最省心（自动写入注册表，避开 Windows 传统弹窗陷阱）".into(),
+                    "若手动去系统窗口改：取消「自动管理」后，选完每个盘符都必须逐个点击右侧「设置(S)」按钮再点确定，否则 Windows 会静默丢弃修改！".into(),
+                    "保存后务必点开始菜单「重启」（开启快速启动时点「关机」不会重置分页文件）".into(),
                 ],
             )
         } else {
@@ -1178,20 +1489,55 @@ fn build_actions(inp: &ActionInputs<'_>) -> Vec<DiagnoseAction> {
                 ],
             )
         };
+        let why = if vm_pending {
+            format!(
+                "当前 C:\\pagefile.sys 占 {}，新配置已写入注册表，请点击开始菜单「重启」（勿选关机）立即生效。",
+                fmt_size(inp.pagefile_bytes)
+            )
+        } else if inp.pagefile_bytes < 4 * GB && !vm_auto {
+            format!(
+                "当前 C:\\pagefile.sys 仅占 {}，处于手动配置模式；如需还原默认策略，可随时点击上方「恢复系统自动管理」。",
+                fmt_size(inp.pagefile_bytes)
+            )
+        } else {
+            let extra = if vm_auto && vm_os_lock {
+                "检测到当前仍处于「系统自动管理」且开启了系统盘强制保底（PagefileOnOsVolume=1），这是手动在系统窗口修改容易回弹的常见原因。"
+            } else if vm_auto {
+                "检测到当前仍处于「系统自动管理」，高负载撑大后通常不会自动缩回。"
+            } else {
+                "调整前请确认分担盘剩余空间充足。"
+            };
+            format!(
+                "当前 C:\\pagefile.sys 占用了 {}。{}",
+                fmt_size(inp.pagefile_bytes),
+                extra
+            )
+        };
         actions.push(DiagnoseAction {
             id: "act_pagefile".into(),
             title,
-            priority_label: "按需评估".into(),
-            priority: "medium".into(),
+            priority_label: if inp.pagefile_bytes >= 12 * GB {
+                "立省大头"
+            } else if inp.pagefile_bytes < 4 * GB {
+                "状态管理"
+            } else {
+                "按需评估"
+            }
+            .into(),
+            priority: if inp.pagefile_bytes >= 12 * GB {
+                "high"
+            } else if inp.pagefile_bytes < 4 * GB {
+                "low"
+            } else {
+                "medium"
+            }
+            .into(),
             estimate_text: format!("当前占 {}（视负载与内存而定）", fmt_size(inp.pagefile_bytes)),
-            estimate_bytes: 0,
-            why: format!(
-                "当前 C:\\pagefile.sys 占用了 {}，用于承载内存提交峰值与故障转储。调整前请确认内存余量充足。",
-                fmt_size(inp.pagefile_bytes)
-            ),
+            estimate_bytes: inp.pagefile_bytes.saturating_sub(2 * GB),
+            why,
             steps,
             action_kind: "virtual_memory".into(),
-            action_label: "打开虚拟内存设置".into(),
+            action_label: "打开系统虚拟内存窗口".into(),
             action_target: "virtual_memory".into(),
             command: String::new(),
             command_hint: String::new(),
@@ -1222,14 +1568,23 @@ fn build_actions(inp: &ActionInputs<'_>) -> Vec<DiagnoseAction> {
         });
     }
 
-    let upgrade_bytes = inp.win_old_bytes.saturating_add(inp.win_update_dl_bytes);
+    let upgrade_bytes = inp
+        .win_old_bytes
+        .saturating_add(inp.win_update_dl_bytes)
+        .saturating_add(inp.dup_driver_bytes);
     if upgrade_bytes >= 500 * 1024 * 1024 || inp.winsxs_bytes >= 8 * GB {
         let est = if upgrade_bytes >= 500 * 1024 * 1024 {
             upgrade_bytes
         } else {
             2 * GB
         };
-        let why = if inp.win_old_bytes >= 500 * 1024 * 1024 {
+        let why = if inp.dup_driver_bytes >= 500 * 1024 * 1024 {
+            format!(
+                "检测到 {} 组历史重复硬件驱动包（如旧版显卡/主板驱动），仅旧驱动预计就可回收 {}；切勿手动删 DriverStore，用系统官方「磁盘清理」可一键安全回收。",
+                inp.dup_driver_groups,
+                fmt_size(inp.dup_driver_bytes)
+            )
+        } else if inp.win_old_bytes >= 500 * 1024 * 1024 {
             format!(
                 "检测到旧版 Windows 备份 / 更新缓存共约 {}，确认当前系统正常后可用系统自带工具安全移除。",
                 fmt_size(upgrade_bytes)
@@ -1449,6 +1804,9 @@ pub fn run_c_diagnose(emit: &(dyn Fn(ScanProgress) + Sync)) -> Result<DiskDiagno
     let pagefile_bytes = root_special.get("pagefile.sys").copied().unwrap_or(0);
     let hiberfil_bytes = root_special.get("hiberfil.sys").copied().unwrap_or(0);
     let swapfile_bytes = root_special.get("swapfile.sys").copied().unwrap_or(0);
+    let vm_info = get_virtual_memory_info();
+    let sys_root_p = PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()));
+    let (dup_driver_bytes, dup_driver_groups) = scan_duplicate_driver_store(&sys_root_p);
 
     let shadow_bytes = query_shadow_storage_c();
     let shadow_readable = shadow_bytes.is_some();
@@ -1819,6 +2177,9 @@ pub fn run_c_diagnose(emit: &(dyn Fn(ScanProgress) + Sync)) -> Result<DiskDiagno
         win_old_bytes,
         win_update_dl_bytes,
         winsxs_bytes,
+        dup_driver_bytes,
+        dup_driver_groups,
+        vm_info: Some(&vm_info),
         best_alt_drive: &best_alt_drive,
         best_alt_free_gb,
         chat_top: chat_group.and_then(|g| g.items.first()),
@@ -1846,6 +2207,9 @@ pub fn run_c_diagnose(emit: &(dyn Fn(ScanProgress) + Sync)) -> Result<DiskDiagno
         best_alt_free_gb,
         snapshot_count,
         shadow_readable,
+        virtual_memory: Some(vm_info),
+        duplicate_driver_bytes: dup_driver_bytes,
+        duplicate_driver_groups: dup_driver_groups,
         caveats,
         groups,
         recent_growers,
@@ -1978,6 +2342,9 @@ Shadow Copy Storage association
             win_old_bytes: 0,
             win_update_dl_bytes: 0,
             winsxs_bytes: 10 * gb,
+            dup_driver_bytes: 0,
+            dup_driver_groups: 0,
+            vm_info: None,
             best_alt_drive: "F:",
             best_alt_free_gb: 110.0,
             chat_top: None,
@@ -1988,7 +2355,7 @@ Shadow Copy Storage association
             downloads_entry: None,
         });
         assert_eq!(acts[0].id, "act_pagefile");
-        assert_eq!(acts[0].priority, "medium");
+        assert_eq!(acts[0].priority, "high");
         assert!(acts[0].title.contains("F:"));
         assert!(acts.iter().any(|a| a.id == "act_hiberfil" && a.command == "powercfg /h off"));
         assert!(acts.iter().any(|a| a.id == "act_shadow"));
@@ -2034,5 +2401,20 @@ Shadow Copy Storage association
         }];
         let diff = build_diff_summary(&baseline, 5000, 100 * 1024 * mb, &cur);
         assert!(diff.growers.is_empty());
+    }
+
+    #[test]
+    fn parses_paging_file_registry_entries_and_nt_prefix() {
+        assert_eq!(clean_nt_pagefile_path(r"\??\C:\pagefile.sys"), r"C:\pagefile.sys");
+        assert_eq!(clean_nt_pagefile_path(r"E:\pagefile.sys"), r"E:\pagefile.sys");
+        assert_eq!(
+            parse_paging_entry_drive_and_max(r"C:\pagefile.sys 1024 2048"),
+            Some(("C:".to_string(), Some(2048)))
+        );
+        assert_eq!(
+            parse_paging_entry_drive_and_max(r"E:\pagefile.sys 0 0"),
+            Some(("E:".to_string(), Some(0)))
+        );
+        assert_eq!(parse_paging_entry_drive_and_max(r"?:\pagefile.sys"), Some(("?:".to_string(), None)));
     }
 }

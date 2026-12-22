@@ -397,7 +397,7 @@ fn read_top_level_toml_kv(content: &str, target_key: &str) -> Option<String> {
     None
 }
 
-fn codex_configured_prefs() -> (String, String) {
+pub fn codex_configured_prefs() -> (String, String) {
     let cfg = dirs::home_dir()
         .unwrap_or_default()
         .join(".codex")
@@ -819,13 +819,14 @@ pub fn get_agy_catalog(bin: &Path, force_refresh: bool) -> AgyCatalog {
     if !force_refresh {
         if let Ok(guard) = cache.lock() {
             if let Some((at, ref cat)) = *guard {
-                if at.elapsed() < Duration::from_secs(90) && !cat.models.is_empty() {
+                if at.elapsed() < Duration::from_secs(300) && !cat.models.is_empty() {
                     return cat.clone();
                 }
             }
         }
     }
-    if let Some(stdout) = run_cli_capture_timeout(bin, &["models"], Duration::from_secs(7)) {
+    // 实测 agy models 冷启动常在 7~9 秒，给足 16 秒上限避免频繁超时回落到旧预设
+    if let Some(stdout) = run_cli_capture_timeout(bin, &["models"], Duration::from_secs(16)) {
         let parsed = parse_agy_models_output(&stdout);
         if !parsed.models.is_empty() {
             if let Ok(mut guard) = cache.lock() {
@@ -850,14 +851,24 @@ pub fn resolve_agy_model_for_run(
 ) -> (String, String) {
     let raw_m = preferred_model.trim();
     let norm_e = normalize_effort_token(preferred_effort).unwrap_or("");
-    if raw_m.is_empty() {
-        return (String::new(), norm_e.to_string());
+    if raw_m.is_empty() && norm_e.is_empty() {
+        return (String::new(), String::new());
     }
     let cat = get_agy_catalog(bin, false);
     if cat.models.is_empty() {
         return (raw_m.to_string(), norm_e.to_string());
     }
-    let low_m = raw_m.to_ascii_lowercase();
+    let effective_m = if raw_m.is_empty() {
+        let cfg_m = antigravity_configured_model();
+        if !cfg_m.is_empty() {
+            cfg_m
+        } else {
+            cat.models.first().map(|m| m.id.clone()).unwrap_or_default()
+        }
+    } else {
+        raw_m.to_string()
+    };
+    let low_m = effective_m.to_ascii_lowercase();
     let fam_key = if let Some(fam) = cat.variant_to_family.get(&low_m) {
         fam.to_ascii_lowercase()
     } else if cat.models.iter().any(|m| m.id.eq_ignore_ascii_case(&low_m)) {
@@ -871,7 +882,10 @@ pub fn resolve_agy_model_for_run(
         return (raw_m.to_string(), norm_e.to_string());
     };
     if fam.reasoning_levels.is_empty() {
-        return (fam.id.clone(), String::new());
+        return (
+            if raw_m.is_empty() { String::new() } else { fam.id.clone() },
+            String::new(),
+        );
     }
     if norm_e.is_empty() {
         if cat.variant_to_family.contains_key(&low_m) {
@@ -901,6 +915,47 @@ pub fn resolve_agy_model_for_run(
         .cloned()
         .unwrap_or_else(|| fam.id.clone());
     (best_id, best_eff)
+}
+
+/// 识别仅属于 Antigravity CLI 内部命名体系的模型 ID，防止 `auto` 切换通道后串模型报错
+fn is_agy_exclusive_model_id(low: &str) -> bool {
+    let bare = bare_model_slug(low);
+    bare.starts_with("gemini-4-neon")
+        || bare.starts_with("gemini-4-carbon")
+        || bare.starts_with("gemini-helium")
+        || bare.starts_with("gemini-4-hydrogen")
+        || bare.starts_with("gemini-pro-orchestrator")
+}
+
+/// 识别明显的国内云端模型 ID（在 `auto` 切到本机 CLI 时自动忽略，避免直接报 model not found）
+fn is_cloud_only_model_id(low: &str) -> bool {
+    let bare = bare_model_slug(low);
+    bare.starts_with("doubao-")
+        || bare.starts_with("ep-")
+        || bare.starts_with("deepseek-")
+        || bare.starts_with("glm-")
+        || bare.starts_with("qwen-")
+        || bare.starts_with("qwen2")
+        || bare.starts_with("qwen3")
+        || bare.starts_with("moonshot-")
+        || bare.starts_with("minimax-")
+}
+
+/// 在 `auto` 自动接管模式下校验旧存 `st.model` 是否属于当前通道，避免跨通道切源时串模型报错
+pub fn is_model_compatible_in_auto(provider_id: &str, raw_model: &str) -> bool {
+    let trimmed = raw_model.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    match provider_id {
+        "antigravity" => !is_cloud_only_model_id(&low) && !low.starts_with("gpt-") && !low.starts_with("openai/") && !low.ends_with("[1m]"),
+        "codex" => !is_agy_exclusive_model_id(&low) && !is_cloud_only_model_id(&low) && !low.ends_with("[1m]"),
+        "claude" => !is_agy_exclusive_model_id(&low) && !is_cloud_only_model_id(&low),
+        "opencode" => !is_agy_exclusive_model_id(&low) && !low.ends_with("[1m]"),
+        "magpie" | "ccswitch" => !low.ends_with("[1m]"),
+        _ => !is_agy_exclusive_model_id(&low) && !low.ends_with("[1m]"),
+    }
 }
 
 fn parse_claude_settings_catalog(v: &serde_json::Value) -> (String, String, Vec<ModelInfo>) {
@@ -977,7 +1032,11 @@ fn parse_claude_settings_catalog(v: &serde_json::Value) -> (String, String, Vec<
             || low.contains("gpt-6")
             || low.contains("o3");
         let mut levels: Vec<String> = if supports_reasoning {
-            vec!["low".into(), "medium".into(), "high".into(), "max".into()]
+            if low.contains("opus") || low.contains("gpt-5") || low.contains("gpt-6") || low.contains("o3") {
+                vec!["low".into(), "medium".into(), "high".into(), "max".into()]
+            } else {
+                vec!["low".into(), "medium".into(), "high".into()]
+            }
         } else {
             vec![]
         };
@@ -1933,5 +1992,19 @@ claude-opus-5-5-high\tClaude Opus 5.5 (High)
         assert_eq!(cat[0].label, "Claude Opus 5.5 · TrueSOTA");
         assert_eq!(cat[0].context, 1_000_000);
         assert!(cat[0].reasoning_levels.contains(&"xhigh".to_string()));
+    }
+
+    #[test]
+    fn auto_mode_blocks_cross_provider_stale_models() {
+        assert!(!is_model_compatible_in_auto("codex", "gemini-4-neon"));
+        assert!(!is_model_compatible_in_auto("claude", "gemini-4-carbon"));
+        assert!(!is_model_compatible_in_auto("custom", "gemini-helium"));
+        assert!(!is_model_compatible_in_auto("antigravity", "deepseek-chat"));
+        assert!(!is_model_compatible_in_auto("codex", "doubao-seed-1-6-250615"));
+        assert!(!is_model_compatible_in_auto("codex", "truesota/claude-opus-5-5[1m]"));
+        assert!(is_model_compatible_in_auto("antigravity", "gemini-4-neon"));
+        assert!(is_model_compatible_in_auto("codex", "openai/gpt-6.3-astra"));
+        assert!(is_model_compatible_in_auto("claude", "truesota/claude-opus-5-5[1m]"));
+        assert!(is_model_compatible_in_auto("custom", "deepseek-reasoner"));
     }
 }

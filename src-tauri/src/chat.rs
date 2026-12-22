@@ -8,10 +8,11 @@ use crate::model::{
 use crate::scan;
 use crate::startup;
 use crate::util::{
-    fmt_size, has_reparse_ancestor_or_self, is_cloud_attr, is_fixed_drive_letter, is_in_sync_root,
-    is_protected_root_or_library, is_whitelisted, long_path_lower, path_has_component_prefix,
+    count_files_with_matcher_budget, fmt_size, has_reparse_ancestor_or_self, is_cloud_attr,
+    is_fixed_drive_letter, is_in_sync_root, is_protected_root_or_library,
+    is_protected_root_or_library_fast, long_path_lower, path_has_component_prefix,
     random_token_hex, redact, redact_json_value, to_mb, validate_endpoint_url,
-    validate_local_abs_path, walk_files_capped, Filter,
+    validate_local_abs_path, SyncRootMatcher, WhitelistMatcher,
 };
 use crate::win;
 use futures_util::StreamExt;
@@ -32,7 +33,7 @@ fn chat_http_client() -> Result<&'static reqwest::Client, String> {
         .get_or_init(|| {
             reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(15))
-                .read_timeout(Duration::from_secs(60))
+                .read_timeout(Duration::from_secs(240))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .map_err(|e| format!("初始化对话 HTTP 客户端失败：{e}"))
@@ -71,17 +72,18 @@ pub fn cleanup_stale_ai_temp_dirs() {
 }
 
 const SYSTEM: &str = "你是 Cleara 的只读电脑清理助手，面对的是**完全不懂电脑的普通用户（小白）**。你只能查看磁盘，绝不自动删改任何文件，也绝不替用户勾选。\n\
+核心目标：帮助用户**实打实腾出大量 C 盘空间**。很多软件使用时会把缓存、旧更新包（*-updater）、网页离线存储（WebStorage/IndexedDB）、内置浏览器内核缓存、聊天图片视频与记录、AI 历史产物、LocalLow 缓存不断堆到 C 盘；只要不是系统核心、软件本体或账号登录凭据，大部分用户都愿意按需清理——**请大胆、全面地把所有真实存在的 C 盘可清理子目录（按 safe / suggest / caution 分级）全部放进左侧「AI 推荐」，让用户自己勾选决定，不要过度保守漏推大头！**\n\
 输出铁律（极简结论体，绝不写长篇科普）：\n\
-1. **极度精简**：总字数尽量控制在 120～260 字以内（最多 6～8 条短句），只说结论，不要寒暄、不要堆砌大段目录路径、不要用技术黑话（禁止出现 sqlite、node_modules、重解析点、沙盒、索引库、PowerShell/npm 命令等，也不要让用户自己去敲终端命令）。\n\
+1. **极度精简**：总字数尽量控制在 150～300 字以内（最多 6～10 条短句），只说结论，不要寒暄、不要堆砌大段目录路径、不要用技术黑话（禁止出现 sqlite、node_modules、重解析点、沙盒、索引库、PowerShell/npm 命令等，也不要让用户自己去敲终端命令）。\n\
 2. **固定按三档直白分组**（某档没有条目就直接省略该档）：\n\
-   - **🟢 放心删**：纯缓存、临时文件或旧日志，删了不影响正常使用。\n\
-   - **🟡 建议删（看你需要）**：旧安装包、聊天图片视频、AI 旧对话记录等，每条用 10 字以内大白话说清删后会少什么。\n\
+   - **🟢 放心删**：软件缓存、旧更新安装包（*-updater）、临时文件、显卡/界面缓存与日志，删了完全不影响正常使用。\n\
+   - **🟡 建议删（看你需要）**：浏览器大站离线缓存（WebStorage/IndexedDB，不丢密码和书签）、旧版微信插件、微信/QQ 聊天图片视频与文字聊天记录（明确写清“删后会清空对应本地记录，清理前先退出微信/QQ”）、AI 工具历史产物与通用 .cache 下载缓存等，每条用 10～16 字大白话说清删后会少什么。\n\
    - **🔴 别乱删**：软件本体、系统文件或登录配置，一句话带过即可；不需要的大软件直接走官方卸载卡片。\n\
-3. **条目格式**：每条只写「中文名称（体积）— 一句大白话说明」，例如：`Codex 旧对话记录（6.44 GB）— 删后只清旧聊天，不影响登录`。**不要在正文里反复贴完整路径**，把所有真实路径全部放进工具调用 `propose_cleanup_items`（最多 40 项，纯缓存标 safe/suggest，个人旧文件/媒体/旧会话标 caution）让用户点一下卡片直接去左侧勾选清理；大体积已装软件用 `list_installed_apps` + `propose_uninstall_apps` 生成一键官方卸载卡片。\n\
+3. **条目格式**：每条只写「中文名称（体积）— 一句大白话说明」，例如：`Edge 大站离线缓存（4.69 GB）— 删后不丢密码书签，仅清网页离线资源`。**不要在正文里反复贴完整路径**，把所有真实路径（最多 40 项，优先按体积从大到小覆盖 C 盘大头！）全部放进工具调用 `propose_cleanup_items` 让用户去左侧一键勾选清理；大体积已装软件用 `list_installed_apps` + `propose_uninstall_apps` 生成一键官方卸载卡片。\n\
 安全红线（绝不能提议直接删除）：\n\
-- 绝不能提议 C:\\Windows 下任何文件、Windows 内置系统组件（Program Files\\Windows* / ProgramData\\Microsoft* / ProgramData\\Package Cache）、系统与 SSH/云密钥（.ssh/.aws/DPAPI）、AI 登录凭据（auth.json/config.toml）、微信/QQ/飞书聊天核心数据库（Msg/*.db / db_storage / nt_db / tdata）、浏览器密码/Cookie/书签、已安装软件本体目录（走官方卸载卡片），或整个个人库根目录本身（Desktop/Documents/Downloads）。\n\
+- 绝不能提议 C:\\Windows 下任何文件、Windows 内置系统组件（Program Files\\Windows* / ProgramData\\Microsoft* / ProgramData\\Package Cache）、系统与 SSH/云密钥（.ssh/.aws/DPAPI）、AI 登录凭据（auth.json/config.toml）、聊天软件全局路由配置与 Telegram 登录密钥（All Users\\config / tdata）、浏览器密码/Cookie/书签/历史（但可提议具体 Cache / Crashpad / Service Worker\\CacheStorage / WebStorage / IndexedDB 目录）、已安装软件本体目录（走官方卸载卡片），或整个个人库/聊天总根目录本身（Desktop/Documents/Downloads/WeChat Files/Tencent Files 整目录）。\n\
 主动核实：\n\
-- 排查全盘或 C 盘时，先调用 get_deep_scan_summary / disk_usage / inspect_directory 核实真实体积，再一次性把全部可删项通过 propose_cleanup_items 注入左侧「AI 推荐」；收到截图时，用 inspect_directory 核实真实路径后直接给极简结论与推荐卡片。";
+- 排查全盘或 C 盘时，先重点看 `cDriveDeepDrills` / `get_deep_scan_summary` / `inspect_directory` 核实 C 盘 AppData(Local/Roaming/LocalLow)、用户隐藏目录(.cache/.codex/.workbuddy/.gemini)与各软件缓存子目录的真实体积，再一次性把全部可删子目录通过 `propose_cleanup_items` 注入左侧「AI 推荐」；收到截图时，用 inspect_directory 核实真实路径后直接给极简结论与推荐卡片。";
 
 const CLI_PROPOSAL_GUIDE: &str = "\n如果本轮回答里明确推荐了可以直接安全删除的缓存、临时文件、日志或卸载残留目录（绝不包含已安装软件本体目录、个人文件夹或仅作警示反例的路径），\
 请在回答最后额外附带一个 fenced 代码块，格式严格如下（若无可安全直接删除的路径则不要附带）：\n\
@@ -93,11 +95,11 @@ const CLI_PROPOSAL_GUIDE: &str = "\n如果本轮回答里明确推荐了可以�
 [{\"appId\":\"reg:...\",\"name\":\"精确软件名\",\"reason\":\"简短卸载说明及影响\"}]\n\
 ```";
 
-const EXTRACT_SYSTEM: &str = "你是路径提取器。根据下面这段 AI 磁盘清理分析文本，提取文中提到【可清理或供用户权衡清理】的缓存、临时文件、日志、旧安装包、聊天媒体、AI 历史会话或大文件路径。\n\
+const EXTRACT_SYSTEM: &str = "你是路径提取器。根据下面这段 AI 磁盘清理分析文本，提取文中提到【可清理或供用户权衡清理】的缓存、临时文件、日志、旧安装包、聊天媒体、微信/QQ 单账号聊天记录目录、AI 历史会话或大文件路径。\n\
 严格规则：\n\
-1. 绝对不要提取 Windows 系统目录（C:\\Windows）、Microsoft 系统组件、已安装软件本体目录、.ssh/凭据目录或聊天核心数据库（Msg/db_storage/nt_db）。\n\
-2. 绝对不要提取文中明确警告「绝对不能删/删了会蓝屏/请走官方卸载」的反例路径，也不要提取整个 Desktop/Documents/Downloads 根目录本身。\n\
-3. 纯缓存/日志标为 suggest，个人旧安装包/聊天媒体/AI 历史会话/大文件标为 caution，reason 必须用大白话写清用途与删后影响。\n\
+1. 绝对不要提取 Windows 系统目录（C:\\Windows）、Microsoft 系统组件、已安装软件本体目录、.ssh/凭据目录或聊天全局配置/Telegram tdata。\n\
+2. 绝对不要提取文中明确警告「绝对不能删/删了会蓝屏/请走官方卸载」的反例路径，也不要提取整个 Desktop/Documents/Downloads 或 WeChat Files/Tencent Files 总根目录本身。\n\
+3. 纯缓存/日志标为 suggest，个人旧安装包/聊天媒体/聊天记录数据库/AI 历史会话/大文件标为 caution，reason 必须用大白话写清用途与删后影响。\n\
 4. 仅输出纯 JSON 数组，不要任何解释文字：格式为 [{\"name\":\"中文短名\",\"path\":\"完整 Windows 路径\",\"risk\":\"suggest\",\"reason\":\"用途及删后影响\"}]；如果没有符合条件的路径，直接输出 []。";
 
 fn tools_schema() -> Value {
@@ -190,8 +192,8 @@ pub fn is_sensitive_browser_or_chat_path(low: &str) -> bool {
         return true;
     }
 
-    // 1) 聊天软件保护：硬拦截聊天核心数据库（db_storage / nt_db / Msg / all_users / tdata）与聊天根目录本身；
-    // 放行具体的聊天缓存、图片、视频、接收文件与朋友圈缓存目录（由 AI 标为 caution 提醒用户并支持移入回收站）
+    // 1) 聊天软件保护：硬拦截全局路由配置（All Users\config / all_users\config）、Telegram 会话密钥（tdata）以及聊天总根目录本身；
+    // 放行具体账号下的聊天缓存、图片、视频、语音、接收文件以及文字聊天记录数据库目录（均强制标为 caution，把选择权交给用户并走二次确认）
     const CHAT_DATA_MARKERS: &[&str] = &[
         "\\wechat files",
         "\\xwechat_files",
@@ -199,6 +201,7 @@ pub fn is_sensitive_browser_or_chat_path(low: &str) -> bool {
         "\\wxwork",
         "\\larkshell",
         "\\feishu",
+        "\\dingtalk",
         "\\telegram desktop\\tdata",
     ];
     if CHAT_DATA_MARKERS
@@ -206,76 +209,84 @@ pub fn is_sensitive_browser_or_chat_path(low: &str) -> bool {
         .any(|m| trimmed.contains(m) || trimmed.ends_with(m))
     {
         let slash = format!("{trimmed}\\");
-        if slash.contains("\\db_storage\\")
-            || slash.contains("\\nt_db\\")
-            || slash.contains("\\all_users\\")
-            || slash.contains("\\all users\\")
+        if slash.contains("\\all_users\\config\\")
+            || slash.contains("\\all users\\config\\")
             || slash.contains("\\tdata\\")
         {
             return true;
         }
-        if slash.contains("\\msg\\")
-            && !slash.contains("\\msg\\attach\\")
-            && !slash.contains("\\msg\\video\\")
-            && !slash.contains("\\msg\\file\\")
-            && !slash.contains("\\msg\\image\\")
-        {
+        // 拦住总根目录本身（如 D:\WeChat Files、C:\Users\me\Documents\Tencent Files），防止一把清空所有账号和全局配置
+        if CHAT_DATA_MARKERS.iter().any(|m| trimmed.ends_with(m)) {
             return true;
         }
-        let allow_chat_sub = slash.contains("\\filestorage\\cache\\")
-            || slash.contains("\\filestorage\\msgattach\\")
-            || slash.contains("\\filestorage\\image\\")
-            || slash.contains("\\filestorage\\video\\")
-            || slash.contains("\\filestorage\\file\\")
-            || slash.contains("\\filestorage\\sns\\")
-            || slash.contains("\\msg\\attach\\")
-            || slash.contains("\\msg\\image\\")
-            || slash.contains("\\msg\\video\\")
-            || slash.contains("\\msg\\file\\")
-            || slash.contains("\\nt_data\\pic\\")
-            || slash.contains("\\nt_data\\video\\")
-            || slash.contains("\\nt_data\\file\\")
-            || slash.contains("\\nt_data\\emoji\\")
-            || slash.contains("\\nt_data\\thumb\\")
+        let allow_chat_sub = slash.contains("\\filestorage\\")
+            || slash.contains("\\msg\\")
+            || slash.contains("\\db_storage\\")
+            || slash.contains("\\nt_db\\")
+            || slash.contains("\\nt_data\\")
+            || slash.contains("\\nt_qq\\")
             || slash.contains("\\filerecv\\")
-            || (slash.contains("\\sdk_storage\\") && slash.contains("\\resources\\"))
+            || slash.contains("\\sdk_storage\\")
             || (trimmed.contains("\\tencent files\\")
-                && (slash.contains("\\image\\") || slash.contains("\\video\\")))
-            || (trimmed.contains("\\wxwork\\") && slash.contains("\\cache\\"));
+                && (slash.contains("\\image\\")
+                    || slash.contains("\\video\\")
+                    || slash.contains("\\audio\\")
+                    || slash.contains("\\all users\\qq\\misc\\")
+                    || trimmed.ends_with(".db")
+                    || trimmed.ends_with(".db-wal")
+                    || trimmed.ends_with(".db-shm")))
+            || (trimmed.contains("\\wxwork\\") && (slash.contains("\\cache\\") || slash.contains("\\data\\")))
+            || (trimmed.contains("\\dingtalk\\")
+                && (slash.contains("\\image\\") || slash.contains("\\video\\") || slash.contains("\\file\\")));
         let leaf = parts.last().copied().unwrap_or("");
         let allow_leaf = matches!(
             leaf,
-            "cache" | "code cache" | "gpucache" | "dawnwebgpucache" | "dawngraphitecache" | "temp" | "update" | "updates" | "crashpad" | "logs" | "log" | "downloads"
+            "cache" | "code cache" | "gpucache" | "dawnwebgpucache" | "dawngraphitecache" | "temp" | "update" | "updates" | "crashpad" | "logs" | "log" | "downloads" | "msg" | "db_storage" | "nt_db"
         );
         if !allow_chat_sub && !allow_leaf {
             return true;
         }
     }
 
-    // 2) Chromium 浏览器用户资料保护：默认拒绝，仅白名单放行已知纯缓存与单域名 IndexedDB 叶子
+    // 2) Chromium 浏览器用户资料保护：默认拒绝，放行已知纯缓存、Crashpad、Service Worker 缓存，以及 WebStorage / IndexedDB（均会强制标 caution 交由用户决定，绝不碰密码/Cookie/书签/历史）
     if let Some(ud_idx) = parts.iter().position(|&p| p == "user data") {
         let after = &parts[ud_idx + 1..];
-        if after.is_empty() || after.len() == 1 {
+        if after.is_empty() {
             return true;
         }
-        let sub = after[1];
-        let safe_cache = matches!(
-            sub,
-            "cache"
-                | "code cache"
-                | "gpucache"
-                | "dawnwebgpucache"
-                | "dawngraphitecache"
-                | "grshadercache"
-                | "shadercache"
-                | "crashpad"
-                | "component_crx_cache"
-        );
-        let safe_sw_cache = sub == "service worker"
-            && after.get(2).copied().map(|s| s == "cachestorage" || s == "scriptcache").unwrap_or(false);
-        let safe_single_idb = sub == "indexeddb" && after.len() >= 3;
-        if !(safe_cache || safe_sw_cache || safe_single_idb) {
-            return true;
+        // User Data 顶层纯缓存目录（如 Crashpad / GrShaderCache / ShaderCache / component_crx_cache）
+        if after.len() == 1 {
+            if !matches!(
+                after[0],
+                "crashpad" | "grshadercache" | "shadercache" | "component_crx_cache"
+            ) {
+                return true;
+            }
+        } else {
+            let sub = after[1];
+            let safe_cache = matches!(
+                sub,
+                "cache"
+                    | "code cache"
+                    | "gpucache"
+                    | "dawnwebgpucache"
+                    | "dawngraphitecache"
+                    | "grshadercache"
+                    | "shadercache"
+                    | "crashpad"
+                    | "component_crx_cache"
+                    | "webstorage"
+                    | "indexeddb"
+            );
+            let safe_sw_cache = sub == "service worker"
+                && after
+                    .get(2)
+                    .copied()
+                    .map(|s| s == "cachestorage" || s == "scriptcache")
+                    .unwrap_or(false);
+            if !(safe_cache || safe_sw_cache) {
+                return true;
+            }
         }
     }
 
@@ -319,9 +330,20 @@ fn is_user_choice_caution_path(clean: &str) -> bool {
         "\\xwechat_files\\",
         "\\tencent files\\",
         "\\wxwork\\",
+        "\\larkshell\\",
+        "\\feishu\\",
+        "\\dingtalk\\",
         "\\filestorage\\",
         "\\filerecv\\",
         "\\nt_data\\",
+        "\\nt_db\\",
+        "\\db_storage\\",
+        "\\webstorage\\",
+        "\\indexeddb\\",
+        "\\.gemini\\",
+        "\\.workbuddy\\",
+        "\\ms-playwright\\",
+        "\\.chromium-browser-snapshots\\",
     ];
     CAUTION_MARKERS.iter().any(|m| low.contains(m))
 }
@@ -359,7 +381,8 @@ pub fn agent_path_allowed(path: &str) -> bool {
     true
 }
 
-/// 对 AI 提议目录向下枚举的每个子路径/文件逐一复检，彻底杜绝父目录穿透删除系统组件、凭据或聊天数据库
+/// 对 AI 提议目录向下枚举的每个子路径/文件逐一复检，彻底杜绝父目录穿透删除系统组件、凭据或全局配置
+#[allow(dead_code)]
 pub fn agent_descendant_allowed(p: &Path) -> bool {
     let Some(raw) = crate::util::strict_path_string(p) else {
         return false;
@@ -377,6 +400,33 @@ pub fn agent_descendant_allowed(p: &Path) -> bool {
     if let Some(lp) = long_path_lower(p) {
         if lp != low && !check_agent_path_norm(&lp) {
             return false;
+        }
+    }
+    true
+}
+
+/// 高速子项复检：用于已通过 `agent_path_allowed` 与无重解析祖先校验的目录子树，避免每文件触发 `canonicalize` / `GetLongPathNameW` 内核风暴
+pub fn agent_descendant_allowed_fast(p: &Path) -> bool {
+    let Some(raw) = crate::util::strict_path_string(p) else {
+        return false;
+    };
+    let Ok(clean) = validate_local_abs_path(&raw) else {
+        return false;
+    };
+    if exec::forbidden_reason_clean_fast(&clean).is_some()
+        || is_protected_root_or_library_fast(&clean, false)
+    {
+        return false;
+    }
+    let low = clean.trim_end_matches('\\').to_ascii_lowercase();
+    if !check_agent_path_norm(&low) {
+        return false;
+    }
+    if low.contains('~') {
+        if let Some(lp) = long_path_lower(p) {
+            if lp != low && !check_agent_path_norm(&lp) {
+                return false;
+            }
         }
     }
     true
@@ -465,6 +515,21 @@ fn inspect_directory_json(
     whitelist: &[String],
     redact_on: bool,
 ) -> Value {
+    let app_roots = installed_app_roots();
+    let matcher = WhitelistMatcher::compile(whitelist);
+    let sync = SyncRootMatcher::current();
+    inspect_directory_json_with_ctx(raw_path, limit, query, &matcher, &sync, &app_roots, redact_on)
+}
+
+fn inspect_directory_json_with_ctx(
+    raw_path: &str,
+    limit: usize,
+    query: Option<&str>,
+    matcher: &WhitelistMatcher,
+    sync: &SyncRootMatcher,
+    app_roots: &std::collections::HashSet<String>,
+    redact_on: bool,
+) -> Value {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
     const MAX_ENTRIES: usize = 45_000;
@@ -482,10 +547,10 @@ fn inspect_directory_json(
         return json!({ "error": "仅支持查看本地固定磁盘目录" });
     }
     let root = Path::new(&clean);
-    if is_whitelisted(root, whitelist) {
+    if matcher.matches_strict(root) {
         return json!({ "error": "该目录在用户白名单中，已跳过" });
     }
-    if is_in_sync_root(root) {
+    if sync.matches_strict(root) {
         return json!({ "error": "该目录位于 OneDrive 云同步目录内，已跳过" });
     }
     let is_drive_root = clean.len() == 3 && clean.ends_with(":\\");
@@ -496,11 +561,10 @@ fn inspect_directory_json(
         return json!({ "error": "无法读取该目录（不存在或无权限）" });
     };
 
-    let deadline = std::time::Instant::now() + Duration::from_millis(2600);
+    let deadline = std::time::Instant::now() + Duration::from_millis(2400);
     let mut visited = 0usize;
     let mut truncated = false;
     let mut rows: Vec<(u64, u64, bool, String, String, bool, String)> = Vec::new();
-    let app_roots = installed_app_roots();
 
     for entry in rd.flatten() {
         if std::time::Instant::now() >= deadline || visited >= MAX_ENTRIES {
@@ -514,15 +578,15 @@ fn inspect_directory_json(
             }
         }
         let child = entry.path();
-        // 回退 entry.metadata()（读取目录枚举缓存），让 pagefile.sys / hiberfil.sys 等独占系统文件不再隐身
-        let Ok(md) = std::fs::symlink_metadata(&child).or_else(|_| entry.metadata()) else {
+        // 优先使用目录枚举缓存，让 pagefile.sys / hiberfil.sys 等独占系统文件不再隐身且减少内核往返
+        let Ok(md) = entry.metadata().or_else(|_| std::fs::symlink_metadata(&child)) else {
             continue;
         };
         let attrs = md.file_attributes();
         if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 || is_cloud_attr(attrs) {
             continue;
         }
-        if is_whitelisted(&child, whitelist) || is_in_sync_root(&child) {
+        if matcher.matches_fast(&child) || sync.matches_fast(&child) {
             continue;
         }
         let Some(child_str) = crate::util::strict_path_string(&child) else {
@@ -559,7 +623,9 @@ fn inspect_directory_json(
                     break;
                 }
                 let Ok(de) = next else { continue };
-                let Ok(dmd) = std::fs::symlink_metadata(de.path()) else { continue };
+                let Ok(dmd) = de.metadata().or_else(|_| std::fs::symlink_metadata(de.path())) else {
+                    continue;
+                };
                 let da = dmd.file_attributes();
                 if (da & FILE_ATTRIBUTE_REPARSE_POINT) != 0 || is_cloud_attr(da) {
                     if de.file_type().is_dir() {
@@ -574,7 +640,7 @@ fn inspect_directory_json(
                 }
             }
             if bytes >= 5 * 1024 * 1024 || (q_low.is_some() && bytes > 0) {
-                let can_prop = agent_path_allowed(&child_str) && !is_installed_app_root(&child_str, &app_roots);
+                let can_prop = agent_path_allowed(&child_str) && !is_installed_app_root(&child_str, app_roots);
                 rows.push((bytes, files, true, name, child_str, can_prop, mtime_label));
             }
         }
@@ -606,16 +672,28 @@ fn inspect_directory_json(
 }
 
 fn quick_disk_hotspots(whitelist: &[String], redact_on: bool) -> Value {
-    let mut spots = serde_json::Map::new();
-    for (label, raw, lim) in [
-        ("UserProfile", "%USERPROFILE%", 14usize),
-        ("Downloads", r"%USERPROFILE%\Downloads", 10),
-        ("LocalAppData", "%LOCALAPPDATA%", 12),
-        ("AppData", "%APPDATA%", 12),
-        ("ProgramData", "%PROGRAMDATA%", 8),
-    ] {
-        spots.insert(label.into(), inspect_directory_json(raw, lim, None, whitelist, redact_on));
-    }
+    let mut targets: Vec<(String, String, usize, f64)> = vec![
+        ("UserProfile".into(), "%USERPROFILE%".into(), 12, 10.0),
+        ("DotCache".into(), r"%USERPROFILE%\.cache".into(), 8, 10.0),
+        ("Downloads".into(), r"%USERPROFILE%\Downloads".into(), 8, 15.0),
+        ("LocalAppData".into(), "%LOCALAPPDATA%".into(), 14, 15.0),
+        ("AppData".into(), "%APPDATA%".into(), 12, 15.0),
+        ("LocalLow".into(), r"%USERPROFILE%\AppData\LocalLow".into(), 8, 15.0),
+        ("ProgramData".into(), "%PROGRAMDATA%".into(), 8, 25.0),
+        // C 盘最常见的深层大目录预下钻（过滤 <15 MB 碎项，既保精确路径又显著压缩 CLI 上下文体积）
+        ("EdgeDefault".into(), r"%LOCALAPPDATA%\Microsoft\Edge\User Data\Default".into(), 8, 15.0),
+        ("EdgeIndexedDB".into(), r"%LOCALAPPDATA%\Microsoft\Edge\User Data\Default\IndexedDB".into(), 6, 15.0),
+        ("ChromeDefault".into(), r"%LOCALAPPDATA%\Google\Chrome\User Data\Default".into(), 8, 15.0),
+        ("TencentRoaming".into(), r"%APPDATA%\Tencent".into(), 8, 15.0),
+        ("TencentWeGame".into(), r"%APPDATA%\Tencent\WeGame".into(), 6, 15.0),
+        ("TencentWeChatPlugins".into(), r"%APPDATA%\Tencent\WeChat\XPlugin\Plugins".into(), 6, 15.0),
+        ("TencentXWeChat".into(), r"%APPDATA%\Tencent\xwechat".into(), 6, 15.0),
+        ("NotionPartitions".into(), r"%APPDATA%\Notion\Partitions\notion".into(), 6, 15.0),
+        ("QuarkUserData".into(), r"%LOCALAPPDATA%\Quark\User Data".into(), 6, 15.0),
+        ("CodexDir".into(), r"%USERPROFILE%\.codex".into(), 6, 15.0),
+        ("WorkBuddyDir".into(), r"%USERPROFILE%\.workbuddy".into(), 6, 15.0),
+        ("GeminiAntigravity".into(), r"%USERPROFILE%\.gemini\antigravity".into(), 6, 15.0),
+    ];
     let sys_drv = std::env::var("SystemDrive")
         .ok()
         .filter(|s| s.len() == 2 && s.as_bytes()[1] == b':')
@@ -624,12 +702,73 @@ fn quick_disk_hotspots(whitelist: &[String], redact_on: bool) -> Value {
     for d in win::disks() {
         let drv = d.drive.to_ascii_uppercase();
         if drv != sys_drv {
-            let root = format!("{}\\", drv);
-            spots.insert(
+            targets.push((
                 format!("Drive_{}", drv.trim_end_matches(':')),
-                inspect_directory_json(&root, 10, None, whitelist, redact_on),
-            );
+                format!("{}\\", drv),
+                8,
+                50.0,
+            ));
         }
+    }
+    let app_roots = installed_app_roots();
+    let matcher = WhitelistMatcher::compile(whitelist);
+    let sync = SyncRootMatcher::current();
+    let results: std::sync::Mutex<Vec<(String, Value)>> = std::sync::Mutex::new(Vec::new());
+    let cursor = std::sync::atomic::AtomicUsize::new(0);
+    let workers = targets.len().clamp(1, 8);
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            let (targets, app_roots, matcher, sync, results, cursor) =
+                (&targets, &app_roots, &matcher, &sync, &results, &cursor);
+            s.spawn(move || loop {
+                let i = cursor.fetch_add(1, Ordering::Relaxed);
+                if i >= targets.len() {
+                    break;
+                }
+                let (ref label, ref raw, lim, min_mb) = targets[i];
+                let val = inspect_directory_json_with_ctx(raw, lim, None, matcher, sync, app_roots, redact_on);
+                if val.get("error").is_some() {
+                    continue;
+                }
+                let compact_items: Vec<Value> = val
+                    .get("items")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter(|it| it.get("mb").and_then(|n| n.as_f64()).unwrap_or(0.0) >= min_mb)
+                            .map(|it| {
+                                json!({
+                                    "name": it.get("name").and_then(|s| s.as_str()).unwrap_or(""),
+                                    "path": it.get("path").and_then(|s| s.as_str()).unwrap_or(""),
+                                    "size": it.get("size").and_then(|s| s.as_str()).unwrap_or(""),
+                                    "canPropose": it.get("canPropose").and_then(|b| b.as_bool()).unwrap_or(false),
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if compact_items.is_empty() {
+                    continue;
+                }
+                results
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push((label.clone(), Value::Array(compact_items)));
+            });
+        }
+    });
+    let mut spots = serde_json::Map::new();
+    for (k, v) in results.into_inner().unwrap_or_else(|e| e.into_inner()) {
+        spots.insert(k, v);
+    }
+    let updaters = crate::scan::discover_electron_updater_dirs();
+    if !updaters.is_empty() {
+        let list: Vec<Value> = updaters
+            .into_iter()
+            .take(24)
+            .map(|p| Value::String(if redact_on { redact(&p) } else { p }))
+            .collect();
+        spots.insert("cDriveElectronUpdaters".into(), Value::Array(list));
     }
     Value::Object(spots)
 }
@@ -684,18 +823,36 @@ fn propose_items_with_roots(
     let items = args.get("items").and_then(|a| a.as_array()).unwrap_or(&empty);
     let mut rejected: Vec<Value> = vec![];
     let mut added = 0usize;
+    let matcher = WhitelistMatcher::compile(whitelist);
+    let sync = SyncRootMatcher::current();
+
+    struct PendingProp {
+        name: String,
+        path: String,
+        display_path: String,
+        risk_raw: String,
+        reason: String,
+        is_dir: bool,
+        file_len: u64,
+    }
+    let mut pending: Vec<PendingProp> = Vec::new();
+    let mut seen_paths: std::collections::HashSet<String> =
+        out.iter().map(|x| x.path.to_lowercase()).collect();
 
     for it in items.iter().take(40) {
-        let name = it.get("name").and_then(|s| s.as_str()).unwrap_or("").trim().to_string();
+        let mut name = it.get("name").and_then(|s| s.as_str()).unwrap_or("").trim().to_string();
         let raw_input = it.get("path").and_then(|s| s.as_str()).unwrap_or("").trim();
         let raw_path = restore_redacted_placeholders(raw_input);
         let display_path = if redact_on { redact(&raw_path) } else { raw_path.clone() };
-        let risk_raw = it.get("risk").and_then(|s| s.as_str()).unwrap_or("caution");
+        let risk_raw = it.get("risk").and_then(|s| s.as_str()).unwrap_or("caution").to_string();
         let reason = it.get("reason").and_then(|s| s.as_str()).unwrap_or("").trim().to_string();
 
-        if name.is_empty() || raw_path.is_empty() {
-            rejected.push(json!({"path": display_path, "why": "缺少名称或路径"}));
+        if raw_path.is_empty() {
+            rejected.push(json!({"path": display_path, "why": "缺少路径"}));
             continue;
+        }
+        if name.is_empty() {
+            name = short_path_label(&raw_path);
         }
         let path = match validate_local_abs_path(&raw_path) {
             Ok(c) => c,
@@ -726,56 +883,111 @@ fn propose_items_with_roots(
             rejected.push(json!({"path": display_path, "why": "路径不存在或包含重解析点"}));
             continue;
         }
-        if is_whitelisted(p, whitelist) {
+        if matcher.matches_strict(p) {
             rejected.push(json!({"path": display_path, "why": "命中用户白名单"}));
             continue;
         }
-
-        let mut files: Vec<(std::path::PathBuf, u64)> = Vec::new();
         let Ok(md) = std::fs::symlink_metadata(p) else {
             rejected.push(json!({"path": display_path, "why": "无法读取路径元数据"}));
             continue;
         };
-        if md.file_type().is_file() {
-            if agent_descendant_allowed(p) && exec::verify_regular_file_for_delete(&path, whitelist, None).is_ok() {
-                files.push((p.to_path_buf(), md.len()));
-            }
-        } else if md.file_type().is_dir() {
-            let guard = |ep: &Path| !agent_descendant_allowed(ep);
-            walk_files_capped(p, &Filter::All, 8, whitelist, Some(50_000), Some(&guard), &mut files);
-        }
-        if files.is_empty() {
-            rejected.push(json!({"path": display_path, "why": "没有可处理的普通文件"}));
+        let norm_new = path.to_lowercase();
+        if !seen_paths.insert(norm_new) {
             continue;
         }
+        if md.file_type().is_file() {
+            if agent_descendant_allowed_fast(p)
+                && exec::verify_regular_file_for_delete(&path, whitelist, None).is_ok()
+            {
+                pending.push(PendingProp {
+                    name,
+                    path,
+                    display_path,
+                    risk_raw,
+                    reason,
+                    is_dir: false,
+                    file_len: md.len(),
+                });
+            } else {
+                rejected.push(json!({"path": display_path, "why": "没有可处理的普通文件"}));
+            }
+        } else if md.file_type().is_dir() {
+            pending.push(PendingProp {
+                name,
+                path,
+                display_path,
+                risk_raw,
+                reason,
+                is_dir: true,
+                file_len: 0,
+            });
+        } else {
+            rejected.push(json!({"path": display_path, "why": "没有可处理的普通文件"}));
+        }
+    }
 
-        let bytes: u64 = files.iter().map(|(_, b)| *b).sum();
-        let risk = if is_user_choice_caution_path(&path) {
+    // 并发测算所有 AI 推荐目录体积与文件数（零 PathBuf 堆分配 + 1.2s 单项预算），避免几十条推荐卡死对话气泡末尾
+    let measured: std::sync::Mutex<Vec<(usize, u64, u64)>> = std::sync::Mutex::new(Vec::new());
+    let cursor = std::sync::atomic::AtomicUsize::new(0);
+    let workers = pending.len().clamp(1, 6);
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            let (pending, matcher, sync, measured, cursor) =
+                (&pending, &matcher, &sync, &measured, &cursor);
+            s.spawn(move || loop {
+                let i = cursor.fetch_add(1, Ordering::Relaxed);
+                if i >= pending.len() {
+                    break;
+                }
+                let item = &pending[i];
+                let (fc, bytes) = if item.is_dir {
+                    let guard = |ep: &Path| !agent_descendant_allowed_fast(ep);
+                    count_files_with_matcher_budget(
+                        Path::new(&item.path),
+                        8,
+                        matcher,
+                        sync,
+                        80_000,
+                        Duration::from_millis(1200),
+                        Some(&guard),
+                    )
+                } else {
+                    (1, item.file_len)
+                };
+                measured.lock().unwrap_or_else(|e| e.into_inner()).push((i, fc, bytes));
+            });
+        }
+    });
+    let mut results = measured.into_inner().unwrap_or_else(|e| e.into_inner());
+    results.sort_by_key(|(idx, _, _)| *idx);
+    for (idx, file_count, bytes) in results {
+        let item = &pending[idx];
+        if file_count == 0 {
+            rejected.push(json!({"path": item.display_path, "why": "没有可处理的普通文件"}));
+            continue;
+        }
+        let risk = if is_user_choice_caution_path(&item.path) || exec::is_chat_db_path_str(&item.path) {
             "caution"
         } else {
-            match risk_raw {
+            match item.risk_raw.as_str() {
                 "safe" => "safe",
                 "suggest" => "suggest",
                 _ => "caution",
             }
         };
-        let norm_new = path.to_lowercase();
-        if out.iter().any(|x| x.path.to_lowercase() == norm_new) {
-            continue;
-        }
         added += 1;
         out.push(Proposal {
             id: format!("agent_{}", &random_token_hex()[..12]),
-            name,
-            path,
+            name: item.name.clone(),
+            path: item.path.clone(),
             tot: fmt_size(bytes),
             mb: to_mb(bytes),
-            files: files.len() as u64,
+            files: file_count,
             risk: risk.to_string(),
-            why: if reason.is_empty() {
+            why: if item.reason.is_empty() {
                 "AI 推荐 · 请核对路径后按需清理".into()
             } else {
-                format!("AI 推荐 · {}", reason)
+                format!("AI 推荐 · {}", item.reason)
             },
         });
     }
@@ -1172,16 +1384,20 @@ fn merge_sse_tool_call(tool_acc: &mut Vec<AccToolCall>, tc: &Value) {
     }
 }
 
+const MAX_REASONING_BYTES: usize = 512 * 1024;
+
 fn process_sse_line<F>(
     line: &str,
     content: &mut String,
+    reasoning: &mut String,
     tool_acc: &mut Vec<AccToolCall>,
     stream_done: &mut bool,
     saw_finish: &mut bool,
-    on_delta: &mut F,
+    sent_thinking: &mut bool,
+    on_event: &mut F,
 ) -> Result<(), String>
 where
-    F: FnMut(&str),
+    F: FnMut(&str, &str),
 {
     let trimmed = line.trim();
     if trimmed.is_empty() || !trimmed.starts_with("data:") {
@@ -1216,10 +1432,25 @@ where
     let Some(delta) = choice0.and_then(|c| c.get("delta")) else {
         return Ok(());
     };
+    if let Some(r_piece) = delta
+        .get("reasoning_content")
+        .or_else(|| delta.get("reasoning"))
+        .and_then(|c| c.as_str())
+    {
+        if !r_piece.is_empty() {
+            if reasoning.len().saturating_add(r_piece.len()) <= MAX_REASONING_BYTES {
+                reasoning.push_str(r_piece);
+            }
+            if content.is_empty() && !*sent_thinking {
+                *sent_thinking = true;
+                on_event("status", "AI 正在深度思考，核对哪些放心删…");
+            }
+        }
+    }
     if let Some(piece) = delta.get("content").and_then(|c| c.as_str()) {
         if !piece.is_empty() {
             content.push_str(piece);
-            on_delta(piece);
+            on_event("delta", piece);
         }
     }
     if let Some(tcs) = delta.get("tool_calls").and_then(|t| t.as_array()) {
@@ -1233,10 +1464,10 @@ where
 async fn read_turn_response<F>(
     resp: reqwest::Response,
     cancel: &AtomicBool,
-    on_delta: &mut F,
-) -> Result<(String, Vec<Value>), String>
+    on_event: &mut F,
+) -> Result<(String, String, Vec<Value>), String>
 where
-    F: FnMut(&str),
+    F: FnMut(&str, &str),
 {
     let is_sse = resp
         .headers()
@@ -1271,13 +1502,21 @@ where
             return Err("模型响应缺少有效的 choices 内容".into());
         };
         let msg = choice0.get("message").cloned().unwrap_or(json!({}));
+        let reasoning = msg
+            .get("reasoning_content")
+            .or_else(|| msg.get("reasoning"))
+            .and_then(|c| c.as_str())
+            .unwrap_or("")
+            .chars()
+            .take(MAX_REASONING_BYTES)
+            .collect::<String>();
         let content = msg
             .get("content")
             .and_then(|c| c.as_str())
             .unwrap_or("")
             .to_string();
         if !content.is_empty() {
-            on_delta(&content);
+            on_event("delta", &content);
         }
         let calls = msg
             .get("tool_calls")
@@ -1287,15 +1526,17 @@ where
             .into_iter()
             .take(MAX_TOOL_CALLS)
             .collect();
-        return Ok((content, calls));
+        return Ok((content, reasoning, calls));
     }
 
     let mut content = String::new();
+    let mut reasoning = String::new();
     let mut tool_acc: Vec<AccToolCall> = Vec::new();
     let mut buf: Vec<u8> = Vec::new();
     let mut stream = resp.bytes_stream();
     let mut stream_done = false;
     let mut saw_finish = false;
+    let mut sent_thinking = false;
     let mut total_bytes: usize = 0;
 
     while !stream_done {
@@ -1318,7 +1559,16 @@ where
         while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
             let line_bytes: Vec<u8> = buf.drain(..=pos).collect();
             let line = String::from_utf8_lossy(&line_bytes);
-            process_sse_line(&line, &mut content, &mut tool_acc, &mut stream_done, &mut saw_finish, on_delta)?;
+            process_sse_line(
+                &line,
+                &mut content,
+                &mut reasoning,
+                &mut tool_acc,
+                &mut stream_done,
+                &mut saw_finish,
+                &mut sent_thinking,
+                on_event,
+            )?;
             if stream_done {
                 break;
             }
@@ -1328,7 +1578,16 @@ where
     // 刷出 EOF 时没有末尾换行符的最后一行 data:
     if !stream_done && !buf.is_empty() {
         let tail = String::from_utf8_lossy(&buf);
-        process_sse_line(&tail, &mut content, &mut tool_acc, &mut stream_done, &mut saw_finish, on_delta)?;
+        process_sse_line(
+            &tail,
+            &mut content,
+            &mut reasoning,
+            &mut tool_acc,
+            &mut stream_done,
+            &mut saw_finish,
+            &mut sent_thinking,
+            on_event,
+        )?;
     }
 
     if cancel.load(Ordering::Relaxed) {
@@ -1354,7 +1613,7 @@ where
         })
         .collect();
 
-    Ok((content, calls))
+    Ok((content, reasoning, calls))
 }
 
 struct TempDirGuard(std::path::PathBuf);
@@ -1475,15 +1734,74 @@ fn system_cmd_exe() -> String {
     format!(r"{}\System32\cmd.exe", sys_root)
 }
 
+fn apps_json_compact(limit: usize, redact_on: bool) -> Value {
+    let apps: Vec<AppInfo> = win::installed_apps();
+    let list: Vec<Value> = apps
+        .iter()
+        .take(limit)
+        .map(|a| {
+            json!({
+                "id": a.id,
+                "name": a.name,
+                "size": a.size_text,
+                "drive": a.drive,
+                "canUninstall": a.can_uninstall,
+                "location": if redact_on { redact(&a.location) } else { a.location.clone() }
+            })
+        })
+        .collect();
+    json!({ "total": apps.len(), "top": list })
+}
+
+fn deep_scan_summary_compact(deep: &Option<DeepScanResult>, redact_on: bool) -> Value {
+    let Some(ds) = deep else {
+        return json!({});
+    };
+    let items: Vec<Value> = ds
+        .items
+        .iter()
+        .take(36)
+        .map(|it| {
+            json!({
+                "drive": it.drive,
+                "app": it.app_name,
+                "kind": it.kind,
+                "name": it.name,
+                "size": it.tot,
+                "risk": it.risk,
+                "readOnly": it.read_only,
+                "path": if redact_on { redact(&it.path) } else { it.path.clone() }
+            })
+        })
+        .collect();
+    json!({
+        "totalCleanable": format!("{:.2} GB", ds.total_cleanable_mb / 1024.0),
+        "safeCache": format!("{:.2} GB", ds.safe_cache_mb / 1024.0),
+        "chatMedia": format!("{:.2} GB", ds.chat_media_mb / 1024.0),
+        "bigFiles": format!("{:.2} GB", ds.big_files_mb / 1024.0),
+        "items": items
+    })
+}
+
 fn spawn_cli_stdin(
     bin: &Path,
     static_args: &[String],
     work_dir: &Path,
     prompt: &str,
     remove_claudecode: bool,
+    timeout_secs: u64,
     cancel: &AtomicBool,
 ) -> Result<(i32, String, String), String> {
-    spawn_cli_stdin_with_lines(bin, static_args, work_dir, prompt, remove_claudecode, cancel, None)
+    spawn_cli_stdin_with_lines(
+        bin,
+        static_args,
+        work_dir,
+        prompt,
+        remove_claudecode,
+        timeout_secs,
+        cancel,
+        None,
+    )
 }
 
 fn read_capped_lines<R: std::io::Read>(
@@ -1525,6 +1843,7 @@ fn spawn_cli_stdin_with_lines(
     work_dir: &Path,
     prompt: &str,
     remove_claudecode: bool,
+    timeout_secs: u64,
     cancel: &AtomicBool,
     on_stdout_line: Option<Box<dyn FnMut(&str) + Send>>,
 ) -> Result<(i32, String, String), String> {
@@ -1592,7 +1911,8 @@ fn spawn_cli_stdin_with_lines(
         })
     });
 
-    let deadline = std::time::Instant::now() + Duration::from_secs(180);
+    let eff_timeout = timeout_secs.clamp(30, 360);
+    let deadline = std::time::Instant::now() + Duration::from_secs(eff_timeout);
     let status = loop {
         if cancel.load(Ordering::Relaxed) {
             if let Some(ref j) = job {
@@ -1611,7 +1931,7 @@ fn spawn_cli_stdin_with_lines(
                     }
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err("本地命令行 AI 响应超时（超过 180 秒），请稍后重试".into());
+                    return Err(format!("CLI_TIMEOUT:{eff_timeout}"));
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
@@ -1767,11 +2087,310 @@ fn build_http_user_content(text: &str, data_urls: &[String]) -> Value {
     Value::Array(parts)
 }
 
+fn is_heavy_effort(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "xhigh" | "max" | "ultra" | "persistent"
+    )
+}
+
+fn format_cli_timeout_err(err: String, heavy_effort: bool) -> String {
+    if let Some(secs) = err.strip_prefix("CLI_TIMEOUT:") {
+        if heavy_effort {
+            format!(
+                "本地命令行 AI 深度推理耗时过长（已超 {secs} 秒）。建议在上方将推理强度调至「中」或「高」（通常 15～35 秒即可响应）后再重试。"
+            )
+        } else {
+            format!("本地命令行 AI 响应超时（超过 {secs} 秒），请稍后重试或调低推理强度。")
+        }
+    } else {
+        err
+    }
+}
+
 fn is_safe_effort(raw: &str) -> bool {
     matches!(
         raw.trim().to_ascii_lowercase().as_str(),
         "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent"
     )
+}
+
+/// 清洗 CLI 输出中的 ANSI 颜色/光标转义码，避免污染 Markdown 正文或破坏 JSON 代码块解析
+fn strip_ansi(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == 0x1B {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+                i += 2;
+                while i < bytes.len() {
+                    let b = bytes[i];
+                    i += 1;
+                    if (0x40..=0x7E).contains(&b) {
+                        break;
+                    }
+                }
+                continue;
+            }
+            if i + 1 < bytes.len() && bytes[i + 1] == b']' {
+                i += 2;
+                while i < bytes.len() {
+                    if bytes[i] == 0x07 {
+                        i += 1;
+                        break;
+                    }
+                    if bytes[i] == 0x1B && i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if bytes[i] != b'\r' {
+            out.push(bytes[i]);
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+/// 从 CLI stderr 中优先提取尾部真正的 ERROR/失败行（避免被开头 500 字启动警告淹没）
+fn extract_cli_error_hint(stderr: &str) -> String {
+    let cleaned = strip_ansi(stderr);
+    let lines: Vec<&str> = cleaned
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    let mut key_lines: Vec<&str> = Vec::new();
+    for line in lines.iter().rev() {
+        let low = line.to_ascii_lowercase();
+        let is_err = low.starts_with("error")
+            || low.contains("error:")
+            || low.starts_with("fatal")
+            || low.contains("quota exceeded")
+            || low.contains("unauthorized")
+            || low.contains("forbidden")
+            || low.contains("invalid")
+            || low.contains("unknown option")
+            || low.contains("unexpected argument")
+            || low.contains("unrecognized")
+            || low.contains("not logged in")
+            || low.contains("connection refused")
+            || low.contains("econnrefused")
+            || low.contains("model not found")
+            || low.contains("does not exist")
+            || low.contains("rate limit")
+            || low.contains("401")
+            || low.contains("403")
+            || low.contains("429");
+        if is_err && !key_lines.contains(line) {
+            key_lines.push(*line);
+            if key_lines.len() >= 2 {
+                break;
+            }
+        }
+    }
+    if !key_lines.is_empty() {
+        key_lines.reverse();
+        return key_lines.join(" | ").chars().take(260).collect();
+    }
+    // 无显式 ERROR 关键词时取最后几行非空输出（通常才是真正退出原因）
+    let mut tail: Vec<&str> = Vec::new();
+    let mut total_chars = 0usize;
+    for line in lines.iter().rev() {
+        if tail.contains(line) {
+            continue;
+        }
+        let len = line.chars().count();
+        if !tail.is_empty() && total_chars + len + 3 > 260 {
+            break;
+        }
+        tail.push(*line);
+        total_chars += len + 3;
+    }
+    tail.reverse();
+    tail.join(" | ").chars().take(260).collect()
+}
+
+fn preferred_model_for_provider(st: &Settings, provider_id: &str) -> String {
+    let m = st.model.trim();
+    if m.is_empty() {
+        return String::new();
+    }
+    if st.mode == provider_id {
+        return m.to_string();
+    }
+    if st.mode == "auto" && agents::is_model_compatible_in_auto(provider_id, m) {
+        return m.to_string();
+    }
+    String::new()
+}
+
+fn http_endpoint_rejects_effort(base_url: &str) -> bool {
+    let low = base_url.to_ascii_lowercase();
+    low.contains("volces.com")
+        || low.contains("ark.")
+        || low.contains("bigmodel.cn")
+        || low.contains("minimaxi.com")
+        || low.contains("moonshot.cn")
+        || low.contains("api.deepseek.com")
+}
+
+fn normalize_http_effort(provider_id: &str, base_url: &str, raw_effort: &str) -> Option<String> {
+    let eff = raw_effort.trim().to_ascii_lowercase();
+    if eff.is_empty() || eff == "off" || eff == "none" {
+        return None;
+    }
+    if http_endpoint_rejects_effort(base_url) {
+        return None;
+    }
+    let low_url = base_url.to_ascii_lowercase();
+    let allow_extended = matches!(provider_id, "magpie" | "ccswitch") || low_url.contains("openrouter.ai");
+    let mapped = match eff.as_str() {
+        "minimal" => "low",
+        "low" => "low",
+        "medium" => "medium",
+        "high" => "high",
+        "xhigh" | "max" | "ultra" | "persistent" => {
+            if allow_extended {
+                eff.as_str()
+            } else {
+                "high"
+            }
+        }
+        _ => return None,
+    };
+    Some(mapped.to_string())
+}
+
+fn is_tools_unsupported_http_error(status: u16, body: &str) -> bool {
+    if !matches!(status, 400 | 404 | 422 | 501) {
+        return false;
+    }
+    let low = body.to_ascii_lowercase();
+    (low.contains("tool") || low.contains("function"))
+        && (low.contains("not support")
+            || low.contains("unsupported")
+            || low.contains("does not support")
+            || low.contains("not allowed")
+            || low.contains("not available")
+            || low.contains("invalid")
+            || low.contains("unrecognized"))
+}
+
+fn parse_codex_json_output(stdout: &str) -> (String, String) {
+    let mut last_msg = String::new();
+    let mut last_err = String::new();
+    for line in stdout.lines() {
+        let t = line.trim();
+        if !t.starts_with('{') {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(t) else {
+            continue;
+        };
+        match v.get("type").and_then(|s| s.as_str()).unwrap_or("") {
+            "item.completed" => {
+                if let Some(item) = v.get("item") {
+                    if item.get("type").and_then(|s| s.as_str()) == Some("agent_message") {
+                        if let Some(txt) = item.get("text").and_then(|s| s.as_str()) {
+                            if !txt.trim().is_empty() {
+                                last_msg = txt.trim().to_string();
+                            }
+                        }
+                    }
+                }
+            }
+            "turn.failed" => {
+                if let Some(msg) = v
+                    .get("error")
+                    .and_then(|e| e.get("message"))
+                    .and_then(|s| s.as_str())
+                {
+                    if !msg.trim().is_empty() {
+                        last_err = msg.trim().to_string();
+                    }
+                }
+            }
+            "error" => {
+                if let Some(msg) = v.get("message").and_then(|s| s.as_str()) {
+                    if !msg.trim().is_empty() {
+                        last_err = msg.trim().to_string();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (last_msg, last_err)
+}
+
+#[derive(Default)]
+struct CodexLiveEmitter {
+    heavy: bool,
+    sent_turn: bool,
+    sent_thinking: bool,
+    sent_done_msg: bool,
+}
+
+impl CodexLiveEmitter {
+    fn new(heavy: bool) -> Self {
+        Self {
+            heavy,
+            ..Self::default()
+        }
+    }
+
+    fn feed_line(&mut self, line: &str) -> Vec<(&'static str, String)> {
+        let mut out = Vec::new();
+        let t = line.trim();
+        if !t.starts_with('{') {
+            return out;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(t) else {
+            return out;
+        };
+        match v.get("type").and_then(|s| s.as_str()).unwrap_or("") {
+            "turn.started" => {
+                if !self.sent_turn {
+                    self.sent_turn = true;
+                    out.push((
+                        "status",
+                        if self.heavy {
+                            "当前为高深度推理档位，Codex 正在分析（可调至「中/高」加速）…".into()
+                        } else {
+                            "Codex 正在分析哪些能放心删、哪些别碰…".into()
+                        },
+                    ));
+                }
+            }
+            "item.started" | "item.completed" => {
+                let kind = v
+                    .get("item")
+                    .and_then(|it| it.get("type"))
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("");
+                if kind == "reasoning" && !self.sent_thinking {
+                    self.sent_thinking = true;
+                    out.push(("status", "AI 正在深度思考，核对哪些放心删…".into()));
+                } else if kind == "agent_message" && !self.sent_done_msg {
+                    self.sent_done_msg = true;
+                    out.push(("status", "正在整理左侧推荐清单…".into()));
+                }
+            }
+            _ => {}
+        }
+        out
+    }
 }
 
 async fn run_codex_readonly(
@@ -1781,6 +2400,7 @@ async fn run_codex_readonly(
     preferred_effort: String,
     images: Vec<(&'static str, Vec<u8>)>,
     cancel: Arc<AtomicBool>,
+    live_tx: Option<tokio::sync::mpsc::UnboundedSender<(&'static str, String)>>,
 ) -> Result<String, String> {
     tokio::task::spawn_blocking(move || {
         use std::io::Write;
@@ -1789,33 +2409,7 @@ async fn run_codex_readonly(
         std::fs::create_dir(&work_dir).map_err(|e| format!("创建只读工作目录失败：{e}"))?;
         let _guard = TempDirGuard(work_dir.clone());
         let out_file = work_dir.join("last-msg.txt");
-        // 使用相对工作目录路径，彻底免疫 Windows 用户名含 & % ! ^ 时 .cmd 参数拒绝的问题
-        let mut args = vec![
-            "exec".into(),
-            "--sandbox".into(),
-            "read-only".into(),
-            "--skip-git-repo-check".into(),
-            "--ephemeral".into(),
-            "--color".into(),
-            "never".into(),
-            "-C".into(),
-            ".".into(),
-            "-o".into(),
-            "last-msg.txt".into(),
-        ];
-        if is_safe_cli_model_id(&preferred_model) {
-            args.push("-m".into());
-            args.push(preferred_model.trim().to_string());
-        }
-        if is_safe_effort(&preferred_effort) {
-            let eff_low = preferred_effort.trim().to_ascii_lowercase();
-            let eff = match eff_low.as_str() {
-                "none" | "minimal" => "low",
-                other => other,
-            };
-            args.push("-c".into());
-            args.push(format!("model_reasoning_effort={eff}"));
-        }
+        let mut img_names: Vec<String> = Vec::new();
         for (idx, (ext, bytes)) in images.into_iter().take(MAX_IMAGES_PER_MSG).enumerate() {
             let fname = format!("shot_{idx}.{ext}");
             let img_path = work_dir.join(&fname);
@@ -1825,19 +2419,129 @@ async fn run_codex_readonly(
                 .open(&img_path)
                 .map_err(|e| format!("写入临时截图失败：{e}"))?;
             f.write_all(&bytes).map_err(|e| format!("写入临时截图失败：{e}"))?;
-            args.push("-i".into());
-            args.push(fname);
+            img_names.push(fname);
         }
-        args.push("-".into());
-        let (code, stdout, stderr) = spawn_cli_stdin(&bin, &args, &work_dir, &prompt, false, &cancel)?;
+
+        // 若未显式指定推理强度，也检查 ~/.codex/config.toml 里的默认强度（如 ultra/xhigh），防止被 180s 误杀
+        let effective_effort = if !preferred_effort.trim().is_empty() {
+            preferred_effort.trim().to_ascii_lowercase()
+        } else {
+            agents::codex_configured_prefs().1
+        };
+        let heavy = is_heavy_effort(&effective_effort);
+        let timeout_secs = if heavy { 300 } else { 180 };
+
+        let build_args = |disable_hooks: bool, use_json: bool| -> Vec<String> {
+            // 使用相对工作目录路径，彻底免疫 Windows 用户名含 & % ! ^ 时 .cmd 参数拒绝的问题
+            let mut args = vec![
+                "exec".into(),
+                "--sandbox".into(),
+                "read-only".into(),
+                "--skip-git-repo-check".into(),
+                "--ephemeral".into(),
+                "--color".into(),
+                "never".into(),
+                "-C".into(),
+                ".".into(),
+                "-o".into(),
+                "last-msg.txt".into(),
+            ];
+            if disable_hooks {
+                args.push("--disable".into());
+                args.push("hooks".into());
+            }
+            if use_json {
+                args.push("--json".into());
+            }
+            if is_safe_cli_model_id(&preferred_model) {
+                args.push("-m".into());
+                args.push(preferred_model.trim().to_string());
+            }
+            if is_safe_effort(&preferred_effort) {
+                let eff_low = preferred_effort.trim().to_ascii_lowercase();
+                let eff = match eff_low.as_str() {
+                    "none" | "minimal" => "low",
+                    other => other,
+                };
+                args.push("-c".into());
+                args.push(format!("model_reasoning_effort={eff}"));
+            }
+            for fname in &img_names {
+                args.push("-i".into());
+                args.push(fname.clone());
+            }
+            args.push("-".into());
+            args
+        };
+
+        let run_once = |disable_hooks: bool, use_json: bool| -> Result<(i32, String, String), String> {
+            let args = build_args(disable_hooks, use_json);
+            let on_line: Option<Box<dyn FnMut(&str) + Send>> = if use_json {
+                live_tx.clone().map(|tx| {
+                    let mut emitter = CodexLiveEmitter::new(heavy);
+                    let cb: Box<dyn FnMut(&str) + Send> = Box::new(move |line: &str| {
+                        for ev in emitter.feed_line(line) {
+                            let _ = tx.send(ev);
+                        }
+                    });
+                    cb
+                })
+            } else {
+                None
+            };
+            spawn_cli_stdin_with_lines(&bin, &args, &work_dir, &prompt, false, timeout_secs, &cancel, on_line)
+                .map_err(|e| format_cli_timeout_err(e, heavy))
+        };
+
+        let mut used_json = true;
+        let (mut code, mut stdout, mut stderr) = run_once(true, true)?;
+        if code != 0 {
+            let err_low = stderr.to_ascii_lowercase();
+            let flag_rejected = err_low.contains("unexpected argument")
+                || err_low.contains("unknown option")
+                || err_low.contains("unrecognized")
+                || err_low.contains("unknown feature");
+            if flag_rejected && (err_low.contains("disable") || err_low.contains("hooks")) {
+                let _ = std::fs::remove_file(&out_file);
+                let retry = run_once(false, true)?;
+                code = retry.0;
+                stdout = retry.1;
+                stderr = retry.2;
+            }
+            if code != 0 {
+                let err_low2 = stderr.to_ascii_lowercase();
+                if (err_low2.contains("unexpected argument") || err_low2.contains("unknown option"))
+                    && err_low2.contains("json")
+                {
+                    let _ = std::fs::remove_file(&out_file);
+                    used_json = false;
+                    let retry = run_once(false, false)?;
+                    code = retry.0;
+                    stdout = retry.1;
+                    stderr = retry.2;
+                }
+            }
+        }
+
+        let (json_msg, json_err) = if used_json {
+            parse_codex_json_output(&stdout)
+        } else {
+            (String::new(), String::new())
+        };
         let saved = std::fs::read_to_string(&out_file).unwrap_or_default();
         let text = if !saved.trim().is_empty() {
-            saved.trim().to_string()
+            strip_ansi(&saved).trim().to_string()
+        } else if !json_msg.is_empty() {
+            strip_ansi(&json_msg).trim().to_string()
         } else {
-            stdout.trim().to_string()
+            strip_ansi(&stdout).trim().to_string()
         };
         if code != 0 {
-            let hint = stderr.trim().chars().take(240).collect::<String>();
+            let hint = if !json_err.is_empty() {
+                json_err.chars().take(260).collect::<String>()
+            } else {
+                extract_cli_error_hint(&stderr)
+            };
             return Err(if hint.is_empty() {
                 format!("Codex CLI 执行异常（退出码 {code}），请确认本机已完成登录并重试")
             } else {
@@ -1862,34 +2566,83 @@ async fn run_claude_readonly(
         let work_dir = base_dir.join(format!("cleaner-ai-ro-{}", random_token_hex()));
         std::fs::create_dir(&work_dir).map_err(|e| format!("创建只读工作目录失败：{e}"))?;
         let _guard = TempDirGuard(work_dir.clone());
-        let mut args = vec![
-            "-p".into(),
-            "--output-format".into(),
-            "text".into(),
-            "--tools".into(),
-            String::new(),
-            "--permission-mode".into(),
-            "plan".into(),
-            "--no-session-persistence".into(),
-        ];
-        if is_safe_cli_model_id(&preferred_model) {
-            args.push("--model".into());
-            args.push(preferred_model.trim().to_string());
-        }
-        if is_safe_effort(&preferred_effort) {
+        let model_low = preferred_model.trim().to_ascii_lowercase();
+        let is_haiku = model_low.contains("haiku");
+        let is_opus = model_low.contains("opus");
+        let mapped_effort = if !is_haiku && is_safe_effort(&preferred_effort) {
             let eff_low = preferred_effort.trim().to_ascii_lowercase();
             let eff = match eff_low.as_str() {
                 "none" | "minimal" => "low",
-                "ultra" | "persistent" => "max",
-                other => other,
+                "low" => "low",
+                "medium" => "medium",
+                "high" => "high",
+                "xhigh" | "max" | "ultra" | "persistent" => {
+                    if is_opus {
+                        "max"
+                    } else {
+                        "high"
+                    }
+                }
+                _ => "medium",
             };
-            args.push("--effort".into());
-            args.push(eff.to_string());
+            Some(eff.to_string())
+        } else {
+            None
+        };
+        let build_args = |with_effort: bool| -> Vec<String> {
+            let mut args = vec![
+                "-p".into(),
+                "--output-format".into(),
+                "text".into(),
+                "--tools".into(),
+                String::new(),
+                "--permission-mode".into(),
+                "plan".into(),
+                "--no-session-persistence".into(),
+            ];
+            if is_safe_cli_model_id(&preferred_model) {
+                args.push("--model".into());
+                args.push(preferred_model.trim().to_string());
+            }
+            if with_effort {
+                if let Some(ref eff) = mapped_effort {
+                    args.push("--effort".into());
+                    args.push(eff.clone());
+                }
+            }
+            args
+        };
+        let heavy = is_heavy_effort(&preferred_effort);
+        let timeout_secs = if heavy { 300 } else { 180 };
+        let (mut code, mut stdout, mut stderr) =
+            spawn_cli_stdin(&bin, &build_args(true), &work_dir, &prompt, true, timeout_secs, &cancel)
+                .map_err(|e| format_cli_timeout_err(e, heavy))?;
+        // 兼容旧版 Claude Code 或非 Opus 模型不支持 --effort 参数的情况，自动降级重试一次
+        if code != 0 && mapped_effort.is_some() {
+            let err_low = stderr.to_ascii_lowercase();
+            if err_low.contains("effort")
+                || err_low.contains("unknown option")
+                || err_low.contains("unexpected argument")
+                || err_low.contains("unrecognized")
+            {
+                let retry = spawn_cli_stdin(
+                    &bin,
+                    &build_args(false),
+                    &work_dir,
+                    &prompt,
+                    true,
+                    timeout_secs,
+                    &cancel,
+                )
+                .map_err(|e| format_cli_timeout_err(e, heavy))?;
+                code = retry.0;
+                stdout = retry.1;
+                stderr = retry.2;
+            }
         }
-        let (code, stdout, stderr) = spawn_cli_stdin(&bin, &args, &work_dir, &prompt, true, &cancel)?;
-        let text = stdout.trim().to_string();
+        let text = strip_ansi(&stdout).trim().to_string();
         if code != 0 {
-            let hint = stderr.trim().chars().take(240).collect::<String>();
+            let hint = extract_cli_error_hint(&stderr);
             return Err(if hint.is_empty() {
                 format!("Claude Code 执行异常（退出码 {code}），请确认本机已完成登录并重试")
             } else {
@@ -2057,10 +2810,14 @@ async fn run_agy_readonly(
                 .open(&ro_settings)
                 .map_err(|e| format!("写入 Antigravity 只读配置失败：{e}"))?;
             f.write_all(
-                br#"{"permissions":{"deny":["command(*)","write_file(*)","edit_file(*)"]}}"#,
+                br#"{"permissions":{"deny":["command(*)","write_file(*)"]}}"#,
             )
             .map_err(|e| format!("写入 Antigravity 只读配置失败：{e}"))?;
         }
+        let (resolved_model, resolved_effort) =
+            agents::resolve_agy_model_for_run(&bin, &preferred_model, &preferred_effort);
+        let heavy = is_heavy_effort(&resolved_effort) || is_heavy_effort(&preferred_effort);
+        let timeout_secs: u64 = if heavy { 300 } else { 180 };
         let mut args = vec![
             "--input-format".into(),
             "stream-json".into(),
@@ -2069,12 +2826,10 @@ async fn run_agy_readonly(
             "--disable-slash-commands".into(),
             "--sandbox".into(),
             "--print-timeout".into(),
-            "180s".into(),
+            format!("{timeout_secs}s"),
             "--settings".into(),
             "agy-ro.json".into(),
         ];
-        let (resolved_model, resolved_effort) =
-            agents::resolve_agy_model_for_run(&bin, &preferred_model, &preferred_effort);
         if is_safe_cli_model_id(&resolved_model) {
             args.push("--model".into());
             args.push(resolved_model);
@@ -2102,18 +2857,30 @@ async fn run_agy_readonly(
             });
             cb
         });
-        let (code, stdout, stderr) =
-            spawn_cli_stdin_with_lines(&bin, &args, &work_dir, &ndjson, false, &cancel, on_line)?;
+        let (code, stdout, stderr) = spawn_cli_stdin_with_lines(
+            &bin,
+            &args,
+            &work_dir,
+            &ndjson,
+            false,
+            timeout_secs + 12,
+            &cancel,
+            on_line,
+        )
+        .map_err(|e| format_cli_timeout_err(e, heavy))?;
         let parsed = parse_agy_stream_json(&stdout);
         match parsed {
             Ok(text) if !text.is_empty() => Ok(text),
+            Ok(_) if stdout.contains("\"print_timeout\"") || stderr.contains("print timeout") => {
+                Err(format_cli_timeout_err(format!("CLI_TIMEOUT:{timeout_secs}"), heavy))
+            }
             Ok(_) if code == 0 => Ok(String::new()),
             Err(e) => Err(format!(
                 "Antigravity CLI 返回错误：{}",
                 e.chars().take(240).collect::<String>()
             )),
             Ok(_) => {
-                let hint = stderr.trim().chars().take(240).collect::<String>();
+                let hint = extract_cli_error_hint(&stderr);
                 Err(if hint.is_empty() {
                     format!("Antigravity CLI 执行异常（退出码 {code}），请先在终端执行 agy login 确认已登录")
                 } else {
@@ -2130,6 +2897,7 @@ async fn run_opencode_readonly(
     bin: std::path::PathBuf,
     prompt: String,
     preferred_model: String,
+    preferred_effort: String,
     cancel: Arc<AtomicBool>,
 ) -> Result<String, String> {
     tokio::task::spawn_blocking(move || {
@@ -2138,28 +2906,52 @@ async fn run_opencode_readonly(
         let work_dir = base_dir.join(format!("cleaner-ai-ro-{}", random_token_hex()));
         std::fs::create_dir(&work_dir).map_err(|e| format!("创建只读工作目录失败：{e}"))?;
         let _guard = TempDirGuard(work_dir.clone());
-        // 在隔离临时工作目录放置严格只读权限配置，禁止 OpenCode 执行命令或修改文件
+        // 在隔离临时工作目录放置严格只读权限配置，禁止 OpenCode 执行命令或修改文件（优先 V2 schema，若 V1 报错自动切换）
         let cfg_path = work_dir.join("opencode.jsonc");
-        {
+        let write_cfg = |bytes: &[u8]| -> Result<(), String> {
             let mut f = std::fs::OpenOptions::new()
                 .write(true)
-                .create_new(true)
+                .create(true)
+                .truncate(true)
                 .open(&cfg_path)
                 .map_err(|e| format!("写入 OpenCode 只读配置失败：{e}"))?;
-            f.write_all(
-                br#"{"permissions":[{"action":"edit","resource":"*","effect":"deny"},{"action":"write","resource":"*","effect":"deny"},{"action":"shell","resource":"*","effect":"deny"},{"action":"bash","resource":"*","effect":"deny"}]}"#,
-            )
-            .map_err(|e| format!("写入 OpenCode 只读配置失败：{e}"))?;
-        }
+            f.write_all(bytes)
+                .map_err(|e| format!("写入 OpenCode 只读配置失败：{e}"))
+        };
+        write_cfg(
+            br#"{"permissions":[{"action":"edit","resource":"*","effect":"deny"},{"action":"write","resource":"*","effect":"deny"},{"action":"shell","resource":"*","effect":"deny"},{"action":"bash","resource":"*","effect":"deny"}]}"#,
+        )?;
         let mut args = vec!["run".into(), "--agent".into(), "plan".into()];
         if is_safe_cli_model_id(&preferred_model) {
             args.push("--model".into());
             args.push(preferred_model.trim().to_string());
         }
-        let (code, stdout, stderr) = spawn_cli_stdin(&bin, &args, &work_dir, &prompt, false, &cancel)?;
-        let text = stdout.trim().to_string();
+        let heavy = is_heavy_effort(&preferred_effort);
+        let timeout_secs = if heavy { 300 } else { 180 };
+        let (mut code, mut stdout, mut stderr) =
+            spawn_cli_stdin(&bin, &args, &work_dir, &prompt, false, timeout_secs, &cancel)
+                .map_err(|e| format_cli_timeout_err(e, heavy))?;
         if code != 0 {
-            let hint = stderr.trim().chars().take(240).collect::<String>();
+            let err_low = stderr.to_ascii_lowercase();
+            if err_low.contains("permission")
+                || err_low.contains("schema")
+                || err_low.contains("opencode.json")
+                || err_low.contains("config")
+                || err_low.contains("unrecognized key")
+            {
+                let _ = write_cfg(
+                    br#"{"permission":{"edit":"deny","write":"deny","bash":"deny","webfetch":"deny"}}"#,
+                );
+                let retry = spawn_cli_stdin(&bin, &args, &work_dir, &prompt, false, timeout_secs, &cancel)
+                    .map_err(|e| format_cli_timeout_err(e, heavy))?;
+                code = retry.0;
+                stdout = retry.1;
+                stderr = retry.2;
+            }
+        }
+        let text = strip_ansi(&stdout).trim().to_string();
+        if code != 0 {
+            let hint = extract_cli_error_hint(&stderr);
             return Err(if hint.is_empty() {
                 format!("OpenCode CLI 执行异常（退出码 {code}），请确认已在 OpenCode 内配置模型并重试")
             } else {
@@ -2182,11 +2974,40 @@ async fn run_workbuddy_readonly(
         let work_dir = base_dir.join(format!("cleaner-ai-ro-{}", random_token_hex()));
         std::fs::create_dir(&work_dir).map_err(|e| format!("创建只读工作目录失败：{e}"))?;
         let _guard = TempDirGuard(work_dir.clone());
-        let args = vec!["-p".into(), "--tools".into(), String::new()];
-        let (code, stdout, stderr) = spawn_cli_stdin(&bin, &args, &work_dir, &prompt, false, &cancel)?;
-        let text = stdout.trim().to_string();
+        // 严守 AI 只读底线：绝不回退到无权限/工具约束的裸 `-p` 模式
+        let arg_variants: [Vec<String>; 2] = [
+            vec![
+                "-p".into(),
+                "--permission-mode".into(),
+                "plan".into(),
+                "--tools".into(),
+                String::new(),
+            ],
+            vec!["-p".into(), "--permission-mode".into(), "plan".into()],
+        ];
+        let mut last_res = (1, String::new(), String::new());
+        for (idx, args) in arg_variants.iter().enumerate() {
+            let res = spawn_cli_stdin(&bin, args, &work_dir, &prompt, false, 180, &cancel)
+                .map_err(|e| format_cli_timeout_err(e, false))?;
+            if res.0 == 0 {
+                last_res = res;
+                break;
+            }
+            let err_low = res.2.to_ascii_lowercase();
+            let flag_err = err_low.contains("unknown option")
+                || err_low.contains("unexpected argument")
+                || err_low.contains("unrecognized")
+                || err_low.contains("--tools")
+                || err_low.contains("--permission-mode");
+            last_res = res;
+            if !flag_err || idx + 1 >= arg_variants.len() {
+                break;
+            }
+        }
+        let (code, stdout, stderr) = last_res;
+        let text = strip_ansi(&stdout).trim().to_string();
         if code != 0 {
-            let hint = stderr.trim().chars().take(240).collect::<String>();
+            let hint = extract_cli_error_hint(&stderr);
             return Err(if hint.is_empty() {
                 format!("WorkBuddy / CodeBuddy CLI 执行异常（退出码 {code}），请确认本机已完成登录并重试")
             } else {
@@ -2200,7 +3021,54 @@ async fn run_workbuddy_readonly(
 }
 
 fn extract_first_win_path(text: &str) -> Option<String> {
-    for token in text.split(['"', '\'', '「', '」', '（', '）', '(', ')', '\n', '\r', '\t']) {
+    // 先按成对引号/括号/换行分段（保留带空格路径如 C:\Program Files\Foo），再回退按空白与中文标点拆分（兼容「帮我看看 D:\MyCache 能不能删」）
+    for token in text.split([
+        '"', '\'', '`', '“', '”', '‘', '’', '「', '」', '【', '】', '（', '）', '(', ')', '\n', '\r',
+        '\t',
+    ]) {
+        let t = token
+            .trim()
+            .trim_end_matches(['，', '。', '？', '?', '！', '!', '、', ';', '；']);
+        if t.len() >= 4 {
+            let b = t.as_bytes();
+            if b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/') {
+                if let Ok(clean) = validate_local_abs_path(t) {
+                    if !clean.contains('?') && !clean.contains('？') && std::path::Path::new(&clean).exists() {
+                        return Some(clean);
+                    }
+                }
+            }
+        }
+    }
+    for token in text.split(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '"' | '\''
+                    | '`'
+                    | '“'
+                    | '”'
+                    | '‘'
+                    | '’'
+                    | '「'
+                    | '」'
+                    | '【'
+                    | '】'
+                    | '（'
+                    | '）'
+                    | '('
+                    | ')'
+                    | '，'
+                    | '。'
+                    | '？'
+                    | '?'
+                    | '！'
+                    | '!'
+                    | '、'
+                    | '；'
+                    | ';'
+            )
+    }) {
         let t = token.trim();
         if t.len() >= 4 {
             let b = t.as_bytes();
@@ -2245,7 +3113,14 @@ fn classify_cli_query_intent(latest_user_msg: &str) -> (bool, bool, Option<Strin
         || low.contains("大文件")
         || low.contains("深度")
         || low.contains("c盘")
-        || low.contains("c 盘");
+        || low.contains("c 盘")
+        || low.contains("微信")
+        || low.contains("qq")
+        || low.contains("飞书")
+        || low.contains("企微")
+        || low.contains("企业微信")
+        || low.contains("钉钉")
+        || low.contains("聊天");
     (true, wants_deep_hotspots, focused_path)
 }
 
@@ -2266,45 +3141,117 @@ fn build_cli_prompt(
         .unwrap_or("");
     let (need_full_scans, need_hotspots, focused_dir) = classify_cli_query_intent(latest_user);
 
-    if need_full_scans && scan_slot.is_none() {
-        let fresh = scan::run_scan_with_rules(
-            &|_, _, _| {},
-            st.scan_big_files,
-            st.whitelist.clone(),
-            st.custom_rules.clone(),
-        );
+    let need_run_scan = need_full_scans && scan_slot.is_none();
+    let need_run_deep = need_full_scans && need_hotspots && deep_slot.is_none();
+
+    let mut fresh_scan: Option<ScanResult> = None;
+    let mut fresh_deep: Option<DeepScanResult> = None;
+    let mut hotspots_val: Option<Value> = None;
+    let mut focused_val: Option<Value> = None;
+    let mut apps_val: Value = Value::Null;
+    let mut startup_val: Value = Value::Null;
+    let mut disks_val: Value = Value::Null;
+
+    let low_q = latest_user.to_lowercase();
+    let wants_startup = low_q.contains("开机")
+        || low_q.contains("启动")
+        || low_q.contains("自启")
+        || low_q.contains("后台")
+        || low_q.contains("卡顿");
+    let h_apps_needed = !low_q.contains("开机启动项");
+
+    // 并行采集只读快照（快扫 / 深度雷达 / 目录热点 / 按需软件列表与启动项），大幅压缩无用上下文加速推理
+    std::thread::scope(|s| {
+        let h_scan = if need_run_scan {
+            let wl = st.whitelist.clone();
+            let cr = st.custom_rules.clone();
+            let big = st.scan_big_files;
+            Some(s.spawn(move || scan::run_scan_with_rules(&|_, _, _| {}, big, wl, cr)))
+        } else {
+            None
+        };
+        let h_deep = if need_run_deep {
+            let wl = st.whitelist.clone();
+            Some(s.spawn(move || deep::run_deep_scan(&|_, _, _| {}, &wl)))
+        } else {
+            None
+        };
+        let h_hot = if need_hotspots {
+            let wl = st.whitelist.clone();
+            Some(s.spawn(move || quick_disk_hotspots(&wl, redact_on)))
+        } else {
+            None
+        };
+        let h_focus = focused_dir.as_ref().map(|dir| {
+            let dir_c = dir.clone();
+            let wl = st.whitelist.clone();
+            s.spawn(move || inspect_directory_json(&dir_c, 20, None, &wl, redact_on))
+        });
+        let h_apps = if h_apps_needed {
+            Some(s.spawn(move || apps_json_compact(25, redact_on)))
+        } else {
+            None
+        };
+        let h_startup = if wants_startup {
+            Some(s.spawn(move || startup_json(redact_on)))
+        } else {
+            None
+        };
+        disks_val = disks_json();
+
+        if let Some(h) = h_scan {
+            fresh_scan = h.join().ok();
+        }
+        if let Some(h) = h_deep {
+            fresh_deep = h.join().ok();
+        }
+        if let Some(h) = h_hot {
+            hotspots_val = h.join().ok();
+        }
+        if let Some(h) = h_focus {
+            focused_val = h.join().ok();
+        }
+        if let Some(h) = h_apps {
+            apps_val = h.join().unwrap_or(Value::Null);
+        }
+        if let Some(h) = h_startup {
+            startup_val = h.join().unwrap_or(Value::Null);
+        }
+    });
+
+    if let Some(fresh) = fresh_scan {
         *scan_slot = Some(fresh);
         *scan_changed = true;
     }
-    if need_full_scans && need_hotspots && deep_slot.is_none() {
-        let fresh = deep::run_deep_scan(&|_, _, _| {}, &st.whitelist);
+    if let Some(fresh) = fresh_deep {
         *deep_slot = Some(fresh);
         *deep_changed = true;
     }
 
     let mut snap_map = serde_json::Map::new();
-    snap_map.insert("disks".into(), disks_json());
-    if let Some(ref dir) = focused_dir {
-        snap_map.insert(
-            "focusedDirectory".into(),
-            inspect_directory_json(dir, 24, None, &st.whitelist, redact_on),
-        );
+    snap_map.insert("disks".into(), disks_val);
+    if let Some(fv) = focused_val {
+        snap_map.insert("focusedDirectory".into(), fv);
     }
     if deep_slot.is_some() {
-        snap_map.insert("deepScan".into(), deep_scan_summary(deep_slot, redact_on));
+        snap_map.insert("deepScan".into(), deep_scan_summary_compact(deep_slot, redact_on));
     }
     if scan_slot.is_some() {
         snap_map.insert("scan".into(), scan_summary(scan_slot, redact_on));
     }
-    if need_hotspots {
-        snap_map.insert("diskHotspots".into(), quick_disk_hotspots(&st.whitelist, redact_on));
+    if let Some(hv) = hotspots_val {
+        snap_map.insert("diskHotspots".into(), hv);
     }
-    snap_map.insert("installedApps".into(), apps_json(45, None, redact_on));
-    snap_map.insert("startupItems".into(), startup_json(redact_on));
+    if !apps_val.is_null() {
+        snap_map.insert("installedApps".into(), apps_val);
+    }
+    if !startup_val.is_null() {
+        snap_map.insert("startupItems".into(), startup_val);
+    }
     let snapshot = Value::Object(snap_map);
     let mut out = String::new();
     out.push_str(SYSTEM);
-    out.push_str("\n重要：本轮你处于纯文本只读分析模式，请直接基于下方已采集的快照回答，不要执行系统命令、不要修改任何文件。\n回答务必极简（120～260 字以内、直接给「🟢 放心删 / 🟡 建议删 / 🔴 别乱删」三档结论，不写长路径和命令行）；把全部真实可清理路径放到末尾的 `cleaner-proposals` 代码块，把可卸载大软件放到 `cleaner-uninstall` 代码块。");
+    out.push_str("\n重要铁律（纯文本零工具模式）：\n1. 本轮所有磁盘与目录体积都已采集在下方 JSON 快照中，你没有任何工具可调用，**严禁调用 list_dir / find_by_name / view_file / grep_search / run_command 等任何工具**，请直接快速输出最终回答。\n2. 正文务必极简（150～260 字以内，直接给「🟢 放心删 / 🟡 建议删 / 🔴 别乱删」三档结论，不写长路径和命令行）；末尾 `cleaner-proposals` 按体积从大到小最多放 25 条高价值可清理路径（优先 C 盘大头，每条 reason 10～18 字大白话），不要过度思考拖延输出；可卸载大软件放到 `cleaner-uninstall` 代码块。");
     out.push_str(CLI_PROPOSAL_GUIDE);
     out.push_str("\n\n=== 本机只读快照 ===\n");
     out.push_str(&snapshot.to_string());
@@ -2426,8 +3373,9 @@ async fn http_single_completion(
         }
         req.json(&body).send()
     };
-    let mut resp = send_once(low_effort).await.map_err(|e| format!("请求失败：{e}"))?;
-    if low_effort && resp.status().as_u16() == 400 {
+    let try_effort = low_effort && !http_endpoint_rejects_effort(base);
+    let mut resp = send_once(try_effort).await.map_err(|e| format!("请求失败：{e}"))?;
+    if try_effort && matches!(resp.status().as_u16(), 400 | 422) {
         resp = send_once(false).await.map_err(|e| format!("请求失败：{e}"))?;
     }
     if !resp.status().is_success() {
@@ -2487,20 +3435,21 @@ pub async fn extract_proposals_from_text(
             ResolvedProvider::Offline { reason } => return Err(reason),
             ResolvedProvider::Http { id, base_url, api_key } => {
                 let model = if matches!(id, "custom" | "ollama" | "lmstudio" | "magpie" | "ccswitch") {
-                    st.model.as_str()
+                    preferred_model_for_provider(st, id)
                 } else {
-                    ""
+                    String::new()
                 };
-                http_single_completion(&base_url, &api_key, model, EXTRACT_SYSTEM, &user_prompt, false)
+                http_single_completion(&base_url, &api_key, &model, EXTRACT_SYSTEM, &user_prompt, true)
                     .await?
             }
             ResolvedProvider::AntigravityCli { bin, .. } => {
                 let full = format!("{EXTRACT_SYSTEM}\n\n{user_prompt}");
+                let model = preferred_model_for_provider(st, "antigravity");
                 run_agy_readonly(
                     bin,
                     full,
-                    st.model.clone(),
-                    st.reasoning_effort.clone(),
+                    model,
+                    "low".into(),
                     Arc::new(AtomicBool::new(false)),
                     None,
                 )
@@ -2508,30 +3457,41 @@ pub async fn extract_proposals_from_text(
             }
             ResolvedProvider::CodexCli { bin, .. } => {
                 let full = format!("{EXTRACT_SYSTEM}\n\n{user_prompt}");
+                let model = preferred_model_for_provider(st, "codex");
                 run_codex_readonly(
                     bin,
                     full,
-                    st.model.clone(),
-                    st.reasoning_effort.clone(),
+                    model,
+                    "low".into(),
                     Vec::new(),
                     Arc::new(AtomicBool::new(false)),
+                    None,
                 )
                 .await?
             }
             ResolvedProvider::ClaudeCli { bin } => {
                 let full = format!("{EXTRACT_SYSTEM}\n\n{user_prompt}");
+                let model = preferred_model_for_provider(st, "claude");
                 run_claude_readonly(
                     bin,
                     full,
-                    st.model.clone(),
-                    st.reasoning_effort.clone(),
+                    model,
+                    "low".into(),
                     Arc::new(AtomicBool::new(false)),
                 )
                 .await?
             }
             ResolvedProvider::OpenCodeCli { bin } => {
                 let full = format!("{EXTRACT_SYSTEM}\n\n{user_prompt}");
-                run_opencode_readonly(bin, full, st.model.clone(), Arc::new(AtomicBool::new(false))).await?
+                let model = preferred_model_for_provider(st, "opencode");
+                run_opencode_readonly(
+                    bin,
+                    full,
+                    model,
+                    "low".into(),
+                    Arc::new(AtomicBool::new(false)),
+                )
+                .await?
             }
             ResolvedProvider::WorkBuddyCli { bin } => {
                 let full = format!("{EXTRACT_SYSTEM}\n\n{user_prompt}");
@@ -2654,11 +3614,7 @@ where
                     updated_deep_scan: None,
                 });
             }
-            let preferred = if (st.mode == "antigravity" || st.mode == "auto") && !st.model.trim().is_empty() {
-                st.model.trim().to_string()
-            } else {
-                String::new()
-            };
+            let preferred = preferred_model_for_provider(st, "antigravity");
             let preferred_effort = if st.mode == "antigravity" || st.mode == "auto" {
                 st.reasoning_effort.trim().to_string()
             } else {
@@ -2695,8 +3651,21 @@ where
             if cancel.load(Ordering::Relaxed) {
                 return Err("已停止生成".into());
             }
+            let agy_model_low = label.to_ascii_lowercase();
+            let agy_heavy_hint = is_heavy_effort(&preferred_effort)
+                && !agy_model_low.contains("carbon")
+                && !agy_model_low.contains("claude")
+                && !agy_model_low.contains("orchestrator");
             emit("tool", "antigravity_cli", &label);
-            emit("status", "AI 正在分析哪些能放心删、哪些别碰…", &label);
+            emit(
+                "status",
+                if agy_heavy_hint {
+                    "当前为极高推理档位，AI 正在深度核对（约 30～90 秒，调至「中/高」更快）…"
+                } else {
+                    "AI 正在分析哪些能放心删、哪些别碰…"
+                },
+                &label,
+            );
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(&'static str, String)>();
             let agy_handle = tokio::spawn(run_agy_readonly(
                 bin,
@@ -2780,8 +3749,9 @@ where
                     updated_deep_scan: None,
                 });
             }
-            let preferred = if (st.mode == "opencode" || st.mode == "auto") && !st.model.trim().is_empty() {
-                st.model.trim().to_string()
+            let preferred = preferred_model_for_provider(st, "opencode");
+            let preferred_effort = if st.mode == "opencode" || st.mode == "auto" {
+                st.reasoning_effort.trim().to_string()
             } else {
                 String::new()
             };
@@ -2816,12 +3786,13 @@ where
             }
             emit("tool", "opencode_cli", &label);
             emit("status", "AI 正在分析哪些能放心删、哪些别碰…", &label);
-            let raw = run_opencode_readonly(bin, prompt, preferred, cancel.clone()).await?;
+            let raw = run_opencode_readonly(bin, prompt, preferred, preferred_effort, cancel.clone()).await?;
             let (content0, raw_items) = strip_fenced_proposals(&raw);
             let (content, raw_uninst) = strip_fenced_uninstalls(&content0);
             let mut proposals = Vec::new();
             let mut uninstall_proposals = Vec::new();
             if !raw_items.is_empty() || !raw_uninst.is_empty() {
+                emit("status", "正在核验路径安全与实测体积…", &label);
                 let wl = st.whitelist.clone();
                 let redact_on = st.redact_paths;
                 let pair = tokio::task::spawn_blocking(move || {
@@ -2872,11 +3843,7 @@ where
                     .collect(),
                 None => Vec::new(),
             };
-            let preferred = if (st.mode == "codex" || st.mode == "auto") && !st.model.trim().is_empty() {
-                st.model.trim().to_string()
-            } else {
-                String::new()
-            };
+            let preferred = preferred_model_for_provider(st, "codex");
             let preferred_effort = if st.mode == "codex" || st.mode == "auto" {
                 st.reasoning_effort.trim().to_string()
             } else {
@@ -2900,27 +3867,56 @@ where
                     images: vec![String::new(); m.images.len().min(MAX_IMAGES_PER_MSG)],
                 })
                 .collect();
-            let (prompt, next_scan, changed, next_deep, d_changed) = tokio::task::spawn_blocking(move || {
-                let mut sc = scan_slot;
-                let mut ch = false;
-                let mut ds = deep_slot;
-                let mut dch = false;
-                let p = build_cli_prompt(&msgs_lite, &mut sc, &mut ch, &mut ds, &mut dch, &st_clone);
-                (p, sc, ch, ds, dch)
-            })
-            .await
-            .map_err(|e| e.to_string())?;
+            let (prompt, next_scan, changed, next_deep, d_changed, codex_cfg_effort) =
+                tokio::task::spawn_blocking(move || {
+                    let mut sc = scan_slot;
+                    let mut ch = false;
+                    let mut ds = deep_slot;
+                    let mut dch = false;
+                    let p = build_cli_prompt(&msgs_lite, &mut sc, &mut ch, &mut ds, &mut dch, &st_clone);
+                    let cfg_eff = agents::codex_configured_prefs().1;
+                    (p, sc, ch, ds, dch, cfg_eff)
+                })
+                .await
+                .map_err(|e| e.to_string())?;
             if cancel.load(Ordering::Relaxed) {
                 return Err("已停止生成".into());
             }
+            let eff_for_hint = if !preferred_effort.is_empty() {
+                preferred_effort.as_str()
+            } else {
+                codex_cfg_effort.as_str()
+            };
             emit("tool", "codex_cli", &label);
-            emit("status", "AI 正在分析哪些能放心删、哪些别碰…", &label);
-            let raw = run_codex_readonly(bin, prompt, preferred, preferred_effort, cli_images, cancel.clone()).await?;
+            emit(
+                "status",
+                if is_heavy_effort(eff_for_hint) {
+                    "当前为高深度推理档位，Codex 正在分析（约 30～120 秒，调至「中/高」更快）…"
+                } else {
+                    "Codex 正在分析哪些能放心删、哪些别碰…"
+                },
+                &label,
+            );
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(&'static str, String)>();
+            let codex_handle = tokio::spawn(run_codex_readonly(
+                bin,
+                prompt,
+                preferred,
+                preferred_effort,
+                cli_images,
+                cancel.clone(),
+                Some(tx),
+            ));
+            while let Some((kind, payload)) = rx.recv().await {
+                emit(kind, &payload, &label);
+            }
+            let raw = codex_handle.await.map_err(|e| e.to_string())??;
             let (content0, raw_items) = strip_fenced_proposals(&raw);
             let (content, raw_uninst) = strip_fenced_uninstalls(&content0);
             let mut proposals = Vec::new();
             let mut uninstall_proposals = Vec::new();
             if !raw_items.is_empty() || !raw_uninst.is_empty() {
+                emit("status", "正在核验路径安全与实测体积…", &label);
                 let wl = st.whitelist.clone();
                 let redact_on = st.redact_paths;
                 let pair = tokio::task::spawn_blocking(move || {
@@ -2979,11 +3975,7 @@ where
                     updated_deep_scan: None,
                 });
             }
-            let preferred = if (st.mode == "claude" || st.mode == "auto") && !st.model.trim().is_empty() {
-                st.model.trim().to_string()
-            } else {
-                String::new()
-            };
+            let preferred = preferred_model_for_provider(st, "claude");
             let label = if !preferred.is_empty() {
                 preferred.clone()
             } else {
@@ -3013,13 +4005,21 @@ where
             if cancel.load(Ordering::Relaxed) {
                 return Err("已停止生成".into());
             }
-            emit("tool", "claude_cli", &label);
-            emit("status", "AI 正在分析哪些能放心删、哪些别碰…", &label);
             let preferred_effort = if st.mode == "claude" || st.mode == "auto" {
                 st.reasoning_effort.trim().to_string()
             } else {
                 String::new()
             };
+            emit("tool", "claude_cli", &label);
+            emit(
+                "status",
+                if is_heavy_effort(&preferred_effort) {
+                    "当前为高深度推理档位，Claude 正在分析（调至「中/高」更快）…"
+                } else {
+                    "AI 正在分析哪些能放心删、哪些别碰…"
+                },
+                &label,
+            );
             let raw =
                 run_claude_readonly(bin, prompt, preferred, preferred_effort, cancel.clone()).await?;
             let (content0, raw_items) = strip_fenced_proposals(&raw);
@@ -3027,6 +4027,7 @@ where
             let mut proposals = Vec::new();
             let mut uninstall_proposals = Vec::new();
             if !raw_items.is_empty() || !raw_uninst.is_empty() {
+                emit("status", "正在核验路径安全与实测体积…", &label);
                 let wl = st.whitelist.clone();
                 let redact_on = st.redact_paths;
                 let pair = tokio::task::spawn_blocking(move || {
@@ -3164,10 +4165,11 @@ where
     }
     validate_endpoint_url(&base)?;
 
-    let model = if st.model.trim().is_empty() {
+    let wanted_model = preferred_model_for_provider(st, provider_id);
+    let model = if wanted_model.is_empty() {
         pick_model(&base, &api_key).await?
     } else {
-        st.model.trim().to_string()
+        wanted_model
     };
 
     let client = chat_http_client()?;
@@ -3185,6 +4187,7 @@ where
         }
     }
     let request_has_images = !keep_img_indices.is_empty();
+    let mut latest_img_urls: Vec<String> = Vec::new();
 
     let mut messages: Vec<Value> = vec![json!({"role":"system","content": SYSTEM})];
     for (idx, m) in recent_msgs.iter().enumerate() {
@@ -3202,6 +4205,7 @@ where
                 .into_iter()
                 .map(|(url, _, _)| url)
                 .collect();
+            latest_img_urls = urls.clone();
             messages.push(json!({"role": "user", "content": build_http_user_content(&text, &urls)}));
         } else {
             messages.push(json!({"role": role, "content": text}));
@@ -3212,6 +4216,8 @@ where
     let mut proposals: Vec<Proposal> = Vec::new();
     let mut uninstall_proposals: Vec<UninstallProposal> = Vec::new();
     let mut full_content = String::new();
+    let mut allow_effort = true;
+    let mut allow_tools = true;
 
     for _ in 0..8 {
         if cancel.load(Ordering::Relaxed) {
@@ -3220,14 +4226,20 @@ where
         let mut body = json!({
             "model": model,
             "messages": messages,
-            "tools": tools_schema(),
-            "tool_choice": "auto",
             "stream": true
         });
-        let effort = st.reasoning_effort.trim();
-        let sent_effort = !effort.is_empty() && effort != "off";
-        if sent_effort {
-            body["reasoning_effort"] = json!(effort);
+        if allow_tools {
+            body["tools"] = tools_schema();
+            body["tool_choice"] = json!("auto");
+        }
+        let effort_opt = if allow_effort {
+            normalize_http_effort(provider_id, &base, &st.reasoning_effort)
+        } else {
+            None
+        };
+        let sent_effort = effort_opt.is_some();
+        if let Some(ref eff) = effort_opt {
+            body["reasoning_effort"] = json!(eff);
         }
         let mut req = client.post(format!("{}/chat/completions", base));
         if !api_key.trim().is_empty() {
@@ -3238,7 +4250,8 @@ where
             .send()
             .await
             .map_err(|e| format!("请求失败：{}", e))?;
-        if resp.status().as_u16() == 400 && sent_effort {
+        if matches!(resp.status().as_u16(), 400 | 422) && sent_effort {
+            allow_effort = false;
             body.as_object_mut().map(|o| o.remove("reasoning_effort"));
             let mut retry = client.post(format!("{}/chat/completions", base));
             if !api_key.trim().is_empty() {
@@ -3253,6 +4266,48 @@ where
         if !resp.status().is_success() {
             let code = resp.status().as_u16();
             let txt = read_error_body_capped(resp).await;
+            // 不支持 Function Calling 的云模型/本地小模型（如 glm-4v-flash / qwen-vl-plus / 部分 Ollama 模型）：
+            // 自动降级为「只读快照 + cleaner-proposals 代码块」模式，避免直接报 HTTP 400 崩溃
+            if allow_tools && used.is_empty() && is_tools_unsupported_http_error(code, &txt) {
+                allow_tools = false;
+                emit("tool", "cli_snapshot", &model);
+                emit("status", "当前模型不支持工具调用，自动切换只读快照分析…", &model);
+                let st_clone = st.clone();
+                let msgs_lite: Vec<ChatMsg> = msgs
+                    .iter()
+                    .map(|m| ChatMsg {
+                        role: m.role.clone(),
+                        content: m.content.clone(),
+                        images: vec![],
+                    })
+                    .collect();
+                let moved_scan = scan_slot.take();
+                let moved_deep = deep_slot.take();
+                let (snap_prompt, next_scan, sc_ch, next_deep, ds_ch) =
+                    tokio::task::spawn_blocking(move || {
+                        let mut sc = moved_scan;
+                        let mut ch = false;
+                        let mut ds = moved_deep;
+                        let mut dch = false;
+                        let p = build_cli_prompt(&msgs_lite, &mut sc, &mut ch, &mut ds, &mut dch, &st_clone);
+                        (p, sc, ch, ds, dch)
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?;
+                scan_slot = next_scan;
+                scan_changed = scan_changed || sc_ch;
+                deep_slot = next_deep;
+                deep_changed = deep_changed || ds_ch;
+                used.push("cli_snapshot".into());
+                messages = vec![
+                    json!({
+                        "role": "user",
+                        "content": build_http_user_content(&snap_prompt, &latest_img_urls)
+                    }),
+                ];
+                emit("status", "AI 正在分析哪些能放心删、哪些别碰…", &model);
+                continue;
+            }
             let low = txt.to_ascii_lowercase();
             let vision_hint = if request_has_images
                 && (code == 400 || code == 415 || code == 422)
@@ -3274,17 +4329,24 @@ where
             ));
         }
 
-        let mut on_delta = |piece: &str| {
-            full_content.push_str(piece);
-            emit("delta", piece, &model);
+        let mut on_event = |kind: &str, payload: &str| {
+            if kind == "delta" {
+                full_content.push_str(payload);
+            }
+            emit(kind, payload, &model);
         };
-        let (turn_text, calls) = read_turn_response(resp, &cancel, &mut on_delta).await?;
+        let (turn_text, turn_reasoning, calls) =
+            read_turn_response(resp, &cancel, &mut on_event).await?;
 
         if calls.is_empty() {
-            // HTTP 模式以结构化工具调用为准；仅清理正文可能残留的 fenced 标记（不再在已有工具调用时二次抓取正文提案以防提示词注入）
+            // HTTP 模式以结构化工具调用为准；无工具调用（或自动降级为只读快照）时解析 fenced 提案并走全套安全核验
             let (cleaned0, raw_items) = strip_fenced_proposals(&full_content);
             let (cleaned, raw_uninst) = strip_fenced_uninstalls(&cleaned0);
-            if used.is_empty() && proposals.is_empty() && (!raw_items.is_empty() || !raw_uninst.is_empty()) {
+            if (!allow_tools || used.is_empty())
+                && proposals.is_empty()
+                && (!raw_items.is_empty() || !raw_uninst.is_empty())
+            {
+                emit("status", "正在核验路径安全与实测体积…", &model);
                 let wl = st.whitelist.clone();
                 let redact_on = st.redact_paths;
                 let mut moved_props = std::mem::take(&mut proposals);
@@ -3327,11 +4389,16 @@ where
             emit("delta", "\n", &model);
         }
 
-        messages.push(json!({
+        // 严格回传 DeepSeek Reasoner / 思考模型的 reasoning_content，防止多轮工具调用第 2 轮报 HTTP 400
+        let mut asst_msg = json!({
             "role": "assistant",
             "content": if turn_text.is_empty() { Value::Null } else { json!(turn_text) },
             "tool_calls": calls
-        }));
+        });
+        if !turn_reasoning.is_empty() {
+            asst_msg["reasoning_content"] = json!(turn_reasoning);
+        }
+        messages.push(asst_msg);
 
         for call in &calls {
             if cancel.load(Ordering::Relaxed) {
@@ -3634,6 +4701,8 @@ mod tests {
             reason: "支持官方卸载".into(),
             source: "registry".into(),
             estimated: true,
+            icon_data: String::new(),
+            category: "tool".into(),
         }];
         let mut out = Vec::new();
         let res = propose_uninstall_with_list(
@@ -3656,7 +4725,7 @@ mod tests {
         assert!(!agent_path_allowed(r"C:\Program Files\Windows Defender\a.dll"));
         assert!(!agent_path_allowed(r"C:\ProgramData\Microsoft\Windows Defender\a.dat"));
         assert!(!agent_path_allowed(r"C:\ProgramData\Package Cache\{abc}\setup.msi"));
-        // 浏览器个人资料、其父目录（防穿透）与聊天核心数据库硬拦截
+        // 浏览器个人资料、其父目录（防穿透）、Telegram 登录密钥与聊天软件总根目录/全局配置硬拦截
         assert!(!agent_path_allowed(r"C:\Users\Demo\AppData\Local\Google\Chrome"));
         assert!(!agent_path_allowed(r"C:\Users\Demo\AppData\Local\Microsoft\Edge"));
         assert!(!agent_path_allowed(r"C:\Users\Demo\AppData\Roaming\Mozilla\Firefox"));
@@ -3665,14 +4734,20 @@ mod tests {
         assert!(!agent_path_allowed(r"C:\Users\Demo\AppData\Local\Microsoft\Edge\User Data\Default\Bookmarks"));
         assert!(!agent_path_allowed(r"C:\Users\Demo\AppData\Local\Microsoft\Edge\User Data\Default\Network\Cookies"));
         assert!(!agent_path_allowed(r"C:\Users\Demo\AppData\Roaming\Microsoft\Protect\S-1-5-21"));
-        assert!(!agent_path_allowed(r"D:\WeChat Files\wxid_abc\Msg"));
-        assert!(!agent_path_allowed(r"D:\xwechat_files\wxid_abc\db_storage"));
-        assert!(!agent_path_allowed(r"D:\Tencent Files\12345\nt_qq\nt_db"));
-        // 放开浏览器纯缓存、单域名 IndexedDB 与聊天媒体/接收文件（交由用户勾选与二次确认）
+        assert!(!agent_path_allowed(r"D:\WeChat Files"));
+        assert!(!agent_path_allowed(r"D:\Tencent Files"));
+        assert!(!agent_path_allowed(r"D:\WeChat Files\All Users\config"));
+        // 放开浏览器纯缓存、单域名 IndexedDB、聊天媒体/接收文件以及单账号聊天记录目录（交由用户勾选与二次确认）
+        assert!(agent_path_allowed(r"D:\WeChat Files\wxid_abc\Msg"));
+        assert!(agent_path_allowed(r"D:\xwechat_files\wxid_abc\db_storage"));
+        assert!(agent_path_allowed(r"D:\Tencent Files\12345\nt_qq\nt_db"));
         assert!(agent_path_allowed(r"D:\WeChat Files\wxid_abc\FileStorage\Video"));
         assert!(agent_path_allowed(r"D:\WeChat Files\wxid_abc\FileStorage\File\2026\a.zip"));
         assert!(agent_path_allowed(r"C:\Users\Demo\AppData\Local\Microsoft\Edge\User Data\Default\Cache\Cache_Data"));
+        assert!(agent_path_allowed(r"C:\Users\Demo\AppData\Local\Microsoft\Edge\User Data\Default\WebStorage"));
+        assert!(agent_path_allowed(r"C:\Users\Demo\AppData\Local\Microsoft\Edge\User Data\Default\IndexedDB"));
         assert!(agent_path_allowed(r"C:\Users\Demo\AppData\Local\Microsoft\Edge\User Data\Default\IndexedDB\https_old.example.com_0.indexeddb.leveldb"));
+        assert!(agent_path_allowed(r"C:\Users\Demo\AppData\Local\Microsoft\Edge\User Data\Crashpad"));
 
         let mut roots = std::collections::HashSet::new();
         roots.insert(r"d:\library\tools\vendor\demoapp".to_string());
@@ -3700,6 +4775,8 @@ mod tests {
                 reason: String::new(),
                 source: "registry".into(),
                 estimated: true,
+                icon_data: String::new(),
+                category: "tool".into(),
             },
             AppInfo {
                 id: "reg:hklm:AppB".into(),
@@ -3715,6 +4792,8 @@ mod tests {
                 reason: String::new(),
                 source: "registry".into(),
                 estimated: true,
+                icon_data: String::new(),
+                category: "tool".into(),
             },
         ];
         let mut out = Vec::new();
@@ -3787,5 +4866,140 @@ mod tests {
 
         let e5 = em.feed_line(r#"{"event":"step_update","step_update":{"text_delta":"extra"}}"#);
         assert!(e5.is_empty());
+    }
+
+    #[test]
+    fn cli_error_hint_strips_ansi_and_picks_tail_error_over_banner() {
+        let noisy = "\x1b[33mWARNING: This thread is configured to ask a human...\x1b[0m\n\
+            lots of startup banner lines...\n\
+            2026-12-22 WARN codex_mcp_startup: MCP server unavailable\n\
+            hook: SessionStart\n\
+            \x1b[31mERROR: Quota exceeded. Check your plan and billing details.\x1b[0m\n";
+        let hint = extract_cli_error_hint(noisy);
+        assert!(hint.contains("Quota exceeded"), "got: {hint}");
+        assert!(!hint.contains("\x1b["), "must strip ANSI: {hint}");
+        assert_eq!(strip_ansi("\x1b[32mhello\x1b[0m\r\nworld"), "hello\nworld");
+    }
+
+    #[test]
+    fn sse_captures_reasoning_content_and_triggers_thinking_once() {
+        let mut content = String::new();
+        let mut reasoning = String::new();
+        let mut tool_acc = Vec::new();
+        let mut done = false;
+        let mut saw_finish = false;
+        let mut sent_thinking = false;
+        let mut think_count = 0usize;
+        let mut on_event = |kind: &str, _payload: &str| {
+            if kind == "status" {
+                think_count += 1;
+            }
+        };
+        process_sse_line(
+            r#"data: {"choices":[{"delta":{"reasoning_content":"先看 C 盘"}}]}"#,
+            &mut content,
+            &mut reasoning,
+            &mut tool_acc,
+            &mut done,
+            &mut saw_finish,
+            &mut sent_thinking,
+            &mut on_event,
+        )
+        .unwrap();
+        process_sse_line(
+            r#"data: {"choices":[{"delta":{"reasoning_content":"再查缓存"}}]}"#,
+            &mut content,
+            &mut reasoning,
+            &mut tool_acc,
+            &mut done,
+            &mut saw_finish,
+            &mut sent_thinking,
+            &mut on_event,
+        )
+        .unwrap();
+        process_sse_line(
+            r#"data: {"choices":[{"delta":{"content":"可以清理"},"finish_reason":"stop"}]}"#,
+            &mut content,
+            &mut reasoning,
+            &mut tool_acc,
+            &mut done,
+            &mut saw_finish,
+            &mut sent_thinking,
+            &mut on_event,
+        )
+        .unwrap();
+        assert_eq!(think_count, 1);
+        assert_eq!(reasoning, "先看 C 盘再查缓存");
+        assert_eq!(content, "可以清理");
+        assert!(saw_finish);
+    }
+
+    #[test]
+    fn codex_json_parser_and_live_emitter_work() {
+        let sample = concat!(
+            r#"{"type":"thread.started","thread_id":"t1"}"#, "\n",
+            r#"{"type":"turn.started"}"#, "\n",
+            r#"{"type":"item.completed","item":{"id":"i1","type":"reasoning","text":"thinking"}}"#, "\n",
+            r#"{"type":"item.completed","item":{"id":"i2","type":"agent_message","text":"放心删 Temp"}}"#, "\n",
+        );
+        let (msg, err) = parse_codex_json_output(sample);
+        assert_eq!(msg, "放心删 Temp");
+        assert!(err.is_empty());
+
+        let err_sample = concat!(
+            r#"{"type":"turn.started"}"#, "\n",
+            r#"{"type":"error","message":"Quota exceeded"}"#, "\n",
+            r#"{"type":"turn.failed","error":{"message":"Quota exceeded. Check plan."}}"#, "\n",
+        );
+        let (_, err2) = parse_codex_json_output(err_sample);
+        assert_eq!(err2, "Quota exceeded. Check plan.");
+
+        let mut em = CodexLiveEmitter::new(true);
+        assert_eq!(em.feed_line(r#"{"type":"turn.started"}"#).len(), 1);
+        assert_eq!(
+            em.feed_line(r#"{"type":"item.started","item":{"type":"reasoning"}}"#)[0].0,
+            "status"
+        );
+    }
+
+    #[test]
+    fn propose_fills_fallback_name_when_model_omits_name() {
+        let dir = std::env::temp_dir().join(format!("cleaner-noname-test-{}", random_token_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("x.tmp"), b"12345").unwrap();
+        let mut out = vec![];
+        propose_items(
+            &json!({"items":[{"path":dir.to_string_lossy(),"risk":"suggest","reason":"测试缺省名称"}]}),
+            &[],
+            false,
+            &mut out,
+        );
+        assert_eq!(out.len(), 1);
+        assert!(!out[0].name.is_empty());
+        let _ = crate::util::safe_remove_dir_no_follow(&dir);
+    }
+
+    #[test]
+    fn http_effort_and_tools_unsupported_helpers_work() {
+        assert!(normalize_http_effort("custom", "https://ark.cn-beijing.volces.com/api/v3", "high").is_none());
+        assert!(normalize_http_effort("custom", "https://api.deepseek.com/v1", "xhigh").is_none());
+        assert_eq!(
+            normalize_http_effort("custom", "https://api.openai.com/v1", "ultra").as_deref(),
+            Some("high")
+        );
+        assert_eq!(
+            normalize_http_effort("magpie", "http://127.0.0.1:3425/v1", "xhigh").as_deref(),
+            Some("xhigh")
+        );
+        assert!(is_tools_unsupported_http_error(400, "model does not support tools"));
+        assert!(!is_tools_unsupported_http_error(401, "invalid api key"));
+        assert_eq!(
+            extract_first_win_path("帮我看看 D:\\MyCache\\Temp 能不能删").as_deref(),
+            Some(r"D:\MyCache\Temp")
+        );
+        assert_eq!(
+            extract_first_win_path("请问“C:\\Users\\Demo\\.cache”能清吗？").as_deref(),
+            Some(r"C:\Users\Demo\.cache")
+        );
     }
 }

@@ -45,7 +45,18 @@ export interface DeepCleanItem {
   id: string;
   group: 'social' | 'browser' | 'media' | 'game' | 'netdisk' | 'dev' | 'other_app' | 'big' | string;
   appName: string;
-  kind: 'cache' | 'chat_media' | 'installer' | 'big_file' | 'protected_db' | 'game_body' | string;
+  kind:
+    | 'cache'
+    | 'chat_media'
+    | 'chat_db'
+    | 'ai_data'
+    | 'model_cache'
+    | 'web_data'
+    | 'installer'
+    | 'big_file'
+    | 'protected_db'
+    | 'game_body'
+    | string;
   drive: string;
   name: string;
   tot: string;
@@ -143,6 +154,14 @@ export interface ScanProgress {
   name: string;
 }
 
+export interface PlanProgress {
+  doneItems: number;
+  totalItems: number;
+  itemName: string;
+  files: number;
+  bytes: number;
+}
+
 export interface DiskInfo {
   drive: string;
   fs: string;
@@ -165,6 +184,8 @@ export interface AppInfo {
   reason: string;
   source: string;
   estimated: boolean;
+  iconData?: string;
+  category?: 'game' | 'social' | 'media' | 'dev' | 'system' | 'tool' | string;
 }
 
 export interface DirMeasure {
@@ -249,6 +270,14 @@ export interface Settings {
   theme: ThemeId;
   minimizeToTray?: boolean;
   updateMirrorUrl?: string;
+  autoCheckUpdates?: boolean;
+  lastUpdateCheckAt?: number;
+}
+
+export interface AppMeta {
+  version: string;
+  justUpdated: boolean;
+  installKind: 'portable' | 'setup' | string;
 }
 
 export interface ChatMsg {
@@ -330,6 +359,7 @@ export interface JobItem {
   cat: string;
   path: string;
   minAgeDays?: number;
+  allowLocked?: boolean;
 }
 
 export interface SkipEntry {
@@ -367,6 +397,8 @@ export interface LastCleanSummary {
   skippedCount?: number;
   failedItems?: [string, string][];
   lockedBy?: string[];
+  cFreeBeforeGb?: number;
+  cFreeAfterGb?: number;
   at: number;
 }
 
@@ -385,6 +417,21 @@ export interface JobResult {
   error: string;
 }
 
+export interface BlockingApp {
+  id: string;
+  name: string;
+  exeNames: string[];
+  pidCount: number;
+}
+
+export interface CloseAppsResult {
+  closedProcs: number;
+  deniedCount: number;
+  freedBytes: number;
+  remainingExes: string[];
+  message: string;
+}
+
 export interface Plan {
   planId: string;
   deleteMode: 'permanent' | 'recycle';
@@ -394,6 +441,12 @@ export interface Plan {
   requiresAck: boolean;
   bigCount: number;
   mediaCount?: number;
+  chatDbCount?: number;
+  aiDataCount?: number;
+  modelCacheCount?: number;
+  lockedUnlockCount?: number;
+  runningChatApps?: string[];
+  blockingApps?: BlockingApp[];
   blocked: [string, string][];
   unsupported: string[];
 }
@@ -401,6 +454,13 @@ export interface Plan {
 export interface StartupItem {
   id: string;
   name: string;
+  displayName?: string;
+  exePath?: string;
+  iconData?: string;
+  category?: 'security' | 'updater' | 'app' | 'orphan' | string;
+  protected?: boolean;
+  protectedReason?: string;
+  duplicate?: boolean;
   command: string;
   location: string;
   scope: 'user' | 'machine';
@@ -471,6 +531,21 @@ export interface SnapshotDiffSummary {
   growers: DiagnoseEntry[];
 }
 
+export interface VirtualMemoryInfo {
+  autoManaged: boolean;
+  configuredEntries: string[];
+  activeEntries: string[];
+  cPagefileBytes: number;
+  pagefileOnOsVolume: boolean;
+  hiberbootEnabled: boolean;
+  ramTotalMb: number;
+  commitUsedMb: number;
+  commitLimitMb: number;
+  pendingReboot: boolean;
+  orphanPagefiles: [string, number][];
+  altDrives: [string, number][];
+}
+
 export interface DiskDiagnoseResult {
   drive: string;
   scannedAt: number;
@@ -488,6 +563,9 @@ export interface DiskDiagnoseResult {
   bestAltFreeGb: number;
   snapshotCount: number;
   shadowReadable: boolean;
+  virtualMemory?: VirtualMemoryInfo | null;
+  duplicateDriverBytes?: number;
+  duplicateDriverGroups?: number;
   caveats: string[];
   groups: DiagnoseGroup[];
   recentGrowers: DiagnoseEntry[];
@@ -526,6 +604,7 @@ export interface BoosterGroup {
   childrenNames: string[];
   ports: number[];
   checked: boolean;
+  trimExemptReason?: string;
 }
 
 export interface ListeningPort {

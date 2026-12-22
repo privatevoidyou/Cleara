@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, isTauriRuntime } from '../api';
+import { prefersReducedMotion } from '../lib/motion';
 import { normalizeTheme, SKINS } from '../lib/skins';
 import { useStore } from '../state/store';
 import {
@@ -14,6 +15,11 @@ import { BrandMark, Icon } from './Icons';
 import { LiquidButton, LiquidSegmented } from './LiquidKit';
 
 type BoostTab = 'apps' | 'bg' | 'ports';
+type BoostPhase = 'idle' | 'scanning' | 'reclaiming' | 'settling' | 'done';
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
 
 function shortKeyLabel(key: string): string {
   const clean = key.replace(/\//g, '\\').replace(/\\+$/, '');
@@ -70,6 +76,12 @@ export function BoosterView({
   const [snap, setSnap] = useState<BoosterSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [boosting, setBoosting] = useState(false);
+  const [boostPhase, setBoostPhase] = useState<BoostPhase>('idle');
+  const [boostAction, setBoostAction] = useState<'trim' | 'close'>('trim');
+  const [displayPct, setDisplayPct] = useState<number | null>(null);
+  const [ghostPct, setGhostPct] = useState<number | null>(null);
+  const [meterDeltaText, setMeterDeltaText] = useState<string | null>(null);
+  const [rowDeltas, setRowDeltas] = useState<Record<string, { savedBytes: number; curBytes: number }>>({});
   const [trimmingKey, setTrimmingKey] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [showAdv, setShowAdv] = useState(false);
@@ -87,6 +99,12 @@ export function BoosterView({
   const reqSeqRef = useRef(0);
   const boostingRef = useRef(false);
   const noticeTimerRef = useRef<number | undefined>(undefined);
+  const doneTimerRef = useRef<number | undefined>(undefined);
+  const deltaTimerRef = useRef<number | undefined>(undefined);
+  const pctRafRef = useRef<number | null>(null);
+  const rowAnimRafRef = useRef<number | null>(null);
+  const unmountedRef = useRef(false);
+  const listRef = useRef<HTMLDivElement>(null);
   boostingRef.current = boosting;
 
   const notify = useCallback(
@@ -105,24 +123,150 @@ export function BoosterView({
   );
 
   useEffect(() => {
+    unmountedRef.current = false;
     return () => {
+      unmountedRef.current = true;
       window.clearTimeout(noticeTimerRef.current);
+      window.clearTimeout(doneTimerRef.current);
+      window.clearTimeout(deltaTimerRef.current);
+      if (pctRafRef.current !== null) {
+        cancelAnimationFrame(pctRafRef.current);
+        pctRafRef.current = null;
+      }
+      if (rowAnimRafRef.current !== null) {
+        cancelAnimationFrame(rowAnimRafRef.current);
+        rowAnimRafRef.current = null;
+      }
     };
   }, []);
 
+  const triggerRowDeltaSprings = useCallback(
+    (
+      beforeMap: Map<string, number>,
+      nextSnap: BoosterSnapshot | null,
+      minDeltaBytes: number,
+      targetKey?: string,
+    ) => {
+      if (!nextSnap) return;
+      const items: Array<{ key: string; cur: number; target: number; vel: number; saved: number }> = [];
+      for (const g of nextSnap.groups) {
+        if (targetKey && g.key !== targetKey) continue;
+        const prev = beforeMap.get(g.key);
+        if (prev === undefined) continue;
+        const nextBytes = g.workingSetBytes > 0 ? g.workingSetBytes : g.privateBytes;
+        const saved = prev - nextBytes;
+        if (saved >= minDeltaBytes) {
+          items.push({ key: g.key, cur: prev, target: nextBytes, vel: 0, saved });
+        }
+      }
+      if (items.length === 0) return;
+
+      if (rowAnimRafRef.current !== null) {
+        cancelAnimationFrame(rowAnimRafRef.current);
+        rowAnimRafRef.current = null;
+      }
+      window.clearTimeout(deltaTimerRef.current);
+
+      if (prefersReducedMotion()) {
+        const settled: Record<string, { savedBytes: number; curBytes: number }> = {};
+        for (const it of items) {
+          settled[it.key] = { savedBytes: it.saved, curBytes: it.target };
+        }
+        setRowDeltas(settled);
+      } else {
+        let last = performance.now();
+        const stiffness = 190;
+        const damping = 22;
+        const step = (now: number) => {
+          if (unmountedRef.current) {
+            rowAnimRafRef.current = null;
+            return;
+          }
+          const dt = Math.min(0.032, (now - last) / 1000 || 0.016);
+          last = now;
+          let active = false;
+          const nextRec: Record<string, { savedBytes: number; curBytes: number }> = {};
+          for (const it of items) {
+            const diff = it.target - it.cur;
+            if (Math.abs(diff) > 128 * 1024 || Math.abs(it.vel) > 256 * 1024) {
+              const force = diff * stiffness;
+              it.vel = (it.vel + force * dt) * Math.exp(-damping * dt);
+              it.cur = Math.max(it.target, it.cur + it.vel * dt);
+              active = true;
+            } else {
+              it.cur = it.target;
+              it.vel = 0;
+            }
+            nextRec[it.key] = { savedBytes: it.saved, curBytes: Math.round(it.cur) };
+          }
+          setRowDeltas(nextRec);
+          if (active) {
+            rowAnimRafRef.current = requestAnimationFrame(step);
+          } else {
+            rowAnimRafRef.current = null;
+          }
+        };
+        rowAnimRafRef.current = requestAnimationFrame(step);
+      }
+
+      deltaTimerRef.current = window.setTimeout(() => {
+        if (unmountedRef.current) return;
+        setRowDeltas({});
+        setGhostPct(null);
+        setMeterDeltaText(null);
+      }, 4800);
+    },
+    [],
+  );
+
+  const animateDisplayPct = useCallback((from: number, to: number, durationMs: number): Promise<void> => {
+    if (pctRafRef.current !== null) {
+      cancelAnimationFrame(pctRafRef.current);
+      pctRafRef.current = null;
+    }
+    if (prefersReducedMotion() || durationMs <= 0) {
+      setDisplayPct(to);
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      const start = performance.now();
+      const tick = (now: number) => {
+        if (unmountedRef.current) {
+          pctRafRef.current = null;
+          resolve();
+          return;
+        }
+        const t = Math.min(1, (now - start) / durationMs);
+        const eased = 1 - Math.pow(1 - t, 3);
+        const val = from + (to - from) * eased;
+        setDisplayPct(Math.round(val));
+        if (t < 1) {
+          pctRafRef.current = requestAnimationFrame(tick);
+        } else {
+          pctRafRef.current = null;
+          setDisplayPct(to);
+          resolve();
+        }
+      };
+      pctRafRef.current = requestAnimationFrame(tick);
+    });
+  }, []);
+
   const reload = useCallback(
-    async (silent = false) => {
+    async (silent = false): Promise<BoosterSnapshot | null> => {
       const seq = ++reqSeqRef.current;
       if (!silent) setLoading(true);
       try {
         const next = await api.boosterScan();
-        if (seq !== reqSeqRef.current) return;
+        if (seq !== reqSeqRef.current) return null;
         setSnap(next);
         useStore.setState({ mem: next.memory });
+        return next;
       } catch (e) {
         if (seq === reqSeqRef.current) {
           notify(`读取进程列表失败：${String(e)}`);
         }
+        return null;
       } finally {
         if (!silent && seq === reqSeqRef.current) setLoading(false);
       }
@@ -181,7 +325,15 @@ export function BoosterView({
           setCtxMenu(null);
           setConfirmPortKey(null);
           setQuery('');
-          setReport(null);
+          if (!boostingRef.current) {
+            setReport(null);
+            setBoostPhase('idle');
+            setDisplayPct(null);
+            setGhostPct(null);
+            setMeterDeltaText(null);
+            setRowDeltas({});
+          }
+          if (listRef.current) listRef.current.scrollTop = 0;
           void reload(false);
         }),
       );
@@ -278,23 +430,122 @@ export function BoosterView({
     }
   };
 
+  const runPacedBoost = async (
+    action: 'trim' | 'close',
+    selectedKeys: string[],
+    trimBg: boolean,
+    killTree: boolean,
+    deepTrim: boolean,
+    failPrefix: string,
+  ) => {
+    if (!snap || boosting) return;
+    const beforePct = snap.memory.percent;
+    const beforeGroupMap = new Map<string, number>();
+    for (const g of snap.groups) {
+      beforeGroupMap.set(g.key, g.workingSetBytes > 0 ? g.workingSetBytes : g.privateBytes);
+    }
+    window.clearTimeout(doneTimerRef.current);
+    window.clearTimeout(deltaTimerRef.current);
+    setBoosting(true);
+    setBoostAction(action);
+    setReport(null);
+    setGhostPct(null);
+    setMeterDeltaText(null);
+    setRowDeltas({});
+
+    const reduced = prefersReducedMotion();
+    try {
+      const workPromise = api.boosterRun(selectedKeys, trimBg, killTree, deepTrim);
+
+      if (reduced) {
+        setBoostPhase('reclaiming');
+        const rep = await workPromise;
+        if (unmountedRef.current) return;
+        setReport(rep);
+        const nextSnap = await reload(true);
+        if (unmountedRef.current) return;
+        triggerRowDeltaSprings(beforeGroupMap, nextSnap, 4 * 1024 * 1024);
+        if (beforePct > rep.afterPercent) setGhostPct(beforePct);
+        if (rep.realAvailGain >= 4 * 1024 * 1024) {
+          setMeterDeltaText(`可用 +${fmtBytes(rep.realAvailGain)}`);
+        } else if (rep.trimmedBytes >= 8 * 1024 * 1024) {
+          setMeterDeltaText(`已瘦身 ${fmtBytes(rep.trimmedBytes)}`);
+        }
+        void refreshMem();
+        setBoostPhase('idle');
+        return;
+      }
+
+      // 阶段 1：检测闲置进程（绝不提前假造内存下降，仅以极轻流光表达回收中）
+      setBoostPhase('scanning');
+      setDisplayPct(beforePct);
+      await sleepMs(220);
+      if (unmountedRef.current) return;
+
+      // 阶段 2：执行真实系统回收
+      setBoostPhase('reclaiming');
+      const [rep] = await Promise.all([workPromise, sleepMs(360)]);
+      if (unmountedRef.current) return;
+
+      // 阶段 3：拿到真实结果后同步退潮（保留淡绿退潮残影 + 单行 -MB 弹簧滚落）
+      setBoostPhase('settling');
+      if (beforePct > rep.afterPercent) {
+        setGhostPct(beforePct);
+      }
+      if (rep.realAvailGain >= 4 * 1024 * 1024) {
+        setMeterDeltaText(`可用 +${fmtBytes(rep.realAvailGain)}`);
+      } else if (rep.trimmedBytes >= 8 * 1024 * 1024) {
+        setMeterDeltaText(`已瘦身 ${fmtBytes(rep.trimmedBytes)}`);
+      }
+      const settleAnim =
+        rep.afterPercent !== beforePct
+          ? animateDisplayPct(beforePct, rep.afterPercent, 460)
+          : Promise.resolve();
+      const [, nextSnap] = await Promise.all([settleAnim, reload(true)]);
+      if (unmountedRef.current) return;
+      triggerRowDeltaSprings(beforeGroupMap, nextSnap, 4 * 1024 * 1024);
+      if (beforePct > rep.afterPercent || rep.realAvailGain >= 4 * 1024 * 1024 || rep.trimmedBytes >= 8 * 1024 * 1024) {
+        window.clearTimeout(deltaTimerRef.current);
+        deltaTimerRef.current = window.setTimeout(() => {
+          if (unmountedRef.current) return;
+          setRowDeltas({});
+          setGhostPct(null);
+          setMeterDeltaText(null);
+        }, 4800);
+      }
+      void refreshMem();
+
+      setReport(rep);
+      setBoostPhase('done');
+      doneTimerRef.current = window.setTimeout(() => {
+        if (unmountedRef.current) return;
+        setBoostPhase('idle');
+        setDisplayPct(null);
+      }, 1600);
+    } catch (e) {
+      if (!unmountedRef.current) {
+        setBoostPhase('idle');
+        setDisplayPct(null);
+        notify(`${failPrefix}：${String(e)}`);
+      }
+    } finally {
+      if (!unmountedRef.current) {
+        setBoosting(false);
+      }
+    }
+  };
+
   /** 安全动作 1：一键整理后台与闲置内存（绝不关闭任何软件，零数据丢失风险） */
   const executeSafeTrimOnly = async () => {
     if (!snap || boosting) return;
-    const killTree = snap.config.killTree;
-    const deepTrim = snap.elevated && snap.config.deepTrim;
-    setBoosting(true);
-    setReport(null);
-    try {
-      const rep = await api.boosterRun([], true, killTree, deepTrim);
-      setReport(rep);
-      await reload(true);
-      void refreshMem();
-    } catch (e) {
-      notify(`整理失败：${String(e)}`);
-    } finally {
-      setBoosting(false);
-    }
+    await runPacedBoost(
+      'trim',
+      [],
+      true,
+      snap.config.killTree,
+      snap.elevated && snap.config.deepTrim,
+      '整理失败',
+    );
   };
 
   /** 显式动作 2：温和关闭用户主动勾选的闲置应用，并顺带整理内存 */
@@ -302,50 +553,46 @@ export function BoosterView({
     if (!snap || boosting) return;
     const selectedKeys = snap.groups.filter((g) => g.checked).map((g) => g.key);
     if (selectedKeys.length === 0) return;
-    const trimBg = snap.config.trimMemory;
-    const killTree = snap.config.killTree;
-    const deepTrim = snap.elevated && snap.config.deepTrim;
-    setBoosting(true);
-    setReport(null);
-    try {
-      const rep = await api.boosterRun(selectedKeys, trimBg, killTree, deepTrim);
-      setReport(rep);
-      await reload(true);
-      void refreshMem();
-    } catch (e) {
-      notify(`关闭失败：${String(e)}`);
-    } finally {
-      setBoosting(false);
-    }
+    await runPacedBoost(
+      'close',
+      selectedKeys,
+      snap.config.trimMemory,
+      snap.config.killTree,
+      snap.elevated && snap.config.deepTrim,
+      '关闭失败',
+    );
   };
 
   const killSingleGroup = async (g: BoosterGroup) => {
     if (boosting) return;
-    setBoosting(true);
-    try {
-      const rep = await api.boosterRun([g.key], false, snap?.config.killTree ?? true, false);
-      setReport(rep);
-      await reload(true);
-      void refreshMem();
-    } catch (e) {
-      notify(String(e));
-    } finally {
-      setBoosting(false);
-    }
+    await runPacedBoost('close', [g.key], false, snap?.config.killTree ?? true, false, '关闭失败');
   };
 
   const trimSingleGroup = async (g: BoosterGroup) => {
     if (boosting || trimmingKey) return;
+    const beforePct = snap?.memory.percent ?? 0;
+    const beforeGroupMap = new Map<string, number>();
+    beforeGroupMap.set(g.key, g.workingSetBytes > 0 ? g.workingSetBytes : g.privateBytes);
     setTrimmingKey(g.key);
     try {
-      const msg = await api.boosterTrimGroup(g.key);
+      const [msg] = await Promise.all([
+        api.boosterTrimGroup(g.key),
+        prefersReducedMotion() ? Promise.resolve() : sleepMs(440),
+      ]);
+      if (unmountedRef.current) return;
       notify(msg);
-      await reload(true);
+      const nextSnap = await reload(true);
+      if (unmountedRef.current) return;
+      triggerRowDeltaSprings(beforeGroupMap, nextSnap, 1024 * 1024, g.key);
+      if (nextSnap && beforePct > nextSnap.memory.percent) {
+        setGhostPct(beforePct);
+        setMeterDeltaText(`内存 ${beforePct}% → ${nextSnap.memory.percent}%`);
+      }
       void refreshMem();
     } catch (e) {
       notify(String(e));
     } finally {
-      setTrimmingKey(null);
+      if (!unmountedRef.current) setTrimmingKey(null);
     }
   };
 
@@ -357,7 +604,7 @@ export function BoosterView({
         p.pid,
         p.created100ns,
         p.port,
-        snap?.config.killTree ?? true,
+        false,
       );
       setConfirmPortKey(null);
       notify(msg);
@@ -428,24 +675,47 @@ export function BoosterView({
     for (const g of snap?.groups ?? []) {
       if (g.checked) {
         cnt += 1;
-        bytes += g.privateBytes;
+        bytes += g.workingSetBytes > 0 ? g.workingSetBytes : g.privateBytes;
       }
     }
     return { checkedCount: cnt, checkedBytes: bytes };
   }, [snap]);
 
-  const pct = snap?.memory.percent ?? 0;
+  const pct = displayPct ?? snap?.memory.percent ?? 0;
   const memTone = pct >= 88 ? 'bad' : pct >= 78 ? 'warn' : '';
   const currentGroups = tab === 'apps' ? appGroups : bgGroups;
+  const isAnimatingBoost = boostPhase === 'scanning' || boostPhase === 'reclaiming' || boostPhase === 'settling';
+  const phaseLabel =
+    boostPhase === 'scanning'
+      ? boostAction === 'close'
+        ? '准备关闭所选软件…'
+        : '检测闲置进程…'
+      : boostPhase === 'reclaiming'
+        ? boostAction === 'close'
+          ? '温和关闭并释放…'
+          : '安全回收内存…'
+        : boostPhase === 'settling'
+          ? '刷新实时占用…'
+          : boostPhase === 'done'
+            ? boostAction === 'close'
+              ? '已关闭并整理'
+              : '已完成整理'
+            : null;
 
   return (
-    <div className={isPopup ? 'boost-popup-body' : 'view-pad boost-page'}>
+    <div
+      className={`${isPopup ? 'boost-popup-body' : 'view-pad boost-page'} ${
+        isAnimatingBoost ? 'is-boosting' : ''
+      } boost-phase-${boostPhase}`}
+    >
       {isPopup ? (
         <div className="boost-pop-head">
           <div className="boost-pop-title">
             <BrandMark size={18} />
             <b>内存加速</b>
-            <span className={`boost-pct-badge ${memTone}`}>{pct}%</span>
+            <span className={`boost-pct-badge ${boostPhase === 'done' ? 'ok' : memTone}`}>
+              {pct}%
+            </span>
           </div>
           <div className="boost-pop-acts">
             <button
@@ -480,7 +750,7 @@ export function BoosterView({
               ) : null}
             </h2>
             <p>
-              平时直接点右下角「一键整理内存」即可无损回收闲置占用（不关任何软件、不卡音乐语音）；也可勾选暂时不用的软件温和关闭（未保存文档会自动保留）。
+              直接点右下角「一键整理内存」即可无损整理非活跃与后台应用的闲置工作集（不关任何软件、自动跳过当前窗口与音乐语音）；如需腾出大块内存可勾选闲置软件关闭（未保存窗口含其他虚拟桌面均自动保留）。
             </p>
           </div>
           <div className="view-head-acts">
@@ -512,12 +782,14 @@ export function BoosterView({
         <div className="boost-top-bar">
           <LiquidSegmented
             theme={theme}
-            width={isPopup ? undefined : 310}
+            width={isPopup ? undefined : 316}
+            fullWidth={isPopup}
             height={30}
             value={tab}
             onChange={(v) => {
               setTab(v);
               setConfirmPortKey(null);
+              if (listRef.current) listRef.current.scrollTop = 0;
             }}
             options={[
               { value: 'apps', label: `运行软件 (${snap?.appCount ?? 0})` },
@@ -622,17 +894,17 @@ export function BoosterView({
               className={`boost-pill ${snap.config.trimMemory ? 'on' : ''}`}
               disabled={boosting}
               onClick={() => patchCfg({ trimMemory: !snap.config.trimMemory })}
-              title={`关闭应用时顺带整理 ${snap.bgCount} 个闲置后台进程，自动跳过前台与正在播放声音的软件`}
+              title="关闭所选应用时顺带整理其余闲置应用与后台进程的工作集，自动跳过当前窗口与放音程序"
             >
               <i aria-hidden="true" />
-              <span>顺带整理闲置后台 ({snap.bgCount})</span>
+              <span>关闭时顺带瘦身闲置进程</span>
             </button>
             <button
               type="button"
               className={`boost-pill ${snap.config.killTree ? 'on' : ''}`}
               disabled={boosting}
               onClick={() => patchCfg({ killTree: !snap.config.killTree })}
-              title="将小程序、内嵌网页等附属组件合并到主软件统一统计与关闭"
+              title="将小程序、内嵌网页等附属组件合并到主软件统一统计与关闭（不影响端口释放）"
             >
               <i aria-hidden="true" />
               <span>合并附属组件（推荐）</span>
@@ -645,7 +917,9 @@ export function BoosterView({
               title={
                 snap.elevated
                   ? '安全回收系统低优先级备用缓存页（Standby List），绝不打断音频播放与系统服务'
-                  : '需点右侧「按需提权」后启用（仅用于内存备用缓存回收，绝不删除系统盘文件）'
+                  : isPopup
+                    ? '请在主窗口开启管理员模式后启用（仅用于内存备用缓存回收，绝不删除系统盘文件）'
+                    : '需点右侧「按需提权」后启用（仅用于内存备用缓存回收，绝不删除系统盘文件）'
               }
             >
               <i aria-hidden="true" />
@@ -683,7 +957,7 @@ export function BoosterView({
         ) : null}
       </div>
 
-      <div className={isPopup ? 'boost-pop-list' : 'glass-sheet boost-list'}>
+      <div ref={listRef} className={isPopup ? 'boost-pop-list' : 'glass-sheet boost-list'}>
         {!snap && loading ? (
           <div className="boost-empty">正在读取运行中的软件与内存占用…</div>
         ) : tab === 'ports' ? (
@@ -826,6 +1100,12 @@ export function BoosterView({
                   ? `驻留系统托盘${g.processCount > 1 ? ` · 含 ${g.processCount} 个关联进程` : ''}`
                   : `后台常驻服务${g.processCount > 1 ? ` · ${g.processCount} 个进程` : ''}`;
             const isTrimmingThis = trimmingKey === g.key;
+            const isRowSweeping =
+              isTrimmingThis ||
+              (isAnimatingBoost &&
+                (boostAction === 'trim' || Boolean(snap?.config.trimMemory)) &&
+                !g.trimExemptReason);
+            const rowDelta = rowDeltas[g.key];
 
             return (
               <div
@@ -833,7 +1113,7 @@ export function BoosterView({
                 role="checkbox"
                 aria-checked={g.checked}
                 tabIndex={0}
-                className={`boost-row ${g.checked ? 'on' : ''}`}
+                className={`boost-row ${g.checked ? 'on' : ''} ${isRowSweeping ? 'is-trimming' : ''} ${rowDelta ? 'has-delta' : ''}`}
                 onClick={() => toggleGroup(g)}
                 onKeyDown={(e) => {
                   if (e.key === ' ' || e.key === 'Enter') {
@@ -856,11 +1136,22 @@ export function BoosterView({
                   <div className="boost-title">
                     <b title={g.windowTitle || g.name}>{g.name}</b>
                     {g.kind === 'tray' ? <span className="boost-kind-pill">托盘</span> : null}
+                    {g.trimExemptReason ? (
+                      <span
+                        className="boost-exempt-pill"
+                        title="一键整理内存时自动豁免，避免打断当前操作或音频播放"
+                      >
+                        {g.trimExemptReason}
+                      </span>
+                    ) : null}
                   </div>
                   <div className="boost-exe" title={g.windowTitle || g.path}>
                     {calmSub}
                   </div>
                 </div>
+                {rowDelta ? (
+                  <span className="boost-delta-pill">-{fmtBytes(rowDelta.savedBytes)}</span>
+                ) : null}
                 {!isPopup ? (
                   <button
                     type="button"
@@ -875,36 +1166,54 @@ export function BoosterView({
                     {isTrimmingThis ? '瘦身中…' : '仅瘦身'}
                   </button>
                 ) : null}
-                <span className="boost-size">{g.sizeText}</span>
+                <span
+                  className={`boost-size ${rowDelta ? 'dropped' : ''}`}
+                  title={
+                    g.privateBytes > 0
+                      ? `物理内存工作集 ${g.sizeText} · 虚拟提交 ${fmtBytes(g.privateBytes)}`
+                      : undefined
+                  }
+                >
+                  {rowDelta ? fmtBytes(rowDelta.curBytes) : g.sizeText}
+                </span>
               </div>
             );
           })
         )}
       </div>
 
-      {report ? (
-        <div className={`boost-report ${report.retainedGroups > 0 ? 'warn' : 'ok'}`}>
-          <div className="boost-report-main">
-            <span className="boost-report-delta">
-              {report.beforePercent !== report.afterPercent
-                ? `内存 ${report.beforePercent}% → ${report.afterPercent}%`
-                : `当前内存 ${report.afterPercent}%`}
-            </span>
-            {report.realAvailGain > 1024 * 1024 ? (
-              <b className="boost-report-gain">可用 +{fmtBytes(report.realAvailGain)}</b>
-            ) : null}
-            <span className="boost-report-txt">{report.summary}</span>
-          </div>
-          <button
-            type="button"
-            className="boost-clr"
-            aria-label="收起提示"
-            onClick={() => setReport(null)}
+      {report ? (() => {
+        const isCalmReport =
+          report.retainedGroups === 0 &&
+          report.closedProcs === 0 &&
+          report.realAvailGain < 8 * 1024 * 1024 &&
+          report.trimmedBytes < 16 * 1024 * 1024;
+        return (
+          <div
+            className={`boost-report ${report.retainedGroups > 0 ? 'warn' : isCalmReport ? 'calm' : 'ok'}`}
           >
-            <Icon name="close" />
-          </button>
-        </div>
-      ) : null}
+            <div className="boost-report-main">
+              <span className="boost-report-delta">
+                {report.beforePercent !== report.afterPercent
+                  ? `内存 ${report.beforePercent}% → ${report.afterPercent}%`
+                  : `当前内存 ${report.afterPercent}%`}
+              </span>
+              {report.realAvailGain > 1024 * 1024 ? (
+                <b className="boost-report-gain">可用 +{fmtBytes(report.realAvailGain)}</b>
+              ) : null}
+              <span className="boost-report-txt">{report.summary}</span>
+            </div>
+            <button
+              type="button"
+              className="boost-clr"
+              aria-label="收起提示"
+              onClick={() => setReport(null)}
+            >
+              <Icon name="close" />
+            </button>
+          </div>
+        );
+      })() : null}
       {popupNotice ? <div className="boost-notice">{popupNotice}</div> : null}
 
       <div className={isPopup ? 'boost-pop-foot' : 'glass-card boost-foot'}>
@@ -927,15 +1236,37 @@ export function BoosterView({
           </button>
         </div>
 
-        <div className="boost-cta-row">
+        <div className={`boost-cta-row ${isPopup ? 'popup-stack' : ''}`}>
           <div className="boost-meter-box">
             <div className="boost-meter-top">
-              <span>内存占用</span>
-              <b>{pct}%</b>
+              <span>{phaseLabel ?? '内存占用'}</span>
+              <span className="boost-meter-num-wrap">
+                {meterDeltaText ? (
+                  <span className="boost-meter-delta">{meterDeltaText}</span>
+                ) : null}
+                <b className={boostPhase === 'done' || ghostPct !== null ? 'ok' : ''}>{pct}%</b>
+              </span>
             </div>
-            <div className="meter">
+            <div
+              className={`meter boost-meter ${
+                isAnimatingBoost ? 'sweeping' : boostPhase === 'done' ? 'done' : ''
+              }`}
+            >
+              {ghostPct !== null && ghostPct > pct ? (
+                <span
+                  className="mercury-ghost"
+                  style={{ width: `${Math.min(100, ghostPct)}%` }}
+                  aria-hidden="true"
+                />
+              ) : null}
               <i
-                className={memTone === 'bad' || memTone === 'warn' ? 'warn' : ''}
+                className={
+                  boostPhase === 'done' || ghostPct !== null
+                    ? 'ok'
+                    : memTone === 'bad' || memTone === 'warn'
+                      ? 'warn'
+                      : ''
+                }
                 style={{ width: `${Math.min(100, pct)}%` }}
               />
             </div>
@@ -951,32 +1282,57 @@ export function BoosterView({
               <LiquidButton
                 variant="danger"
                 size={isPopup ? 'sm' : 'md'}
+                sheen={!boosting && !!snap}
+                className={`boost-main-cta ${isAnimatingBoost ? 'working' : ''} ${
+                  boostPhase === 'done' ? 'just-done' : ''
+                }`}
                 disabled={boosting || !snap}
                 onClick={executeCloseSelected}
-                title="温和关闭已勾选的软件（有未保存提示的窗口会自动保留不强退）"
+                title="温和关闭已勾选的软件并顺带整理内存（有未保存提示的窗口会自动保留不强退）"
               >
-                <Icon name="close" />
-                {isPopup
-                  ? `关闭所选 (${checkedCount})`
-                  : `关闭所选 ${checkedCount} 款 (${fmtBytes(checkedBytes)})`}
+                {isAnimatingBoost ? (
+                  <span className="boost-btn-spin" aria-hidden="true" />
+                ) : boostPhase === 'done' ? (
+                  <Icon name="check" />
+                ) : (
+                  <Icon name="bolt" />
+                )}
+                {isAnimatingBoost
+                  ? phaseLabel
+                  : boostPhase === 'done'
+                    ? '已关闭并整理'
+                    : isPopup
+                      ? `关闭所选 (${checkedCount}) 并加速`
+                      : `关闭所选 ${checkedCount} 款并加速 (${fmtBytes(checkedBytes)})`}
               </LiquidButton>
-            ) : null}
-
-            <LiquidButton
-              variant="primary"
-              size={isPopup ? 'sm' : 'md'}
-              sheen={!boosting && !!snap}
-              disabled={boosting || !snap}
-              onClick={executeSafeTrimOnly}
-              title="仅回收后台与闲置内存，绝不关闭任何正在运行的软件"
-            >
-              <Icon name="bolt" />
-              {boosting
-                ? '正在整理…'
-                : isPopup
-                  ? '整理内存(不关软件)'
-                  : '一键整理内存（不关软件）'}
-            </LiquidButton>
+            ) : (
+              <LiquidButton
+                variant="primary"
+                size={isPopup ? 'sm' : 'md'}
+                sheen={!boosting && !!snap}
+                className={`boost-main-cta ${isAnimatingBoost ? 'working' : ''} ${
+                  boostPhase === 'done' ? 'just-done' : ''
+                }`}
+                disabled={boosting || !snap}
+                onClick={executeSafeTrimOnly}
+                title="仅回收后台与闲置内存，绝不关闭任何正在运行的软件"
+              >
+                {isAnimatingBoost ? (
+                  <span className="boost-btn-spin" aria-hidden="true" />
+                ) : boostPhase === 'done' ? (
+                  <Icon name="check" />
+                ) : (
+                  <Icon name="bolt" />
+                )}
+                {isAnimatingBoost
+                  ? phaseLabel
+                  : boostPhase === 'done'
+                    ? '内存已整理'
+                    : isPopup
+                      ? '整理内存（不关软件）'
+                      : '一键整理内存（不关软件）'}
+              </LiquidButton>
+            )}
           </div>
         </div>
       </div>

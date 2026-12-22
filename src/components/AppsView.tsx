@@ -1,9 +1,59 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
+import { normalizeTheme, SKINS } from '../lib/skins';
 import { useStore } from '../state/store';
 import type { AppInfo } from '../types';
 import { Icon } from './Icons';
-import { LiquidButton, LiquidSegmented } from './LiquidKit';
+import { LiquidButton } from './LiquidKit';
+
+type AppCategoryFilter = 'all' | 'c_drive' | 'game' | 'social' | 'media' | 'dev' | 'tool' | 'system';
+
+const APP_CAT_META: { id: AppCategoryFilter; label: string }[] = [
+  { id: 'all', label: '全部软件' },
+  { id: 'c_drive', label: '仅看 C 盘' },
+  { id: 'game', label: '游戏' },
+  { id: 'social', label: '社交与办公' },
+  { id: 'media', label: '浏览器与影音' },
+  { id: 'dev', label: '开发与 AI' },
+  { id: 'tool', label: '工具软件' },
+  { id: 'system', label: '系统与运行库' },
+];
+
+const APP_CAT_TAG: Record<string, string> = {
+  game: '游戏',
+  social: '社交办公',
+  media: '浏览器/影音',
+  dev: '开发/AI',
+  system: '系统/运行库',
+  tool: '工具',
+};
+
+function monogramOf(name: string): string {
+  const src = (name || '?').trim();
+  const ch = Array.from(src).find((c) => /[\p{L}\p{N}]/u.test(c)) ?? src[0] ?? '?';
+  return ch.toUpperCase();
+}
+
+function hashColor(name: string, palette: string[]): string {
+  let h = 0;
+  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
+  return palette[h % palette.length] || 'var(--w-accent)';
+}
+
+function LocalAppAvatar({ iconData, name, bg }: { iconData?: string; name: string; bg: string }) {
+  if (iconData) {
+    return (
+      <span className="boost-ico img app-list-ico" aria-hidden="true">
+        <img src={iconData} alt="" loading="lazy" />
+      </span>
+    );
+  }
+  return (
+    <span className="boost-ico app-list-ico" style={{ background: bg }} aria-hidden="true">
+      {monogramOf(name)}
+    </span>
+  );
+}
 
 export function AppsView() {
   const apps = useStore((s) => s.apps);
@@ -11,8 +61,9 @@ export function AppsView() {
   const refreshApps = useStore((s) => s.refreshApps);
   const sendChat = useStore((s) => s.sendChat);
   const toast_ = useStore((s) => s.toast_);
+  const palette = SKINS[normalizeTheme(theme)].treePalette;
 
-  const [filter, setFilter] = useState<'all' | 'games'>('all');
+  const [filter, setFilter] = useState<AppCategoryFilter>('all');
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [measured, setMeasured] = useState<
@@ -38,6 +89,16 @@ export function AppsView() {
     setLoading(true);
     refreshApps().finally(() => setLoading(false));
   }, [refreshApps]);
+
+  // 启动官方卸载向导后，当用户切回 Cleara 主窗时自动静默刷新列表
+  useEffect(() => {
+    if (!lastUninstalled) return;
+    const onFocus = () => {
+      void refreshApps();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [lastUninstalled, refreshApps]);
 
   useEffect(() => {
     if (!ctxMenu) return;
@@ -99,10 +160,37 @@ export function AppsView() {
     });
   };
 
+  const catCounts = useMemo(() => {
+    const map: Record<AppCategoryFilter, number> = {
+      all: apps.length,
+      c_drive: 0,
+      game: 0,
+      social: 0,
+      media: 0,
+      dev: 0,
+      tool: 0,
+      system: 0,
+    };
+    for (const a of apps) {
+      if (a.drive.toUpperCase() === 'C:' || a.location.toUpperCase().startsWith('C:\\')) {
+        map.c_drive += 1;
+      }
+      const cat = (a.category || (a.source === 'steam' || a.source === 'epic' ? 'game' : 'tool')) as AppCategoryFilter;
+      if (cat in map) map[cat] += 1;
+      else map.tool += 1;
+    }
+    return map;
+  }, [apps]);
+
   const visibleApps = useMemo(() => {
     const q = query.trim().toLowerCase();
     const filtered = apps.filter((a) => {
-      if (filter === 'games' && a.source !== 'steam' && a.source !== 'epic') {
+      const appCat = a.category || (a.source === 'steam' || a.source === 'epic' ? 'game' : 'tool');
+      if (filter === 'c_drive') {
+        if (!(a.drive.toUpperCase() === 'C:' || a.location.toUpperCase().startsWith('C:\\'))) {
+          return false;
+        }
+      } else if (filter !== 'all' && appCat !== filter) {
         return false;
       }
       if (
@@ -154,7 +242,12 @@ export function AppsView() {
         }));
       } catch (e) {
         if (!silent) {
-          toast_(`测算失败：${String(e)}`);
+          const raw = String(e);
+          if (raw.includes('目录不存在') || raw.includes('路径不存在')) {
+            toast_('安装目录不存在（可能所在磁盘未连接或软件已被手动移除）');
+          } else {
+            toast_(`测算失败：${raw}`);
+          }
         }
       } finally {
         setMeasuringMap((prev) => {
@@ -244,6 +337,17 @@ export function AppsView() {
                 检查残留目录
               </button>
             ) : null}
+            <button
+              type="button"
+              className="mini-glass"
+              onClick={() =>
+                sendChat(
+                  `我刚卸载了「${lastUninstalled.name}」（厂商：${lastUninstalled.publisher || '未知'}），请帮我查一下 C 盘 AppData 和用户目录里还有没有它残留的缓存文件夹，能安全删的直接放到左侧「AI 推荐」。`,
+                )
+              }
+            >
+              查 C 盘残留缓存
+            </button>
             <LiquidButton
               variant="glass"
               size="sm"
@@ -254,11 +358,33 @@ export function AppsView() {
             >
               刷新列表
             </LiquidButton>
+            <button
+              type="button"
+              className="boost-clr"
+              aria-label="收起提示"
+              title="收起提示"
+              onClick={() => setLastUninstalled(null)}
+            >
+              <Icon name="close" />
+            </button>
           </div>
         </div>
       ) : null}
 
-      <div className="toolbar-row">
+      <div className="glass-card filter-bar-card">
+        <div className="deep-group-pills">
+          {APP_CAT_META.filter((c) => c.id === 'all' || catCounts[c.id] > 0).map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              className={`deep-gpill ${filter === c.id ? 'on' : ''}`}
+              onClick={() => setFilter(c.id)}
+            >
+              <span>{c.label}</span>
+              <em>{catCounts[c.id]}</em>
+            </button>
+          ))}
+        </div>
         <div className="search-pill glass-card">
           <Icon name="search" />
           <input
@@ -266,18 +392,12 @@ export function AppsView() {
             onChange={(e) => setQuery(e.target.value)}
             placeholder="搜索软件名称、厂商或安装位置…"
           />
+          {query ? (
+            <button type="button" className="boost-clr" onClick={() => setQuery('')}>
+              <Icon name="close" />
+            </button>
+          ) : null}
         </div>
-        <LiquidSegmented
-          theme={theme}
-          width={180}
-          height={34}
-          value={filter}
-          onChange={setFilter}
-          options={[
-            { value: 'all', label: '全部软件' },
-            { value: 'games', label: '游戏' },
-          ]}
-        />
       </div>
 
       {loading && apps.length === 0 ? (
@@ -295,34 +415,65 @@ export function AppsView() {
           {(showAllApps ? visibleApps : visibleApps.slice(0, 120)).map((a) => {
             const m = a.location ? measured[a.location] : undefined;
             const sizeText = m ? m.sizeText : a.sizeText;
-            const metaLine = [
-              a.publisher,
-              a.version ? `v${a.version}` : '',
-              a.drive ? `${a.drive} 盘` : '',
-            ]
+            const driveLabel = a.drive ? `${a.drive.replace(/:$/, '')} 盘` : '';
+            const appCat = a.category || (a.source === 'steam' || a.source === 'epic' ? 'game' : 'tool');
+            const catLabel = APP_CAT_TAG[appCat] || '';
+            const metaLine = [a.publisher, a.version ? `v${a.version}` : '', driveLabel]
               .filter(Boolean)
               .join(' · ');
+            const subDetail = m
+              ? `实测 ${m.files.toLocaleString()} 个文件`
+              : !a.location
+                ? a.reason
+                : a.estimated && a.sizeMb > 0
+                  ? '系统登记估算'
+                  : '';
             return (
               <div
                 className="sheet-item"
                 key={a.id || `${a.name}-${a.location}`}
                 onContextMenu={(e) => openAppCtx(e, a)}
               >
-                <div className="app-line" title="右键可打开安装目录、查看详情或复制路径">
+                <div className="app-line" title="右键可打开安装目录、实测真实大小、查残留或复制路径">
+                  <LocalAppAvatar
+                    iconData={a.iconData}
+                    name={a.name}
+                    bg={hashColor(a.name, palette)}
+                  />
                   <div className="app-row-main">
                     <div className="app-row-title">
                       <b>{a.name}</b>
                       {a.source === 'steam' || a.source === 'epic' ? (
                         <em className="pill-accent">{a.source.toUpperCase()}</em>
+                      ) : catLabel ? (
+                        <em className={appCat === 'system' ? 'pill-warn' : 'pill-muted'}>{catLabel}</em>
+                      ) : null}
+                      {a.drive.toUpperCase() === 'C:' ? (
+                        <em className="pill-muted">C 盘</em>
                       ) : null}
                     </div>
-                    <div className="app-row-why">
-                      {metaLine ? `${metaLine} · ` : ''}
-                      {m ? `共 ${m.files.toLocaleString()} 个文件` : a.location || a.reason}
-                    </div>
+                    {metaLine || subDetail ? (
+                      <div className="app-row-why">
+                        {[metaLine, subDetail].filter(Boolean).join(' · ')}
+                      </div>
+                    ) : null}
+                    {a.location ? (
+                      <div className="app-row-path" title={a.location}>
+                        {a.location}
+                      </div>
+                    ) : null}
                   </div>
                   <div className="app-row-right horizontal">
-                    <span className="app-row-size">{sizeText}</span>
+                    <span
+                      className="app-row-size"
+                      title={
+                        !m && a.estimated && a.sizeMb > 0
+                          ? '系统注册表估算值，点击右键「实测文件夹大小」可查看硬盘真实占用'
+                          : undefined
+                      }
+                    >
+                      {sizeText}
+                    </span>
                     <div className="app-row-btns">
                       {a.location && !m && a.sizeMb === 0 ? (
                         <button
@@ -572,6 +723,21 @@ export function AppsView() {
             </>
           ) : null}
           <div className="ctx-sep" />
+          <button
+            type="button"
+            role="menuitem"
+            className="ctx-item"
+            onClick={() => {
+              const a = ctxMenu.app;
+              setCtxMenu(null);
+              sendChat(
+                `请帮我查一下「${a.name}」（厂商：${a.publisher || '未知'}）在 C 盘 AppData 和用户目录里占了多少缓存或数据，哪些能安全清理放到左侧「AI 推荐」？`,
+              );
+            }}
+          >
+            <Icon name="search" />
+            <span>查该软件 C 盘缓存</span>
+          </button>
           <button
             type="button"
             role="menuitem"

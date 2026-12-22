@@ -11,6 +11,7 @@ export function TitleBar() {
     scan,
     scanning,
     planning,
+    planProgress,
     cleaning,
     cleanProgress,
     lastClean,
@@ -21,14 +22,18 @@ export function TitleBar() {
     sending,
     activeTool,
     unreadProposals,
+    chatCollapsed,
+    updateInfo,
     setCat,
     showSettings,
     cycleTheme,
+    toggleChatCollapsed,
   } = useStore(
     useShallow((s) => ({
       scan: s.scan,
       scanning: s.scanning,
       planning: s.planning,
+      planProgress: s.planProgress,
       cleaning: s.cleaning,
       cleanProgress: s.cleanProgress,
       lastClean: s.lastClean,
@@ -39,9 +44,12 @@ export function TitleBar() {
       sending: s.sending,
       activeTool: s.activeTool,
       unreadProposals: s.unreadProposals,
+      chatCollapsed: s.chatCollapsed,
+      updateInfo: s.updateInfo,
       setCat: s.setCat,
       showSettings: s.showSettings,
       cycleTheme: s.cycleTheme,
+      toggleChatCollapsed: s.toggleChatCollapsed,
     })),
   );
   const [maximized, setMaximized] = useState(false);
@@ -110,7 +118,10 @@ export function TitleBar() {
     }
   } else if (planning) {
     statusTone = 'busy';
-    statusText = '正在准备清理…';
+    statusText =
+      planProgress && planProgress.totalItems > 0
+        ? `正在核对 · ${planProgress.doneItems}/${planProgress.totalItems} ${planProgress.itemName || ''}`.trim()
+        : '正在核对清理项…';
   } else if (scanning) {
     statusTone = 'busy';
     statusText = `正在扫描 · ${progress.done} / ${progress.total} ${progress.name || ''}`.trim();
@@ -175,6 +186,27 @@ export function TitleBar() {
       </button>
 
       <div className="tb-right">
+        {updateInfo?.hasUpdate ? (
+          <button
+            type="button"
+            className="tb-upd-pill"
+            onClick={() => showSettings(true, 'about')}
+            title={`发现新版本 ${updateInfo.tag}（${updateInfo.sourceLabel}），点击查看并一键升级`}
+          >
+            <i className="tb-upd-dot" />
+            <span>新版 {updateInfo.tag}</span>
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className={`tb-tool tb-ai-toggle ${!chatCollapsed ? 'active' : ''} ${chatCollapsed && unreadProposals > 0 ? 'has-dot' : ''}`}
+          onClick={() => toggleChatCollapsed()}
+          title={chatCollapsed ? '展开 AI 清理顾问 (Ctrl+J)' : '收起 AI 清理顾问 (Ctrl+J)'}
+          aria-label={chatCollapsed ? '展开 AI 清理顾问' : '收起 AI 清理顾问'}
+          aria-pressed={!chatCollapsed}
+        >
+          <Icon name="panelRight" />
+        </button>
         <button
           type="button"
           className="tb-tool"
@@ -186,9 +218,9 @@ export function TitleBar() {
         </button>
         <button
           type="button"
-          className="tb-tool"
-          onClick={() => showSettings(true, 'appearance')}
-          title="设置"
+          className={`tb-tool ${updateInfo?.hasUpdate ? 'has-dot' : ''}`}
+          onClick={() => showSettings(true, updateInfo?.hasUpdate ? 'about' : 'appearance')}
+          title={updateInfo?.hasUpdate ? `设置 · 发现新版本 ${updateInfo.tag}` : '设置'}
           aria-label="打开设置"
         >
           <Icon name="gear" />

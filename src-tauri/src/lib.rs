@@ -17,11 +17,11 @@ mod util;
 mod win;
 
 use model::{
-    AgentInfo, AppInfo, BoostReport, BoosterConfig, BoosterSnapshot, ChatMsg, ChatReply,
-    ChatStreamEvent, DeepScanResult, DirMeasure, DiskDiagnoseResult, DiskInfo,
+    AgentInfo, AppInfo, AppMeta, BoostReport, BoosterConfig, BoosterSnapshot, ChatMsg, ChatReply,
+    ChatStreamEvent, CloseAppsResult, DeepScanResult, DirMeasure, DiskDiagnoseResult, DiskInfo,
     ExtractProposalsResult, FrozenJob, JobItem, JobResult, JournalEntry, MemStatus, Plan,
     ProbeResult, Proposal, ScanProgress, ScanResult, Settings, StartupItem, UpdateApplyResult,
-    UpdateCheckResult,
+    UpdateCheckResult, VirtualMemoryInfo,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex};
 use tauri::Emitter;
 
 static TRAY_READY: AtomicBool = AtomicBool::new(false);
+static JUST_UPDATED: AtomicBool = AtomicBool::new(false);
 static LAST_BOOSTER_SHOW_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_BOOSTER_HIDE_MS: AtomicU64 = AtomicU64::new(0);
 
@@ -104,6 +105,7 @@ fn wide_z(s: &str) -> Vec<u16> {
 /// 单实例守卫：若 Cleara 已常驻托盘，唤醒已有主窗口并退出重复启动的进程；
 /// 若处于原地热更新重启（`--updated`），则短暂等待旧进程平稳退出并接管互斥锁。
 fn acquire_single_instance(wait_previous_exit: bool) -> Option<SingleInstanceGuard> {
+    const ERROR_ACCESS_DENIED: u32 = 5;
     const ERROR_ALREADY_EXISTS: u32 = 183;
     const EVENT_MODIFY_STATE: u32 = 0x0002;
     let mutex_name = wide_z("Local\\Cleaner_SingleInstance_v1");
@@ -112,6 +114,22 @@ fn acquire_single_instance(wait_previous_exit: bool) -> Option<SingleInstanceGua
     for attempt in 0..max_tries {
         let h_mutex = unsafe { CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr()) };
         if h_mutex.is_null() {
+            let last_err = unsafe { GetLastError() };
+            // 权限拒绝（ERROR_ACCESS_DENIED）说明已有管理员高权限实例正持有同名互斥锁，绝不重复多开第二个实例
+            if last_err == ERROR_ACCESS_DENIED {
+                if wait_previous_exit && attempt + 1 < max_tries {
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                    continue;
+                }
+                let ev = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, wake_name.as_ptr()) };
+                if !ev.is_null() {
+                    unsafe {
+                        SetEvent(ev);
+                        CloseHandle(ev);
+                    }
+                }
+                return None;
+            }
             return Some(SingleInstanceGuard {
                 mutex_handle: std::ptr::null_mut(),
                 wake_event: std::ptr::null_mut(),
@@ -210,11 +228,17 @@ fn toggle_booster_at(app: &tauri::AppHandle, anchor: Option<(i32, i32)>) {
     let _ = w.set_focus();
 }
 
+pub struct CachedPlan {
+    pub plan: Plan,
+    pub job: FrozenJob,
+}
+
 pub struct AppState {
     pub scan: Mutex<Option<ScanResult>>,
     pub deep_scan: Mutex<Option<DeepScanResult>>,
     pub proposals: Mutex<Vec<Proposal>>,
-    pub frozen_plans: Mutex<HashMap<String, FrozenJob>>,
+    pub frozen_plans: Mutex<HashMap<String, CachedPlan>>,
+    pub plan_cancel: Mutex<Option<Arc<AtomicBool>>>,
     pub mutation_lock: Arc<tokio::sync::Mutex<()>>,
     pub booster_lock: Arc<tokio::sync::Mutex<()>>,
     pub chat_cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
@@ -257,12 +281,15 @@ fn is_elevated() -> bool {
 }
 
 #[tauri::command]
-fn relaunch_as_admin(app: tauri::AppHandle) -> Result<(), String> {
+fn relaunch_as_admin(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> Result<(), String> {
     if win::is_elevated() {
         return Ok(());
     }
+    if state.mutation_lock.try_lock().is_err() {
+        return Err("当前正在执行清理、卸载或更新任务，请等待完成后再切换管理员模式".into());
+    }
     if tauri::is_dev() {
-        return Err("开发模式下请以管理员身份启动开发终端；正式打包版点此可按需提权（仅用于修改系统级启动项或深度回收内存，绝不用于删除系统盘文件）。".into());
+        return Err("开发模式下请以管理员身份启动开发终端；正式打包版点此可按需提权（仅用于修改系统级启动项、虚拟内存或深度回收内存，绝不用于删除系统盘文件）。".into());
     }
     win::relaunch_as_admin()?;
     app.exit(0);
@@ -362,9 +389,28 @@ fn list_disks() -> Vec<DiskInfo> {
 
 #[tauri::command]
 async fn list_installed_apps() -> Result<Vec<AppInfo>, String> {
-    tauri::async_runtime::spawn_blocking(win::installed_apps)
+    tauri::async_runtime::spawn_blocking(|| win::installed_apps_with_icons(true))
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_virtual_memory_info() -> Result<VirtualMemoryInfo, String> {
+    tauri::async_runtime::spawn_blocking(diagnose::get_virtual_memory_info)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn configure_virtual_memory(
+    mode: String,
+    target_drive: Option<String>,
+) -> Result<VirtualMemoryInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        diagnose::configure_virtual_memory(&mode, target_drive.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -534,7 +580,29 @@ fn clear_agent_proposals(state: tauri::State<'_, AppState>) {
 }
 
 #[tauri::command]
+fn cancel_plan(state: tauri::State<'_, AppState>) {
+    if let Some(flag) = lock_or_recover(&state.plan_cancel).as_ref() {
+        flag.store(true, Ordering::Relaxed);
+    }
+}
+
+#[tauri::command]
+fn set_plan_delete_mode(
+    state: tauri::State<'_, AppState>,
+    plan_id: String,
+    delete_mode: String,
+) -> Result<Plan, String> {
+    let mut cache = lock_or_recover(&state.frozen_plans);
+    let cached = cache
+        .get_mut(&plan_id)
+        .ok_or_else(|| "清理计划已失效，请重新核对".to_string())?;
+    job::switch_frozen_plan_mode(&mut cached.plan, &mut cached.job, &delete_mode)?;
+    Ok(cached.plan.clone())
+}
+
+#[tauri::command]
 async fn plan_cleanup(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     items: Vec<JobItem>,
     delete_mode_override: Option<String>,
@@ -548,6 +616,14 @@ async fn plan_cleanup(
         Some(m) if !m.is_empty() => job::validate_delete_mode(m)?,
         _ => st.delete_mode.clone(),
     };
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut slot = lock_or_recover(&state.plan_cancel);
+        if let Some(prev) = slot.replace(Arc::clone(&cancel)) {
+            prev.store(true, Ordering::Relaxed);
+        }
+    }
 
     // 严格核对每条前端入参必须源自后端已颁发的扫描条目、深度扫描快照或只读顾问建议，绝不接受任意未审阅路径
     let mut verified_items: Vec<JobItem> = Vec::new();
@@ -568,20 +644,26 @@ async fn plan_cleanup(
                     cat: x.cat.clone(),
                     path: x.path.clone(),
                     min_age_days: 0,
+                    allow_locked: false,
                 }),
             "deep" | "deep_media" => last_deep
                 .as_ref()
-                .and_then(|ds| ds.items.iter().find(|x| x.id == it.id && !x.read_only))
+                .and_then(|ds| {
+                    ds.items
+                        .iter()
+                        .find(|x| x.id == it.id && (!x.read_only || it.allow_locked))
+                })
                 .map(|x| JobItem {
                     id: x.id.clone(),
                     name: x.name.clone(),
-                    cat: if x.kind == "chat_media" {
+                    cat: if x.kind == "chat_media" || x.kind == "ai_data" {
                         "deep_media".into()
                     } else {
                         "deep".into()
                     },
                     path: x.path.clone(),
                     min_age_days: it.min_age_days,
+                    allow_locked: it.allow_locked,
                 }),
             "agent" => proposals
                 .iter()
@@ -592,6 +674,7 @@ async fn plan_cleanup(
                     cat: "agent".into(),
                     path: p.path.clone(),
                     min_age_days: 0,
+                    allow_locked: false,
                 }),
             _ => Some(it.clone()),
         };
@@ -601,28 +684,51 @@ async fn plan_cleanup(
         }
     }
 
-    let (mut plan, frozen) = tauri::async_runtime::spawn_blocking(move || {
-        job::build_frozen_plan_with_deep(
+    let cancel_bg = Arc::clone(&cancel);
+    let emit_app = app.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        job::build_frozen_plan_with_progress(
             &verified_items,
             &effective_mode,
             &st.whitelist,
             &st.custom_rules,
             last_deep.as_ref(),
+            Some(cancel_bg.as_ref()),
+            &|prog| {
+                let _ = emit_app.emit("plan-progress", prog);
+            },
         )
     })
     .await
-    .map_err(|e| e.to_string())??;
+    .map_err(|e| e.to_string())?;
+    {
+        let mut slot = lock_or_recover(&state.plan_cancel);
+        if slot.as_ref().map(|cur| Arc::ptr_eq(cur, &cancel)).unwrap_or(false) {
+            *slot = None;
+        }
+    }
+    let (mut plan, frozen) = res?;
     plan.blocked.extend(rejected);
     {
         let mut cache = lock_or_recover(&state.frozen_plans);
         let now = util::now_secs();
-        cache.retain(|_, v| now.saturating_sub(v.created_at) <= 300);
+        cache.retain(|_, v| now.saturating_sub(v.job.created_at) <= 600);
         if cache.len() >= MAX_CACHED_PLANS {
-            if let Some(oldest) = cache.iter().min_by_key(|(_, v)| v.created_at).map(|(k, _)| k.clone()) {
+            if let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, v)| v.job.created_at)
+                .map(|(k, _)| k.clone())
+            {
                 cache.remove(&oldest);
             }
         }
-        cache.insert(frozen.plan_id.clone(), frozen);
+        cache.insert(
+            frozen.plan_id.clone(),
+            CachedPlan {
+                plan: plan.clone(),
+                job: frozen,
+            },
+        );
     }
     Ok(plan)
 }
@@ -635,20 +741,21 @@ async fn run_cleanup(
     acknowledged: bool,
 ) -> Result<JobResult, String> {
     let _guard = state.mutation_lock.try_lock().map_err(|_| BUSY_ERR.to_string())?;
-    let mut frozen = lock_or_recover(&state.frozen_plans)
+    let mut cached = lock_or_recover(&state.frozen_plans)
         .remove(&plan_id)
         .ok_or_else(|| "清理计划不存在、已使用或因配置更新而失效，请重新打开确认窗口".to_string())?;
-    if frozen.requires_ack && !acknowledged {
-        lock_or_recover(&state.frozen_plans).insert(plan_id, frozen);
+    if cached.job.requires_ack && !acknowledged {
+        lock_or_recover(&state.frozen_plans).insert(plan_id, cached);
         return Err("本次清理包含需二次确认的高风险操作，请先勾选确认框".into());
     }
     // 执行前合并最新白名单（fail-closed）
     let latest_wl = settings::load_strict()?.whitelist;
     for w in latest_wl {
-        if !frozen.whitelist.contains(&w) {
-            frozen.whitelist.push(w);
+        if !cached.job.whitelist.contains(&w) {
+            cached.job.whitelist.push(w);
         }
     }
+    let frozen = cached.job;
     let cleaned_agent_ids: HashSet<String> = frozen
         .files
         .iter()
@@ -714,7 +821,7 @@ async fn locks_for_item(
     };
     tauri::async_runtime::spawn_blocking(move || {
         let files = if let Some(ref di) = deep_item {
-            deep::files_for_deep_item(di, 0, &st.whitelist, Some(200))
+            deep::files_for_deep_item_for_locks(di, &st.whitelist, Some(200))
         } else {
             scan::files_for_item_limited(&id, &cat, &path, &st.whitelist, &st.custom_rules, Some(200))
         };
@@ -950,6 +1057,15 @@ fn get_theme() -> String {
 }
 
 #[tauri::command]
+fn get_app_meta() -> AppMeta {
+    AppMeta {
+        version: updater::current_version().to_string(),
+        just_updated: JUST_UPDATED.load(Ordering::Relaxed),
+        install_kind: updater::detect_install_kind().to_string(),
+    }
+}
+
+#[tauri::command]
 async fn check_update(mirror_override: Option<String>) -> Result<UpdateCheckResult, String> {
     let saved = settings::load();
     let mirror = mirror_override
@@ -961,7 +1077,9 @@ async fn check_update(mirror_override: Option<String>) -> Result<UpdateCheckResu
     } else {
         saved.update_mirror_url
     };
-    updater::check_for_updates(&eff).await
+    let res = updater::check_for_updates(&eff).await?;
+    let _ = settings::record_update_checked_now();
+    Ok(res)
 }
 
 fn norm_sync_path(raw: &str) -> String {
@@ -1036,8 +1154,14 @@ fn sync_cached_scans_after_cleanup(state: &AppState, res: &JobResult) {
                 let freed_mb = (e.bytes as f64) / 1_048_576.0;
                 let rem_mb = (it.mb - freed_mb).max(0.0);
                 let rem_files = it.files.saturating_sub(e.files);
-                if e.failed == 0 && (e.skipped == 0 || rem_mb < 1.0 || rem_files == 0) {
-                    if it.kind != "chat_media" {
+                let supports_age = it.kind == "chat_media" || it.kind == "ai_data";
+                let remove_item = if supports_age {
+                    e.failed == 0 && rem_files == 0
+                } else {
+                    e.failed == 0 && (e.skipped == 0 || rem_mb < 1.0 || rem_files == 0)
+                };
+                if remove_item {
+                    if !supports_age {
                         for r in &it.roots {
                             let np = norm_sync_path(r);
                             if np.len() >= 4 {
@@ -1105,9 +1229,10 @@ async fn download_and_apply_update(
     install_kind: String,
     mirror_override: Option<String>,
 ) -> Result<UpdateApplyResult, String> {
-    if state.mutation_lock.try_lock().is_err() {
-        return Err("当前正在执行清理或卸载任务，请等待完成后再更新升级".into());
-    }
+    let mut_guard = state
+        .mutation_lock
+        .try_lock()
+        .map_err(|_| "当前正在执行清理或卸载任务，请等待完成后再更新升级".to_string())?;
     let saved = settings::load();
     let mirror = mirror_override.unwrap_or_default().trim().to_string();
     let eff = if !mirror.is_empty() {
@@ -1127,6 +1252,7 @@ async fn download_and_apply_update(
         },
     )
     .await?;
+    drop(mut_guard);
     if res.should_exit {
         let exit_app = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -1134,6 +1260,23 @@ async fn download_and_apply_update(
             let _ = try_exit_safely(&exit_app);
         });
     }
+    Ok(res)
+}
+
+#[tauri::command]
+async fn close_blocking_apps(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    exe_names: Vec<String>,
+) -> Result<CloseAppsResult, String> {
+    let _guard = state
+        .booster_lock
+        .try_lock()
+        .map_err(|_| BOOSTER_BUSY_ERR.to_string())?;
+    let res = tauri::async_runtime::spawn_blocking(move || booster::close_blocking_apps(&exe_names))
+        .await
+        .map_err(|e| e.to_string())??;
+    let _ = app.emit("booster-changed", ());
     Ok(res)
 }
 
@@ -1200,9 +1343,12 @@ pub fn run() {
     chat::cleanup_stale_ai_temp_dirs();
     booster::clear_checked_on_startup();
     let start_in_tray = std::env::args().any(|a| a.eq_ignore_ascii_case("--tray"));
-    let wait_prev_exit = std::env::args().any(|a| {
-        a.eq_ignore_ascii_case("--updated") || a.eq_ignore_ascii_case("--relaunch")
-    });
+    let is_updated_launch = std::env::args().any(|a| a.eq_ignore_ascii_case("--updated"));
+    if is_updated_launch {
+        JUST_UPDATED.store(true, Ordering::Relaxed);
+    }
+    let wait_prev_exit =
+        is_updated_launch || std::env::args().any(|a| a.eq_ignore_ascii_case("--relaunch"));
     let Some(instance_guard) = acquire_single_instance(wait_prev_exit) else {
         return;
     };
@@ -1217,6 +1363,7 @@ pub fn run() {
             deep_scan: Mutex::new(None),
             proposals: Mutex::new(Vec::new()),
             frozen_plans: Mutex::new(HashMap::new()),
+            plan_cancel: Mutex::new(None),
             mutation_lock: Arc::new(tokio::sync::Mutex::new(())),
             booster_lock: Arc::new(tokio::sync::Mutex::new(())),
             chat_cancels: Mutex::new(HashMap::new()),
@@ -1415,6 +1562,8 @@ pub fn run() {
             chat_cancel,
             extract_chat_proposals,
             plan_cleanup,
+            cancel_plan,
+            set_plan_delete_mode,
             run_cleanup,
             list_journal,
             clear_journal,
@@ -1424,6 +1573,8 @@ pub fn run() {
             list_startup_items,
             set_startup_enabled,
             diagnose_c_drive,
+            get_virtual_memory_info,
+            configure_virtual_memory,
             open_system_tool,
             open_external_url,
             booster_scan,
@@ -1435,6 +1586,7 @@ pub fn run() {
             booster_run,
             booster_trim_group,
             booster_kill_port,
+            close_blocking_apps,
             toggle_booster_popup,
             show_main_window,
             quit_app,
@@ -1442,6 +1594,7 @@ pub fn run() {
             relaunch_as_admin,
             get_autostart,
             set_autostart,
+            get_app_meta,
             check_update,
             download_and_apply_update,
             log_dir,

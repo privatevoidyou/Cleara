@@ -17,24 +17,24 @@ import { ModelPicker } from './ModelPicker';
 const CHIPS = [
   {
     icon: 'harddrive',
-    label: '全盘看看能删啥',
-    sub: '直接告诉我哪些放心删、哪些别碰',
+    label: '深挖 C 盘能删的',
+    sub: '全面排查 C 盘软件缓存、更新包与离线数据',
     prompt:
-      '请帮我全盘排查占用大的缓存和大文件，用大白话极简按「放心删 / 建议删 / 别乱删」告诉我结论，能删的直接放到左侧「AI 推荐」，不常用大软件给出官方卸载卡片。',
+      '请重点深挖我 C 盘里所有软件沉淀的缓存、旧更新安装包（*-updater）、浏览器大站离线存储（WebStorage/IndexedDB）、腾讯/社交软件运行缓存、LocalLow、.cache 与 AI 历史产物，用大白话极简按「放心删 / 建议删 / 别乱删」汇报，把全部真实可清理子目录尽可能全地放进左侧「AI 推荐」，不常用大软件给出官方卸载卡片。',
   },
   {
     icon: 'search',
-    label: '排查 C 盘隐藏占用',
-    sub: '快速查 .codex / AppData 等大目录',
+    label: '全盘看看能删啥',
+    sub: '跨 C/D/E 盘查大缓存与大文件',
     prompt:
-      '请帮我查一下 C 盘用户目录和 AppData 里占用较大的隐藏缓存或旧记录（绝不碰登录凭据），用大白话精简告诉我哪些放心删、哪些建议删，能删的直接放到左侧「AI 推荐」。',
+      '请帮我全盘排查占用大的缓存和大文件，用大白话极简按「放心删 / 建议删 / 别乱删」告诉我结论，能删的直接放到左侧「AI 推荐」，不常用大软件给出官方卸载卡片。',
   },
   {
     icon: 'shield',
     label: '微信 / QQ / 飞书',
     sub: '分清能删缓存与聊天记录',
     prompt:
-      '请帮我查一下微信、QQ、飞书、企业微信各占了多大空间，用大白话精简告诉我哪些缓存能放心删、哪些图片视频可按需清，把可删项直接放到左侧「AI 推荐」。',
+      '请帮我查一下微信、QQ、飞书、企业微信在 C 盘和其他盘各占了多大空间，用大白话精简告诉我哪些缓存能放心删、哪些图片视频和本地文字聊天记录可按需清，把可删项直接放到左侧「AI 推荐」。',
   },
   {
     icon: 'move',
@@ -544,7 +544,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
           </div>
           <button type="button" className="proposal-link ready" onClick={onJumpAgent}>
             <span>
-              去左侧「AI 推荐」清理（{props.length} 项
+              查看左侧「AI 推荐」（本轮推荐 {props.length} 项
               {propTotalMb > 0 ? ` · ${fmtSize(propTotalMb)}` : ''}）
             </span>
             <Icon name="chev" className="rot-r" />
@@ -745,11 +745,15 @@ export function ChatPanel() {
 
   useEffect(() => {
     const applyClamped = () => {
-      const maxW = Math.min(580, Math.max(300, window.innerWidth - 610));
+      if (useStore.getState().chatCollapsed) {
+        document.documentElement.style.setProperty('--chat-w', '0px');
+        return;
+      }
+      const maxW = Math.min(580, Math.max(280, window.innerWidth - 580));
       try {
         const saved = Number(window.localStorage.getItem('cleaner.chatWidth'));
-        if (Number.isFinite(saved) && saved >= 300) {
-          const clamped = Math.round(Math.min(maxW, Math.max(300, saved)));
+        if (Number.isFinite(saved) && saved >= 280) {
+          const clamped = Math.round(Math.min(maxW, Math.max(280, saved)));
           document.documentElement.style.setProperty('--chat-w', `${clamped}px`);
         }
       } catch {
@@ -777,11 +781,19 @@ export function ChatPanel() {
     const startX = e.clientX;
     const aside = e.currentTarget.parentElement as HTMLElement | null;
     const startW = aside ? aside.getBoundingClientRect().width : 376;
+    let lastRawW = startW;
     setDragging(true);
     const onMove = (ev: PointerEvent) => {
-      const maxW = Math.min(580, Math.max(300, window.innerWidth - 610));
-      const next = Math.round(Math.min(maxW, Math.max(300, startW + (startX - ev.clientX))));
-      document.documentElement.style.setProperty('--chat-w', `${next}px`);
+      const maxW = Math.min(580, Math.max(280, window.innerWidth - 580));
+      lastRawW = startW + (startX - ev.clientX);
+      if (lastRawW < 220) {
+        // 磁吸折叠过渡区：给用户清晰的即将收起阻尼手感
+        const visualW = Math.round(Math.max(128, lastRawW * 0.85));
+        document.documentElement.style.setProperty('--chat-w', `${visualW}px`);
+      } else {
+        const next = Math.round(Math.min(maxW, Math.max(280, lastRawW)));
+        document.documentElement.style.setProperty('--chat-w', `${next}px`);
+      }
     };
     const finish = () => {
       setDragging(false);
@@ -789,9 +801,15 @@ export function ChatPanel() {
       window.removeEventListener('pointerup', finish);
       window.removeEventListener('pointercancel', finish);
       dragCleanupRef.current = null;
+      if (lastRawW < 220) {
+        useStore.getState().setChatCollapsed(true);
+        return;
+      }
+      const maxW = Math.min(580, Math.max(280, window.innerWidth - 580));
+      const finalW = Math.round(Math.min(maxW, Math.max(280, lastRawW)));
+      document.documentElement.style.setProperty('--chat-w', `${finalW}px`);
       try {
-        const cur = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--chat-w'));
-        if (Number.isFinite(cur)) window.localStorage.setItem('cleaner.chatWidth', String(Math.round(cur)));
+        window.localStorage.setItem('cleaner.chatWidth', String(finalW));
       } catch {
         /* ignore */
       }
@@ -800,6 +818,17 @@ export function ChatPanel() {
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', finish);
     window.addEventListener('pointercancel', finish);
+  };
+
+  const resetChatWidth = () => {
+    const maxW = Math.min(580, Math.max(280, window.innerWidth - 580));
+    const defW = Math.round(Math.min(maxW, 376));
+    document.documentElement.style.setProperty('--chat-w', `${defW}px`);
+    try {
+      window.localStorage.setItem('cleaner.chatWidth', String(defW));
+    } catch {
+      /* ignore */
+    }
   };
 
   const handleScroll = () => {
@@ -883,7 +912,8 @@ export function ChatPanel() {
       <div
         className="chat-resizer"
         onPointerDown={startResize}
-        title="拖动调整对话框宽度"
+        onDoubleClick={resetChatWidth}
+        title="拖动调整宽度；向右侧拖窄可磁吸收起，双击恢复默认宽度"
         aria-hidden="true"
       />
       <div className="chat-head">
@@ -921,6 +951,15 @@ export function ChatPanel() {
             >
               <i className="conn-dot" aria-hidden="true" />
               <span>{connLabel}</span>
+            </button>
+            <button
+              type="button"
+              className="chat-fold-btn"
+              onClick={() => useStore.getState().setChatCollapsed(true)}
+              title="收起 AI 面板 (Ctrl+J)"
+              aria-label="收起 AI 面板"
+            >
+              <Icon name="panelRight" />
             </button>
           </div>
         </div>

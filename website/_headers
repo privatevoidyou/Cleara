@@ -3,6 +3,21 @@
   Referrer-Policy: strict-origin-when-cross-origin
   X-Frame-Options: DENY
 
+/styles.css
+  Cache-Control: public, max-age=3600, stale-while-revalidate=86400
+
+/app.js
+  Cache-Control: public, max-age=3600, stale-while-revalidate=86400
+
+/download-config.js
+  Cache-Control: public, max-age=300, must-revalidate
+
+/logo.png
+  Cache-Control: public, max-age=604800, immutable
+
+/favicon.ico
+  Cache-Control: public, max-age=604800, immutable
+
 /releases/latest/latest.json
   Cache-Control: public, max-age=60, must-revalidate
   Access-Control-Allow-Origin: *
