@@ -48,6 +48,8 @@ export function StartupView() {
   const [filter, setFilter] = useState<StartupFilter>('all');
   const [query, setQuery] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmClearOrphans, setConfirmClearOrphans] = useState(false);
+  const confirmTimerRef = useRef<number | undefined>(undefined);
   const [ctxMenu, setCtxMenu] = useState<{ item: StartupItem; left: number; top: number } | null>(null);
   const aliveRef = useRef(true);
 
@@ -55,6 +57,7 @@ export function StartupView() {
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
+      window.clearTimeout(confirmTimerRef.current);
     };
   }, []);
 
@@ -106,6 +109,84 @@ export function StartupView() {
       toast_(`已${next ? '启用' : '禁用'}「${item.displayName || item.name}」`);
     } catch (e) {
       if (aliveRef.current) toast_(`修改失败：${String(e)}`);
+    } finally {
+      if (aliveRef.current) setBusyId(null);
+    }
+  };
+
+  const deleteOrphan = async (item: StartupItem) => {
+    if (busyId !== null) return;
+    if (item.needsAdmin) {
+      toast_('该失效残留属于所有用户系统级启动项，请先点右上角「按需提权」后再清除');
+      return;
+    }
+    setBusyId(item.id);
+    try {
+      const msg = await api.deleteStartupOrphan(item.id);
+      if (!aliveRef.current) return;
+      setItems((prev) => prev.filter((x) => x.id !== item.id));
+      toast_(msg);
+    } catch (e) {
+      if (aliveRef.current) toast_(`清除失败：${String(e)}`);
+    } finally {
+      if (aliveRef.current) setBusyId(null);
+    }
+  };
+
+  const deleteAllOrphans = async () => {
+    if (busyId !== null) return;
+    if (!confirmClearOrphans) {
+      setConfirmClearOrphans(true);
+      window.clearTimeout(confirmTimerRef.current);
+      confirmTimerRef.current = window.setTimeout(() => setConfirmClearOrphans(false), 3500);
+      return;
+    }
+    window.clearTimeout(confirmTimerRef.current);
+    setConfirmClearOrphans(false);
+    setBusyId('__clear_orphans__');
+    try {
+      const res = await api.deleteAllStartupOrphans();
+      if (!aliveRef.current) return;
+      const list = await api.listStartupItems();
+      if (aliveRef.current) setItems(list);
+      toast_(res.message);
+    } catch (e) {
+      if (aliveRef.current) toast_(`批量清除失败：${String(e)}`);
+    } finally {
+      if (aliveRef.current) setBusyId(null);
+    }
+  };
+
+  const disableRecommended = async () => {
+    if (busyId !== null) return;
+    const targets = items.filter(isCanDisable);
+    if (targets.length === 0) return;
+    setBusyId('__disable_rec__');
+    let okCount = 0;
+    let adminSkip = 0;
+    try {
+      for (const it of targets) {
+        if (it.needsAdmin) {
+          adminSkip += 1;
+          continue;
+        }
+        try {
+          await api.setStartupEnabled(it.id, false);
+          okCount += 1;
+        } catch {
+          /* ignore single failure */
+        }
+      }
+      if (!aliveRef.current) return;
+      const list = await api.listStartupItems();
+      if (aliveRef.current) setItems(list);
+      if (okCount > 0 && adminSkip > 0) {
+        toast_(`已关闭 ${okCount} 项建议可关自启软件；另有 ${adminSkip} 项需点击「按需提权」`);
+      } else if (okCount > 0) {
+        toast_(`已一键关闭 ${okCount} 项非必要开机自启软件（随时可重新打开）`);
+      } else if (adminSkip > 0) {
+        toast_(`这 ${adminSkip} 项属于系统级启动项，请先点右上角「按需提权」`);
+      }
     } finally {
       if (aliveRef.current) setBusyId(null);
     }
@@ -171,9 +252,37 @@ export function StartupView() {
               已启用 {filterCounts.enabled} / {items.length}
             </span>
           </h2>
-          <p>与 Windows 任务管理器同步的无损开机启动开关，自动识别本地图标、中文程序名与重复/核心驱动保护项。</p>
+          <p>与 Windows 任务管理器同步的开机启动开关，帮你关掉拖慢开机的后台程序、彻底清理已卸载软件的残留项。</p>
         </div>
         <div className="view-head-acts">
+          {filterCounts.can_disable > 0 ? (
+            <LiquidButton
+              variant="glass"
+              size="sm"
+              disabled={loading || busyId !== null}
+              onClick={() => void disableRecommended()}
+              title="一键关闭非核心的更新器、重复项与已卸载残留自启开关（随时可恢复）"
+            >
+              {busyId === '__disable_rec__'
+                ? '关闭中…'
+                : `一键关闭建议项 (${filterCounts.can_disable})`}
+            </LiquidButton>
+          ) : null}
+          {filterCounts.orphan > 0 ? (
+            <LiquidButton
+              variant="danger"
+              size="sm"
+              disabled={loading || busyId !== null}
+              onClick={() => void deleteAllOrphans()}
+              title="从启动项列表与系统登记表中彻底移除程序已不存在的失效残留"
+            >
+              {busyId === '__clear_orphans__'
+                ? '清除中…'
+                : confirmClearOrphans
+                  ? `再次点击确认清除 (${filterCounts.orphan})`
+                  : `一键清除失效残留 (${filterCounts.orphan})`}
+            </LiquidButton>
+          ) : null}
           {!isElevated && items.some((i) => i.scope === 'machine') ? (
             <LiquidButton
               variant="glass"
@@ -255,8 +364,9 @@ export function StartupView() {
                 : '';
             const catMeta = STARTUP_CAT_LABEL[it.category || 'app'] ?? STARTUP_CAT_LABEL.app;
             const hasLocalPath = /^[a-zA-Z]:[\\/]/.test(exePath.trim());
-            const friendlySummary = !it.targetExists
-              ? `程序文件已不存在（${exeBase}），可放心关闭`
+            const isOrphan = !it.targetExists || it.category === 'orphan';
+            const friendlySummary = isOrphan
+              ? `程序文件已不存在（${exeBase}），可放心彻底清除`
               : it.protected && it.protectedReason
                 ? it.protectedReason
                 : parentHint
@@ -328,6 +438,30 @@ export function StartupView() {
                       <Icon name="shield" />
                       受保护
                     </span>
+                  ) : isOrphan ? (
+                    <>
+                      {it.enabled ? (
+                        <LiquidSwitch
+                          checked={it.enabled}
+                          disabled={busyId !== null}
+                          label={`切换 ${title}`}
+                          onChange={(v) => toggle(it, v)}
+                        />
+                      ) : null}
+                      <button
+                        type="button"
+                        className="mini-danger"
+                        disabled={busyId !== null}
+                        onClick={() => void deleteOrphan(it)}
+                        title={
+                          it.needsAdmin
+                            ? '系统级失效残留，点击右上角「按需提权」后可彻底移除'
+                            : '彻底清除该已卸载软件残留的无效启动项'
+                        }
+                      >
+                        {busyId === it.id ? '清除中…' : it.needsAdmin ? '需提权清除' : '清除残留'}
+                      </button>
+                    </>
                   ) : (
                     <LiquidSwitch
                       checked={it.enabled}
@@ -397,6 +531,24 @@ export function StartupView() {
             <Icon name="spark" />
             <span>问 AI 能不能关</span>
           </button>
+          {(!ctxMenu.item.targetExists || ctxMenu.item.category === 'orphan') && !ctxMenu.item.protected ? (
+            <>
+              <div className="ctx-sep" />
+              <button
+                type="button"
+                role="menuitem"
+                className="ctx-item danger"
+                onClick={() => {
+                  const it = ctxMenu.item;
+                  setCtxMenu(null);
+                  void deleteOrphan(it);
+                }}
+              >
+                <Icon name="trash" />
+                <span>彻底清除该失效残留</span>
+              </button>
+            </>
+          ) : null}
         </div>
       ) : null}
     </div>

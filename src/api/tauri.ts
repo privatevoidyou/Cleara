@@ -11,6 +11,7 @@ import type {
   ChatMsg,
   ChatReply,
   ChatStreamEvent,
+  CleanLeftoversResult,
   CleanProgress,
   CleanStats,
   CloseAppsResult,
@@ -30,7 +31,9 @@ import type {
   ScanProgress,
   ScanResult,
   Settings,
+  StartupCleanupResult,
   StartupItem,
+  UninstallLeftover,
   UpdateApplyResult,
   UpdateCheckResult,
   UpdateProgress,
@@ -133,6 +136,11 @@ export const tauriApi = {
   listStartupItems: () => invoke<StartupItem[]>('list_startup_items'),
   setStartupEnabled: (id: string, enabled: boolean) =>
     invoke<StartupItem>('set_startup_enabled', { id, enabled }),
+  deleteStartupOrphan: (id: string) => invoke<string>('delete_startup_orphan', { id }),
+  deleteAllStartupOrphans: () => invoke<StartupCleanupResult>('delete_all_startup_orphans'),
+  listUninstallLeftovers: () => invoke<UninstallLeftover[]>('list_uninstall_leftovers'),
+  cleanUninstallLeftovers: (ids: string[]) =>
+    invoke<CleanLeftoversResult>('clean_uninstall_leftovers', { ids }),
 
   diagnoseCDrive: () => invoke<DiskDiagnoseResult>('diagnose_c_drive'),
   getVirtualMemoryInfo: () => invoke<VirtualMemoryInfo>('get_virtual_memory_info'),

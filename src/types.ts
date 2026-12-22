@@ -51,6 +51,7 @@ export interface DeepCleanItem {
     | 'chat_db'
     | 'ai_data'
     | 'model_cache'
+    | 'mobile_backup'
     | 'web_data'
     | 'installer'
     | 'big_file'
@@ -448,6 +449,7 @@ export interface Plan {
   chatDbCount?: number;
   aiDataCount?: number;
   modelCacheCount?: number;
+  mobileBackupCount?: number;
   lockedUnlockCount?: number;
   highRiskItemIds?: string[];
   runningChatApps?: string[];
@@ -753,6 +755,31 @@ export interface ToastAction {
 export interface ToastState {
   message: string;
   action?: ToastAction;
+}
+
+export interface UninstallLeftover {
+  id: string;
+  name: string;
+  location: string;
+  uninstallCmd: string;
+  scope: 'user' | 'machine' | string;
+  locationLabel: string;
+  needsAdmin: boolean;
+}
+
+export interface CleanLeftoversResult {
+  deletedCount: number;
+  skippedAdminCount: number;
+  failed: [string, string][];
+  remaining: UninstallLeftover[];
+  message: string;
+}
+
+export interface StartupCleanupResult {
+  deletedCount: number;
+  skippedAdminCount: number;
+  failed: [string, string][];
+  message: string;
 }
 
 export const RISK_LABEL: Record<Risk, string> = {

@@ -107,6 +107,13 @@ fn is_model_cache_path_str(path: &str) -> bool {
         || low.contains("\\.lmstudio\\models")
 }
 
+fn is_mobile_backup_path_str(path: &str) -> bool {
+    let low = path.replace('/', "\\").to_ascii_lowercase();
+    low.contains("\\mobilesync\\backup")
+        || low.contains("\\hisuite\\backup")
+        || low.contains("\\miphoneassistant\\backup")
+}
+
 /// 生成不可变冻结清理计划（多线程并发核验 + 实时进度回报 + 支持中途取消，零重复内核风暴）
 pub fn build_frozen_plan_with_progress(
     items: &[JobItem],
@@ -165,6 +172,7 @@ pub fn build_frozen_plan_with_progress(
         chat_db_count: usize,
         ai_data_count: usize,
         model_cache_count: usize,
+        mobile_backup_count: usize,
         locked_unlock_count: usize,
         is_high_risk: bool,
         touches_chat_app: bool,
@@ -263,6 +271,9 @@ pub fn build_frozen_plan_with_progress(
                                     } else if deep_item.kind == "model_cache" {
                                         out.model_cache_count += 1;
                                         out.is_high_risk = true;
+                                    } else if deep_item.kind == "mobile_backup" {
+                                        out.mobile_backup_count += 1;
+                                        out.is_high_risk = true;
                                     } else if deep_item.kind == "chat_media" {
                                         out.media_count += 1;
                                         out.touches_chat_app = true;
@@ -322,6 +333,10 @@ pub fn build_frozen_plan_with_progress(
                                 }
                                 if is_model_cache_path_str(&it.path) {
                                     out.model_cache_count += 1;
+                                    out.is_high_risk = true;
+                                }
+                                if is_mobile_backup_path_str(&it.path) {
+                                    out.mobile_backup_count += 1;
                                     out.is_high_risk = true;
                                 }
                                 if Path::new(&it.path).is_dir() {
@@ -388,11 +403,12 @@ pub fn build_frozen_plan_with_progress(
                             }
                         }
 
-                        // 按冻结出的真实文件反推高影响警示，彻底防止父目录套壳漏报虚拟盘 / 聊天库 / AI 记忆 / 大模型缓存
+                        // 按冻结出的真实文件反推高影响警示，彻底防止父目录套壳漏报虚拟盘 / 聊天库 / AI 记忆 / 大模型缓存 / 手机整机备份
                         let mut hit_chat_db = false;
                         let mut hit_vdisk = false;
                         let mut hit_ai = false;
                         let mut hit_model = false;
+                        let mut hit_mobile = false;
                         for f in &out.files {
                             if !hit_chat_db && exec::is_chat_db_path_str(&f.path) {
                                 hit_chat_db = true;
@@ -406,7 +422,10 @@ pub fn build_frozen_plan_with_progress(
                             if !hit_model && is_model_cache_path_str(&f.path) {
                                 hit_model = true;
                             }
-                            if hit_chat_db && hit_vdisk && hit_ai && hit_model {
+                            if !hit_mobile && is_mobile_backup_path_str(&f.path) {
+                                hit_mobile = true;
+                            }
+                            if hit_chat_db && hit_vdisk && hit_ai && hit_model && hit_mobile {
                                 break;
                             }
                         }
@@ -425,6 +444,10 @@ pub fn build_frozen_plan_with_progress(
                         }
                         if hit_model && out.model_cache_count == 0 {
                             out.model_cache_count = 1;
+                            out.is_high_risk = true;
+                        }
+                        if hit_mobile && out.mobile_backup_count == 0 {
+                            out.mobile_backup_count = 1;
                             out.is_high_risk = true;
                         }
                     }
@@ -476,6 +499,7 @@ pub fn build_frozen_plan_with_progress(
         plan.chat_db_count += o.chat_db_count;
         plan.ai_data_count += o.ai_data_count;
         plan.model_cache_count += o.model_cache_count;
+        plan.mobile_backup_count += o.mobile_backup_count;
         plan.locked_unlock_count += o.locked_unlock_count;
         if o.is_high_risk && !o.item_id.is_empty() && !plan.high_risk_item_ids.contains(&o.item_id) {
             plan.high_risk_item_ids.push(o.item_id.clone());
@@ -528,6 +552,7 @@ pub fn build_frozen_plan_with_progress(
         || plan.chat_db_count > 0
         || plan.ai_data_count > 0
         || plan.model_cache_count > 0
+        || plan.mobile_backup_count > 0
         || plan.locked_unlock_count > 0;
     let frozen = FrozenJob {
         plan_id,

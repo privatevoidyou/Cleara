@@ -161,12 +161,6 @@ fn discover_extra_electron_cache_dirs(covered_prefixes: &[String]) -> Vec<String
         "thunder network", "antigravity", "roxybrowser", "orca", "unity", "pnpm-cache",
         "pnpm",
     ];
-    const STRICT_CHROMIUM_SUBS: &[&str] = &[
-        "Code Cache",
-        "GPUCache",
-        "DawnWebGPUCache",
-        "DawnGraphiteCache",
-    ];
     const VERIFIED_EXTRA_SUBS: &[&str] = &["Cache", "Crashpad"];
     let mut out = Vec::new();
     let mut seen: HashSet<String> = covered_prefixes
@@ -176,60 +170,37 @@ fn discover_extra_electron_cache_dirs(covered_prefixes: &[String]) -> Vec<String
     let is_covered = |k: &str, cov: &HashSet<String>| -> bool {
         cov.contains(k) || cov.iter().any(|p| crate::util::path_has_component_prefix(k, p) || crate::util::path_has_component_prefix(p, k))
     };
+    let mut roots: Vec<PathBuf> = Vec::new();
     for env_key in ["APPDATA", "LOCALAPPDATA"] {
-        let Ok(v) = std::env::var(env_key) else { continue };
-        let base = PathBuf::from(&v);
-        if !base.is_dir() || has_reparse_ancestor_or_self(&base) {
-            continue;
+        if let Ok(v) = std::env::var(env_key) {
+            let base = PathBuf::from(&v);
+            if base.is_dir() && !has_reparse_ancestor_or_self(&base) {
+                roots.push(base);
+            }
         }
-        let Ok(rd) = std::fs::read_dir(&base) else { continue };
-        for entry in rd.flatten() {
-            let app_dir = entry.path();
-            if !app_dir.is_dir() || crate::util::is_reparse_point(&app_dir) {
-                continue;
-            }
-            let low = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if low.starts_with('.') || low.ends_with("-updater") || SKIP_VENDORS.contains(&low.as_str()) {
-                continue;
-            }
-            let verified_chromium = is_chromium_electron_app_dir(&app_dir);
-            let subs_iter = STRICT_CHROMIUM_SUBS
-                .iter()
-                .chain(if verified_chromium { VERIFIED_EXTRA_SUBS.iter() } else { [].iter() });
-            for sub in subs_iter {
+    }
+    let empty_wl = WhitelistMatcher::compile(&[]);
+    let candidates =
+        crate::mass_rules::discover_two_level_app_candidates(&roots, SKIP_VENDORS, &empty_wl);
+    let empty_cov = HashSet::new();
+    for (_, app_dir) in candidates {
+        let verified_chromium = is_chromium_electron_app_dir(&app_dir);
+        // 统一复用严格指纹：普通目录只收 Code Cache / GPUCache / Dawn* / EBWebView / Partitions；确认为 Chromium/Electron 才增收 Cache / Crashpad
+        let mut found = crate::mass_rules::collect_app_cache_subdirs(&app_dir, &empty_cov, false);
+        if verified_chromium {
+            for sub in VERIFIED_EXTRA_SUBS {
                 let cand = app_dir.join(sub);
                 if cand.is_dir() && !crate::util::is_reparse_point(&cand) {
-                    if let Some(s) = strict_path_string(&cand) {
-                        let k = s.trim_end_matches('\\').to_ascii_lowercase();
-                        if exec::forbidden_reason(&s).is_none() && !is_covered(&k, &seen) {
-                            seen.insert(k);
-                            out.push(s);
-                        }
-                    }
+                    found.push(cand);
                 }
             }
-            // 也检查 Electron Partitions\*\Cache
-            let parts_dir = app_dir.join("Partitions");
-            if parts_dir.is_dir() && !crate::util::is_reparse_point(&parts_dir) {
-                if let Ok(prd) = std::fs::read_dir(&parts_dir) {
-                    for pe in prd.flatten().take(8) {
-                        let pp = pe.path();
-                        if !pp.is_dir() || crate::util::is_reparse_point(&pp) {
-                            continue;
-                        }
-                        for sub in ["Cache", "Code Cache", "GPUCache", "DawnWebGPUCache", "DawnGraphiteCache"] {
-                            let cand = pp.join(sub);
-                            if cand.is_dir() && !crate::util::is_reparse_point(&cand) {
-                                if let Some(s) = strict_path_string(&cand) {
-                                    let k = s.trim_end_matches('\\').to_ascii_lowercase();
-                                    if exec::forbidden_reason(&s).is_none() && !is_covered(&k, &seen) {
-                                        seen.insert(k);
-                                        out.push(s);
-                                    }
-                                }
-                            }
-                        }
-                    }
+        }
+        for cand in found {
+            if let Some(s) = strict_path_string(&cand) {
+                let k = s.trim_end_matches('\\').to_ascii_lowercase();
+                if exec::forbidden_reason(&s).is_none() && !is_covered(&k, &seen) {
+                    seen.insert(k);
+                    out.push(s);
                 }
             }
         }
@@ -674,15 +645,17 @@ pub fn rules_with_custom(custom: &[CustomRule]) -> Vec<Rule> {
         list.push(r_builtin(
             "app_electron_updaters",
             "app",
-            "软件自动更新残留安装包（*-updater）",
+            "软件自动更新后留下的旧安装包",
             "safe",
-            "桌面软件更新完成后遗留在 C 盘 AppData\\Local 的旧版安装程序，删除后完全不影响软件运行",
+            "各类桌面软件更新完成后遗留在 C 盘的旧版安装包（*-updater），删除后完全不影响软件运行",
             updater_dirs,
             Filter::All,
             4,
             true,
         ));
     }
+
+    list.extend(crate::mass_rules::extra_quick_rules());
 
     list.push(r_builtin(
         "app_wechat_cache",
@@ -1077,12 +1050,18 @@ pub fn run_scan_with_rules(
                 }
                 report(emit, "回收站", done, total);
 
-                let (n, samples) = win::uninstall_leftovers();
-                if n > 0 {
+                let leftover_list = crate::leftovers::list_uninstall_leftovers();
+                if !leftover_list.is_empty() {
+                    let n = leftover_list.len();
+                    let samples: Vec<String> = leftover_list
+                        .iter()
+                        .take(12)
+                        .map(|x| format!("{} → {}", x.name, x.location))
+                        .collect();
                     items.lock().unwrap_or_else(|e| e.into_inner()).push(ScanItem {
                         id: "reg_leftover".into(),
                         cat: "reg".into(),
-                        name: "卸载残留项".into(),
+                        name: "已卸载软件残留记录".into(),
                         tot: format!("{} 项", n),
                         mb: 0.0,
                         files: n as u64,
@@ -1093,7 +1072,7 @@ pub fn run_scan_with_rules(
                             .unwrap_or_else(|| r"HKLM\SOFTWARE\...\Uninstall".into()),
                         acc: "—".into(),
                         lock: "—".into(),
-                        why: "软件卸载后残留的失效记录（为防误伤系统，当前仅作展示）".into(),
+                        why: "软件安装目录与卸载程序均已不存在的残留安装记录，展开后可直接安全清除".into(),
                         default_on: false,
                         pending: false,
                         samples,

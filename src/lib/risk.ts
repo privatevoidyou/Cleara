@@ -24,7 +24,10 @@ export function isHighRiskPath(p: string): boolean {
     low.includes('\\.cache\\') ||
     low.endsWith('\\.cache') ||
     low.includes('\\.ollama\\models') ||
-    low.includes('\\.lmstudio\\models')
+    low.includes('\\.lmstudio\\models') ||
+    low.includes('\\mobilesync\\backup') ||
+    low.includes('\\hisuite\\backup') ||
+    low.includes('\\miphoneassistant\\backup')
   );
 }
 
@@ -38,6 +41,7 @@ export function isHighRiskScanItem(
     item.cat === 'deep_chat_db' ||
     item.cat === 'deep_ai_data' ||
     item.cat === 'deep_model_cache' ||
+    item.cat === 'deep_mobile_backup' ||
     item.cat === 'deep_locked' ||
     isHighRiskPath(item.path)
   );

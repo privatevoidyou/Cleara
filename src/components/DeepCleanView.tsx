@@ -105,6 +105,7 @@ const DeepRow = memo(function DeepRow({
     item.kind === 'chat_db' ||
     item.kind === 'ai_data' ||
     item.kind === 'model_cache' ||
+    item.kind === 'mobile_backup' ||
     (item.kind === 'game_body' && unlocked);
 
   const tag =
@@ -112,25 +113,27 @@ const DeepRow = memo(function DeepRow({
       ? unlocked
         ? { cls: 'ban', text: '已解锁 · 慎删', excl: true }
         : { cls: 'mute', text: '游戏/虚拟盘 · 默认锁', excl: false }
-      : item.kind === 'chat_db'
-        ? { cls: 'ban', text: '文字聊天库 · 慎删', excl: true }
-        : item.kind === 'ai_data'
-          ? { cls: 'ban', text: 'AI 记忆/会话 · 慎删', excl: true }
-          : item.kind === 'model_cache'
-            ? { cls: 'ban', text: '含大模型权重 · 慎删', excl: true }
-            : item.kind === 'web_data'
-              ? { cls: 'caution', text: '离线数据 · 按需选', excl: false }
-              : effectivelyReadOnly
-                ? { cls: 'mute', text: '高风险 · 默认锁定', excl: false }
-                : item.kind === 'chat_media'
-                  ? { cls: 'caution', text: '聊天媒体 · 按需选', excl: false }
-                  : item.kind === 'big_file'
-                    ? { cls: 'caution', text: '大文件 · 请核实', excl: false }
-                    : item.kind === 'installer'
-                      ? { cls: 'caution', text: '旧安装包', excl: false }
-                      : item.risk === 'safe'
-                        ? { cls: 'safe', text: '放心清理', excl: false }
-                        : { cls: 'suggest', text: '建议清理', excl: false };
+      : item.kind === 'mobile_backup'
+        ? { cls: 'ban', text: '手机整机备份 · 慎删', excl: true }
+        : item.kind === 'chat_db'
+          ? { cls: 'ban', text: '文字聊天库 · 慎删', excl: true }
+          : item.kind === 'ai_data'
+            ? { cls: 'ban', text: 'AI 记忆/会话 · 慎删', excl: true }
+            : item.kind === 'model_cache'
+              ? { cls: 'ban', text: '含大模型权重 · 慎删', excl: true }
+              : item.kind === 'web_data'
+                ? { cls: 'caution', text: '离线数据 · 按需选', excl: false }
+                : effectivelyReadOnly
+                  ? { cls: 'mute', text: '高风险 · 默认锁定', excl: false }
+                  : item.kind === 'chat_media'
+                    ? { cls: 'caution', text: '聊天媒体 · 按需选', excl: false }
+                    : item.kind === 'big_file'
+                      ? { cls: 'caution', text: '大文件 · 请核实', excl: false }
+                      : item.kind === 'installer'
+                        ? { cls: 'caution', text: '旧安装包', excl: false }
+                        : item.risk === 'safe'
+                          ? { cls: 'safe', text: '放心清理', excl: false }
+                          : { cls: 'suggest', text: '建议清理', excl: false };
 
   const openPath = (e: React.MouseEvent, target: string) => {
     e.stopPropagation();
@@ -675,6 +678,7 @@ export function DeepCleanView() {
         it.kind === 'chat_db' ||
         it.kind === 'ai_data' ||
         it.kind === 'model_cache' ||
+        it.kind === 'mobile_backup' ||
         it.kind === 'web_data'
       ) {
         const m = deepItemMetrics(it, deepAgeDays);
@@ -1063,8 +1067,7 @@ export function DeepCleanView() {
             <div className="deep-idle-row">
               <b>与左侧「一键清理」有什么区别？</b>
               <span>
-                「一键清理」适合平时 3 秒顺手清理系统临时文件与回收站；「深度清理」会跨 C/D/E 全盘深入排查多账号微信/QQ
-                历史媒体、剪映/Adobe/开发大缓存及各盘符 200 MB+ 大文件。
+                「一键清理」适合平时 3 秒顺手清系统临时文件、回收站与常见缓存；「深度清理」会跨 C/D/E 全盘深挖多账号微信/QQ 聊天文件、iPhone/华为手机备份、剪映/WPS/音视频大缓存与各盘符 200 MB+ 大文件（提示：桌面、下载文件夹与微信默认保存位置都在 C 盘）。
               </span>
             </div>
           </div>
@@ -1349,7 +1352,7 @@ export function DeepCleanView() {
                           ) : null}
                         </div>
                         <span className="deep-tier-desc">
-                          默认均不勾选；红叹号项（文字聊天库、AI 记忆、大模型权重）需手动逐项勾选，不会被批量全选带走
+                          默认均不勾选；红叹号项（文字聊天库、手机整机备份、AI 记忆、大模型权重）需手动逐项勾选，不会被批量全选带走
                         </span>
                       </div>
                     </div>

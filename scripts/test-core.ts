@@ -27,6 +27,8 @@ run('isHighRiskPath detects virtual disks, chat DBs, AI memory, and model caches
   assert.equal(isHighRiskPath('C:\\Users\\demo\\.codex\\sessions\\2026'), true);
   assert.equal(isHighRiskPath('C:\\Users\\demo\\.cache\\huggingface\\hub'), true);
   assert.equal(isHighRiskPath('C:\\Users\\demo\\.ollama\\models\\blobs'), true);
+  assert.equal(isHighRiskPath('C:\\Users\\demo\\AppData\\Roaming\\Apple Computer\\MobileSync\\Backup\\0001'), true);
+  assert.equal(isHighRiskPath('C:\\Users\\demo\\Documents\\Hisuite\\backup\\P60'), true);
   assert.equal(isHighRiskPath('C:\\Users\\demo\\AppData\\Local\\Temp\\foo.tmp'), false);
   assert.equal(isHighRiskPath('C:\\Users\\demo\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Cache'), false);
 });

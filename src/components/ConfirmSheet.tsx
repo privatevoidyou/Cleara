@@ -80,6 +80,7 @@ export function ConfirmSheet() {
   const chatDbCount = plan.chatDbCount ?? 0;
   const aiDataCount = plan.aiDataCount ?? 0;
   const modelCacheCount = plan.modelCacheCount ?? 0;
+  const mobileBackupCount = plan.mobileBackupCount ?? 0;
   const lockedUnlockCount = plan.lockedUnlockCount ?? 0;
   const runningChatApps = plan.runningChatApps ?? [];
   const handleCloseBlocking = async (targets: BlockingApp[], key: string) => {
@@ -167,6 +168,7 @@ export function ConfirmSheet() {
     chatDbCount > 0 ||
     aiDataCount > 0 ||
     modelCacheCount > 0 ||
+    mobileBackupCount > 0 ||
     lockedUnlockCount > 0;
   const needAck =
     plan.requiresAck ||
@@ -508,6 +510,14 @@ export function ConfirmSheet() {
                 </span>
               </li>
             ) : null}
+            {mobileBackupCount > 0 ? (
+              <li className="bad">
+                <Icon name="alert" />
+                <span>
+                  高影响提醒：本次包含 <b>{mobileBackupCount}</b> 项<b>手机整机备份（iPhone / 华为 / 小米电脑端备份）</b>，删除后将无法从这台电脑恢复该备份中的照片、通讯录与应用资料，请先确认手机数据安全或已有云备份。
+                </span>
+              </li>
+            ) : null}
             {lockedUnlockCount > 0 ? (
               <li className="bad">
                 <Icon name="alert" />
@@ -557,11 +567,12 @@ export function ConfirmSheet() {
               <span>
                 {onlyRecycleBin ? (
                   <>我确认永久清空系统回收站中的全部文件，且不需要从中恢复任何数据。</>
-                ) : chatDbCount > 0 || aiDataCount > 0 || modelCacheCount > 0 || lockedUnlockCount > 0 ? (
+                ) : chatDbCount > 0 || aiDataCount > 0 || modelCacheCount > 0 || mobileBackupCount > 0 || lockedUnlockCount > 0 ? (
                   <>
                     我已看清上方红色感叹号高影响项（
                     {[
                       chatDbCount > 0 ? `${chatDbCount} 项文字聊天库` : '',
+                      mobileBackupCount > 0 ? `${mobileBackupCount} 项手机整机备份` : '',
                       aiDataCount > 0 ? `${aiDataCount} 项 AI 记忆/会话` : '',
                       modelCacheCount > 0 ? `${modelCacheCount} 项大模型缓存` : '',
                       lockedUnlockCount > 0 ? `${lockedUnlockCount} 项游戏包/虚拟盘` : '',

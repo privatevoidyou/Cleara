@@ -9,6 +9,7 @@ import type {
   ChatMsg,
   ChatReply,
   ChatStreamEvent,
+  CleanLeftoversResult,
   CleanProgress,
   CleanStats,
   CloseAppsResult,
@@ -26,7 +27,9 @@ import type {
   ProbeResult,
   ScanResult,
   Settings,
+  StartupCleanupResult,
   StartupItem,
+  UninstallLeftover,
   UpdateApplyResult,
   UpdateCheckResult,
   UpdateProgress,
@@ -859,6 +862,30 @@ export const mockApi: CleanerApi = {
     previewStartup = previewStartup.map((s) => (s.id === id ? { ...s, enabled } : s));
     return Promise.resolve(previewStartup.find((s) => s.id === id)!);
   },
+  deleteStartupOrphan: (id: string) => {
+    previewStartup = previewStartup.filter((s) => s.id !== id);
+    return Promise.resolve('预览模式：已清除该失效残留启动项');
+  },
+  deleteAllStartupOrphans: (): Promise<StartupCleanupResult> => {
+    const before = previewStartup.length;
+    previewStartup = previewStartup.filter((s) => s.targetExists);
+    const removed = before - previewStartup.length;
+    return Promise.resolve({
+      deletedCount: removed,
+      skippedAdminCount: 0,
+      failed: [],
+      message: removed > 0 ? `预览模式：已清除 ${removed} 项失效残留` : '当前没有失效残留',
+    });
+  },
+  listUninstallLeftovers: (): Promise<UninstallLeftover[]> => Promise.resolve([]),
+  cleanUninstallLeftovers: (): Promise<CleanLeftoversResult> =>
+    Promise.resolve({
+      deletedCount: 0,
+      skippedAdminCount: 0,
+      failed: [],
+      remaining: [],
+      message: '预览模式：已清除失效卸载残留',
+    }),
 
   diagnoseCDrive: (): Promise<DiskDiagnoseResult> =>
     Promise.resolve({

@@ -320,3 +320,90 @@
   fill: none;
   stroke-width: 1.8;
 }
+
+/* 6. 一键清理页：已卸载软件残留可清理面板 */
+.leftover-sheet {
+  margin-top: 8px;
+  padding: 12px 14px;
+}
+
+.leftover-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 10px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--w-hair);
+}
+
+.leftover-hint {
+  font-size: 12px;
+  color: var(--w-fg3);
+}
+
+.leftover-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.leftover-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.leftover-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--w-recess);
+  border: 1px solid var(--w-hair);
+}
+
+.leftover-copy {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.leftover-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.leftover-title b {
+  font-size: 13px;
+  color: var(--w-fg);
+}
+
+.leftover-copy code {
+  font-size: 11px;
+  color: var(--w-fg3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.leftover-empty {
+  padding: 10px 4px;
+  font-size: 12.5px;
+  color: var(--w-fg3);
+}
+
+.ctx-item.danger {
+  color: var(--w-bad);
+}
+
+.ctx-item.danger:hover {
+  background: var(--w-bad-bg);
+}

@@ -380,6 +380,9 @@ fn is_user_choice_caution_path(clean: &str) -> bool {
         "\\.workbuddy\\",
         "\\ms-playwright\\",
         "\\.chromium-browser-snapshots\\",
+        "\\mobilesync\\backup\\",
+        "\\hisuite\\backup\\",
+        "\\miphoneassistant\\backup\\",
     ];
     if CAUTION_MARKERS.iter().any(|m| low.contains(m)) {
         return true;

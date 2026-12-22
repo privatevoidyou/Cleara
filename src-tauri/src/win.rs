@@ -1188,10 +1188,6 @@ fn enum_uninstall_tagged(cb: &mut dyn FnMut(&str, &RegKey, &str)) {
     }
 }
 
-fn enum_uninstall(cb: &mut dyn FnMut(&RegKey, &str)) {
-    enum_uninstall_tagged(&mut |_, sub, name| cb(sub, name));
-}
-
 fn is_braced_guid(s: &str) -> bool {
     let b = s.as_bytes();
     if b.len() != 38 || b[0] != b'{' || b[37] != b'}' {
@@ -1355,29 +1351,6 @@ pub fn installed_apps_with_icons(include_icons: bool) -> Vec<AppInfo> {
     });
     out.dedup_by(|a, b| a.name == b.name && a.location.eq_ignore_ascii_case(&b.location));
     out
-}
-
-pub fn uninstall_leftovers() -> (usize, Vec<String>) {
-    let mut n = 0usize;
-    let mut samples = Vec::new();
-    enum_uninstall(&mut |sub, _| {
-        let name = read_str(sub, "DisplayName").trim().to_string();
-        let loc = normalize_install_loc(&read_str(sub, "InstallLocation"));
-        if name.is_empty() || loc.len() < 4 || loc.as_bytes().get(1) != Some(&b':') {
-            return;
-        }
-        let root = format!("{}\\", &loc[..2]);
-        if !Path::new(&root).exists() {
-            return;
-        }
-        if !Path::new(&loc).exists() {
-            n += 1;
-            if samples.len() < 12 {
-                samples.push(format!("{} → {}", name, loc));
-            }
-        }
-    });
-    (n, samples)
 }
 
 fn lnk_dirs() -> Vec<PathBuf> {

@@ -10,7 +10,7 @@ use crate::model::{
 };
 use crate::util::{
     canonical_key, entry_is_reparse, expand, fmt_size, has_reparse_ancestor_or_self, is_cloud_attr,
-    is_fixed_drive_letter, is_in_sync_root, is_reparse_point, rel_time, strict_path_string, to_mb,
+    is_fixed_drive_letter, is_in_sync_root, rel_time, strict_path_string, to_mb,
     validate_local_abs_path, SyncRootMatcher, WhitelistMatcher,
 };
 use crate::win;
@@ -28,23 +28,23 @@ const DEEP_BIG_MIN_BYTES: u64 = 200 * 1024 * 1024; // 200 MB 以上纳入全盘�
 const AUTO_CACHE_MIN_BYTES: u64 = 5 * 1024 * 1024; // 通用自动发现应用缓存 ≥ 5 MB 才展示
 
 #[derive(Clone)]
-struct DeepSpec {
-    id: String,
-    group: &'static str,
-    app_name: &'static str,
-    kind: &'static str, // cache | chat_media | chat_db | ai_data | model_cache | web_data | installer | protected_db
-    name: String,
-    risk: &'static str,
-    why: String,
-    guide: String,
-    patterns: Vec<String>,
-    extensions: Vec<String>,
-    base_min_age_days: u64,
-    min_age_hours: u64,
-    depth: usize,
-    read_only: bool,
-    prefer_recycle: bool,
-    collect_age_buckets: bool,
+pub(crate) struct DeepSpec {
+    pub(crate) id: String,
+    pub(crate) group: &'static str,
+    pub(crate) app_name: &'static str,
+    pub(crate) kind: &'static str, // cache | chat_media | chat_db | ai_data | model_cache | mobile_backup | web_data | installer | protected_db
+    pub(crate) name: String,
+    pub(crate) risk: &'static str,
+    pub(crate) why: String,
+    pub(crate) guide: String,
+    pub(crate) patterns: Vec<String>,
+    pub(crate) extensions: Vec<String>,
+    pub(crate) base_min_age_days: u64,
+    pub(crate) min_age_hours: u64,
+    pub(crate) depth: usize,
+    pub(crate) read_only: bool,
+    pub(crate) prefer_recycle: bool,
+    pub(crate) collect_age_buckets: bool,
 }
 
 fn drive_of(path: &Path) -> String {
@@ -539,9 +539,9 @@ fn build_deep_specs() -> Vec<DeepSpec> {
         "deep_wechat_v3_xplugin",
         "social",
         "微信旧版插件",
-        "微信 3.x 历史小程序运行插件（RadiumWMPF）",
+        "旧版微信残留的小程序插件",
         "suggest",
-        "旧版微信 3.x 留下的小程序运行内核（常占 800 MB+）；已升级微信 4.x 后可放心清理，若仍用旧版需要时会自动重下",
+        "旧版微信 3.x 留下的小程序运行内核（RadiumWMPF，常占 800 MB+）；已升级微信 4.x 后可放心清理，若仍用旧版需要时会自动重下",
         vec![r"%APPDATA%\Tencent\WeChat\XPlugin\Plugins\RadiumWMPF".into()],
     );
     push_media(
@@ -951,9 +951,9 @@ fn build_deep_specs() -> Vec<DeepSpec> {
         group: "browser",
         app_name: "Edge / Chrome / 夸克",
         kind: "web_data",
-        name: "浏览器网站离线存储与大站数据库（WebStorage / IndexedDB）".into(),
+        name: "浏览器网页离线大缓存（视频站与在线工具数据）".into(),
         risk: "caution",
-        why: "网页 3D 工具、视频站与在线应用缓存在本地的大体积离线数据（常占 3～10 GB）。清理绝不删密码、书签和登录 Cookie，但个别网页工具未同步的本地草稿可能重置（清理前请先关闭浏览器）".into(),
+        why: "网页视频站、在线剪辑/3D 工具缓存在本地的离线大文件（WebStorage / IndexedDB，常占 3～10 GB）。清理绝不删密码、书签和登录状态，但个别网页工具未同步的本地草稿可能重置（清理前请先关闭浏览器）".into(),
         guide: "默认不勾选；确认窗内可一键切换移入回收站，清理前先完全退出 Edge / Chrome 防止文件占用跳过。".into(),
         patterns: vec![
             r"%LOCALAPPDATA%\Microsoft\Edge\User Data\*\WebStorage".into(),
@@ -1363,11 +1363,11 @@ fn build_deep_specs() -> Vec<DeepSpec> {
     specs.push(DeepSpec {
         id: "deep_playwright_browsers".into(),
         group: "dev",
-        app_name: "Playwright / Chromium 快照",
+        app_name: "独立浏览器内核",
         kind: "web_data",
-        name: "自动化工具下载的独立浏览器内核（ms-playwright / chromium-snapshots）".into(),
+        name: "工具软件下载的独立浏览器内核".into(),
         risk: "caution",
-        why: "开发测试或 AI 浏览器工具单独下载的 Chromium 内核副本（常占 1 GB+）；平时不用相关工具可清理，需要时会自动重下".into(),
+        why: "部分自动化或 AI 工具单独下载的 Chromium 浏览器内核副本（ms-playwright / chromium-snapshots，常占 1 GB+）；平时不用相关工具可清理，需要时会自动重下".into(),
         guide: "不会影响你日常使用的 Edge / Chrome 浏览器；如近期要跑自动化脚本请先跳过。".into(),
         patterns: vec![
             r"%LOCALAPPDATA%\ms-playwright".into(),
@@ -1421,9 +1421,9 @@ fn build_deep_specs() -> Vec<DeepSpec> {
             "deep_electron_updaters",
             "other_app",
             "桌面软件旧更新包",
-            "C 盘软件自动更新残留安装包（*-updater）",
+            "软件自动更新后留下的旧安装包",
             "safe",
-            "各类桌面应用更新完成后遗留在 AppData\\Local 的旧安装包（如 *-updater\\installer.exe / pending），删除完全不影响软件正常使用",
+            "各类桌面软件更新完成后遗留在 C 盘的旧版安装包（*-updater），删除完全不影响软件正常使用",
             updater_dirs,
         );
     }
@@ -1449,6 +1449,8 @@ fn build_deep_specs() -> Vec<DeepSpec> {
         prefer_recycle: false,
         collect_age_buckets: false,
     });
+
+    specs.extend(crate::mass_rules::extra_deep_specs());
 
     specs
 }
@@ -1539,151 +1541,87 @@ fn discover_generic_electron_caches(
         "roxybrowser",
         "orca",
     ];
-    const CACHE_SUBDIRS: &[&str] = &[
-        "Cache",
-        "Caches",
-        "Code Cache",
-        "GPUCache",
-        "DawnWebGPUCache",
-        "DawnGraphiteCache",
-        "Crashpad",
-        "logs",
-        "Log",
-    ];
-
+    let candidates =
+        crate::mass_rules::discover_two_level_app_candidates(&roots_to_probe, SKIP_VENDORS, matcher);
     let mut seen_app: HashSet<String> = HashSet::new();
-    for base in roots_to_probe {
-        let Ok(rd) = std::fs::read_dir(&base) else { continue };
-        for entry in rd.flatten() {
-            if start.elapsed() > budget || out.len() >= 48 {
-                break;
-            }
-            let app_dir = entry.path();
-            if is_reparse_point(&app_dir) || !app_dir.is_dir() {
-                continue;
-            }
-            let raw_name = entry.file_name().to_string_lossy().to_string();
-            let low_name = raw_name.to_ascii_lowercase();
-            if low_name.starts_with('.') || low_name.ends_with("-updater") || SKIP_VENDORS.contains(&low_name.as_str()) {
-                continue;
-            }
-            if matcher.matches_fast(&app_dir) {
-                continue;
-            }
-            let mut cache_dirs = Vec::new();
-            for sub in CACHE_SUBDIRS {
-                let c = app_dir.join(sub);
-                if c.is_dir() && !is_reparse_point(&c) {
-                    let key = canonical_key(&c);
-                    if !already_covered.contains(&key) {
-                        if let Some(cs) = strict_path_string(&c) {
-                            if exec::forbidden_reason(&cs).is_none() {
-                                cache_dirs.push(c);
-                            }
-                        }
-                    }
-                }
-            }
-            for container in ["Partitions", "User Data"] {
-                let cdir = app_dir.join(container);
-                if cdir.is_dir() && !is_reparse_point(&cdir) {
-                    if let Ok(crd) = std::fs::read_dir(&cdir) {
-                        for ce in crd.flatten().take(8) {
-                            let cp = ce.path();
-                            if !cp.is_dir() || is_reparse_point(&cp) {
-                                continue;
-                            }
-                            for sub in ["Cache", "Code Cache", "GPUCache", "DawnWebGPUCache", "DawnGraphiteCache"] {
-                                let c = cp.join(sub);
-                                if c.is_dir() && !is_reparse_point(&c) {
-                                    let key = canonical_key(&c);
-                                    if !already_covered.contains(&key) {
-                                        if let Some(cs) = strict_path_string(&c) {
-                                            if exec::forbidden_reason(&cs).is_none() {
-                                                cache_dirs.push(c);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if cache_dirs.is_empty() {
-                continue;
-            }
-            let drv = drive_of(&app_dir);
-            let scope_tag = canonical_key(&base);
-            let dedup_key = format!("{}:{}:{}", drv, scope_tag, low_name);
-            if seen_app.contains(&dedup_key) {
-                continue;
-            }
-            let dummy = DeepSpec {
-                id: String::new(),
-                group: "other_app",
-                app_name: "其他应用",
-                kind: "cache",
-                name: String::new(),
-                risk: "suggest",
-                why: String::new(),
-                guide: String::new(),
-                patterns: vec![],
-                extensions: vec![],
-                base_min_age_days: 0,
-                min_age_hours: 0,
-                depth: 6,
-                read_only: false,
-                prefer_recycle: false,
-                collect_age_buckets: false,
-            };
-            let sync = SyncRootMatcher::current();
-            let st = walk_deep_roots(&cache_dirs, &dummy, matcher, &sync, Duration::from_millis(600));
-            if st.bytes < AUTO_CACHE_MIN_BYTES || st.files == 0 {
-                continue;
-            }
-            seen_app.insert(dedup_key);
-            let root_strs: Vec<String> = cache_dirs
-                .iter()
-                .filter_map(|p| strict_path_string(p))
-                .collect();
-            if root_strs.is_empty() {
-                continue;
-            }
-            let safe_slug = sanitize_id_slug(&format!("{}|{}", scope_tag, low_name));
-            let primary_path = st
-                .root_stats
-                .first()
-                .map(|r| r.path.clone())
-                .unwrap_or_else(|| root_strs[0].clone());
-            out.push(DeepCleanItem {
-                id: format!("deep_auto_{}_{}", safe_slug, drive_tag(&drv)),
-                group: "other_app".into(),
-                app_name: raw_name.clone(),
-                kind: "cache".into(),
-                drive: drv,
-                name: format!("{} 自动识别缓存（Cache / GPUCache）", raw_name),
-                tot: fmt_size(st.bytes),
-                mb: to_mb(st.bytes),
-                files: st.files,
-                risk: "suggest".into(),
-                path: primary_path,
-                roots: root_strs,
-                root_stats: st.root_stats,
-                parent_group: String::new(),
-                extensions: vec![],
-                base_min_age_days: 0,
-                min_age_hours: 0,
-                max_depth: 6,
-                acc: rel_time(st.last),
-                why: "自动嗅探到的桌面软件 Chromium/Electron 纯渲染与脚本缓存，不影响账号与用户数据".into(),
-                read_only: false,
-                prefer_recycle: false,
-                guide: String::new(),
-                age_buckets: None,
-                samples: st.samples,
-            });
+    for (raw_name, app_dir) in candidates {
+        if start.elapsed() > budget || out.len() >= 48 {
+            break;
         }
+        let cache_dirs = crate::mass_rules::collect_app_cache_subdirs(&app_dir, already_covered, true);
+        if cache_dirs.is_empty() {
+            continue;
+        }
+        let drv = drive_of(&app_dir);
+        let scope_tag = canonical_key(&app_dir);
+        let dedup_key = format!("{}:{}", drv, scope_tag);
+        if seen_app.contains(&dedup_key) {
+            continue;
+        }
+        let dummy = DeepSpec {
+            id: String::new(),
+            group: "other_app",
+            app_name: "其他应用",
+            kind: "cache",
+            name: String::new(),
+            risk: "suggest",
+            why: String::new(),
+            guide: String::new(),
+            patterns: vec![],
+            extensions: vec![],
+            base_min_age_days: 0,
+            min_age_hours: 0,
+            depth: 6,
+            read_only: false,
+            prefer_recycle: false,
+            collect_age_buckets: false,
+        };
+        let sync = SyncRootMatcher::current();
+        let st = walk_deep_roots(&cache_dirs, &dummy, matcher, &sync, Duration::from_millis(600));
+        if st.bytes < AUTO_CACHE_MIN_BYTES || st.files == 0 {
+            continue;
+        }
+        seen_app.insert(dedup_key);
+        let root_strs: Vec<String> = cache_dirs
+            .iter()
+            .filter_map(|p| strict_path_string(p))
+            .collect();
+        if root_strs.is_empty() {
+            continue;
+        }
+        let safe_slug = sanitize_id_slug(&scope_tag);
+        let primary_path = st
+            .root_stats
+            .first()
+            .map(|r| r.path.clone())
+            .unwrap_or_else(|| root_strs[0].clone());
+        out.push(DeepCleanItem {
+            id: format!("deep_auto_{}_{}", safe_slug, drive_tag(&drv)),
+            group: "other_app".into(),
+            app_name: raw_name.clone(),
+            kind: "cache".into(),
+            drive: drv,
+            name: format!("{} 界面与运行缓存", raw_name),
+            tot: fmt_size(st.bytes),
+            mb: to_mb(st.bytes),
+            files: st.files,
+            risk: "suggest".into(),
+            path: primary_path,
+            roots: root_strs,
+            root_stats: st.root_stats,
+            parent_group: String::new(),
+            extensions: vec![],
+            base_min_age_days: 0,
+            min_age_hours: 0,
+            max_depth: 6,
+            acc: rel_time(st.last),
+            why: "自动识别的软件界面渲染、网页内核（含 WebView2）与临时运行缓存，不影响账号登录与个人数据".into(),
+            read_only: false,
+            prefer_recycle: false,
+            guide: String::new(),
+            age_buckets: None,
+            samples: st.samples,
+        });
     }
     out
 }
@@ -2432,7 +2370,9 @@ pub fn recompute_deep_summaries(ds: &mut DeepScanResult) {
             total_cleanable_mb += it.mb;
             match it.kind.as_str() {
                 "cache" => safe_cache_mb += it.mb,
-                "chat_media" | "chat_db" | "ai_data" | "model_cache" | "web_data" => chat_media_mb += it.mb,
+                "chat_media" | "chat_db" | "ai_data" | "model_cache" | "mobile_backup" | "web_data" => {
+                    chat_media_mb += it.mb
+                }
                 "big_file" | "installer" => big_files_mb += it.mb,
                 _ => safe_cache_mb += it.mb,
             }
@@ -2445,7 +2385,9 @@ pub fn recompute_deep_summaries(ds: &mut DeepScanResult) {
                 dsum.cleanable_mb += it.mb;
                 match it.kind.as_str() {
                     "cache" => dsum.safe_mb += it.mb,
-                    "chat_media" | "chat_db" | "ai_data" | "model_cache" | "web_data" => dsum.media_mb += it.mb,
+                    "chat_media" | "chat_db" | "ai_data" | "model_cache" | "mobile_backup" | "web_data" => {
+                        dsum.media_mb += it.mb
+                    }
                     "big_file" | "installer" => dsum.big_mb += it.mb,
                     _ => dsum.safe_mb += it.mb,
                 }

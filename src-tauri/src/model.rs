@@ -527,6 +527,8 @@ pub struct Plan {
     #[serde(default)]
     pub model_cache_count: usize,
     #[serde(default)]
+    pub mobile_backup_count: usize,
+    #[serde(default)]
     pub locked_unlock_count: usize,
     #[serde(default)]
     pub high_risk_item_ids: Vec<String>,
@@ -1020,4 +1022,36 @@ pub struct CleanStats {
 pub struct WhitelistUpdateResult {
     pub settings: Settings,
     pub added: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct UninstallLeftover {
+    pub id: String,
+    pub name: String,
+    pub location: String,
+    pub uninstall_cmd: String,
+    /// "user" | "machine"
+    pub scope: String,
+    pub location_label: String,
+    pub needs_admin: bool,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanLeftoversResult {
+    pub deleted_count: usize,
+    pub skipped_admin_count: usize,
+    pub failed: Vec<(String, String)>,
+    pub remaining: Vec<UninstallLeftover>,
+    pub message: String,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupCleanupResult {
+    pub deleted_count: usize,
+    pub skipped_admin_count: usize,
+    pub failed: Vec<(String, String)>,
+    pub message: String,
 }

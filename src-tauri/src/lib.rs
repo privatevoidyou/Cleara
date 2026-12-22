@@ -7,8 +7,10 @@ mod diagnose;
 mod exec;
 mod job;
 mod journal;
+mod leftovers;
 mod locks;
 mod logger;
+mod mass_rules;
 mod model;
 mod scan;
 mod settings;
@@ -19,11 +21,11 @@ mod win;
 
 use model::{
     AgentInfo, AiSessionSnapshot, AppInfo, AppMeta, BoostReport, BoosterConfig, BoosterSnapshot,
-    ChatMsg, ChatReply, ChatStreamEvent, CleanStats, CloseAppsResult, DeepScanResult, DirMeasure,
-    DiskDiagnoseResult, DiskInfo, ExtractProposalsResult, FrozenJob, JobItem, JobResult,
-    JournalEntry, MemStatus, PersistedChatMsg, Plan, ProbeResult, Proposal, ScanProgress,
-    ScanResult, Settings, StartupItem, UpdateApplyResult, UpdateCheckResult, VirtualMemoryInfo,
-    WhitelistUpdateResult,
+    ChatMsg, ChatReply, ChatStreamEvent, CleanLeftoversResult, CleanStats, CloseAppsResult,
+    DeepScanResult, DirMeasure, DiskDiagnoseResult, DiskInfo, ExtractProposalsResult, FrozenJob,
+    JobItem, JobResult, JournalEntry, MemStatus, PersistedChatMsg, Plan, ProbeResult, Proposal,
+    ScanProgress, ScanResult, Settings, StartupCleanupResult, StartupItem, UninstallLeftover,
+    UpdateApplyResult, UpdateCheckResult, VirtualMemoryInfo, WhitelistUpdateResult,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -1126,6 +1128,65 @@ async fn set_startup_enabled(
 }
 
 #[tauri::command]
+async fn delete_startup_orphan(
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<String, String> {
+    let _guard = state.mutation_lock.try_lock().map_err(|_| BUSY_ERR.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || startup::delete_startup_orphan(&id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn delete_all_startup_orphans(
+    state: tauri::State<'_, AppState>,
+) -> Result<StartupCleanupResult, String> {
+    let _guard = state.mutation_lock.try_lock().map_err(|_| BUSY_ERR.to_string())?;
+    tauri::async_runtime::spawn_blocking(startup::delete_all_startup_orphans)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn list_uninstall_leftovers() -> Result<Vec<UninstallLeftover>, String> {
+    tauri::async_runtime::spawn_blocking(leftovers::list_uninstall_leftovers)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn clean_uninstall_leftovers(
+    state: tauri::State<'_, AppState>,
+    ids: Vec<String>,
+) -> Result<CleanLeftoversResult, String> {
+    let _guard = state.mutation_lock.try_lock().map_err(|_| BUSY_ERR.to_string())?;
+    let res = tauri::async_runtime::spawn_blocking(move || leftovers::clean_uninstall_leftovers(&ids))
+        .await
+        .map_err(|e| e.to_string())?;
+    if res.deleted_count > 0 {
+        // 同步更新已缓存的一键扫描中的 reg_leftover 条目
+        if let Some(sc) = lock_or_recover(&state.scan).as_mut() {
+            if let Some(reg_cat) = sc.categories.iter_mut().find(|c| c.id == "reg") {
+                if res.remaining.is_empty() {
+                    reg_cat.items.clear();
+                } else if let Some(it) = reg_cat.items.iter_mut().find(|x| x.id == "reg_leftover") {
+                    it.files = res.remaining.len() as u64;
+                    it.tot = format!("{} 项", res.remaining.len());
+                    it.samples = res
+                        .remaining
+                        .iter()
+                        .take(12)
+                        .map(|x| format!("{} → {}", x.name, x.location))
+                        .collect();
+                }
+            }
+        }
+    }
+    Ok(res)
+}
+
+#[tauri::command]
 async fn diagnose_c_drive(app: tauri::AppHandle) -> Result<DiskDiagnoseResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         diagnose::run_c_diagnose(&|p| {
@@ -1845,6 +1906,10 @@ pub fn run() {
             locks_for_item,
             list_startup_items,
             set_startup_enabled,
+            delete_startup_orphan,
+            delete_all_startup_orphans,
+            list_uninstall_leftovers,
+            clean_uninstall_leftovers,
             diagnose_c_drive,
             get_virtual_memory_info,
             configure_virtual_memory,

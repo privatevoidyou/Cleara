@@ -1,6 +1,6 @@
 //! 开机启动项管理（与 Windows 任务管理器同步的 StartupApproved 无损开关）
 
-use crate::model::StartupItem;
+use crate::model::{StartupCleanupResult, StartupItem};
 use crate::util::{expand_env, has_reparse_ancestor_or_self, is_reparse_point, rename_no_replace};
 use std::path::{Path, PathBuf};
 use winreg::enums::*;
@@ -109,12 +109,25 @@ fn extract_startup_exe(cmd: &str) -> String {
     s.split_whitespace().next().unwrap_or("").to_string()
 }
 
+fn drive_root_online(exe: &str) -> bool {
+    let b = exe.as_bytes();
+    if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/') {
+        let root = format!("{}:\\", (b[0] as char).to_ascii_uppercase());
+        return Path::new(&root).exists();
+    }
+    true
+}
+
 fn command_target_exists(cmd: &str) -> bool {
     let exe = extract_startup_exe(cmd);
     if exe.is_empty() {
         return false;
     }
     if exe.contains('\\') || exe.contains(':') {
+        // 若目标位于尚未接入的移动盘/外接盘，不误判为“已卸载残留”
+        if !drive_root_online(&exe) {
+            return true;
+        }
         Path::new(&exe).exists()
     } else {
         true
@@ -149,17 +162,58 @@ fn friendly_startup_display_name(raw_name: &str, exe_path: &str) -> String {
         "hpseuhostlauncher.exe" => Some("HP 系统热键事件服务"),
         "msedge.exe" => Some("Microsoft Edge"),
         "chrome.exe" => Some("Google Chrome"),
+        "360se.exe" => Some("360 安全浏览器"),
+        "360chrome.exe" | "360chromex.exe" => Some("360 极速浏览器"),
+        "qqbrowser.exe" => Some("QQ 浏览器"),
+        "sogouexplorer.exe" => Some("搜狗高速浏览器"),
         "gameviewer.exe" => Some("UU 远程"),
         "roxybrowser.exe" => Some("RoxyBrowser 浏览器"),
         "quark.exe" => Some("夸克浏览器"),
+        "quarkclouddrive.exe" => Some("夸克网盘"),
+        "baidunetdisk.exe" | "baidunetdiskhost.exe" => Some("百度网盘"),
+        "alidrive.exe" | "adrive.exe" => Some("阿里云盘"),
+        "thunder.exe" | "thunderstart.exe" => Some("迅雷下载"),
+        "wps.exe" | "wpscenter.exe" | "wpscloudsvr.exe" | "ksolaunch.exe" => Some("WPS Office"),
+        "onedrive.exe" => Some("OneDrive 云盘"),
+        "ms-teams.exe" | "teams.exe" => Some("Microsoft Teams"),
+        "cloudmusic.exe" => Some("网易云音乐"),
+        "qqmusic.exe" => Some("QQ 音乐"),
+        "kugou.exe" => Some("酷狗音乐"),
+        "kwmusic.exe" => Some("酷我音乐"),
+        "spotify.exe" => Some("Spotify 音乐"),
+        "qqlive.exe" => Some("腾讯视频"),
+        "qyclient.exe" | "iqiyi.exe" => Some("爱奇艺"),
+        "youkumedia.exe" | "youku.exe" => Some("优酷视频"),
+        "bilibili.exe" => Some("哔哩哔哩"),
+        "douyin.exe" => Some("抖音桌面版"),
+        "jianyingpro.exe" => Some("剪映专业版"),
+        "capcut.exe" => Some("CapCut 剪辑"),
+        "todesk.exe" => Some("ToDesk 远程控制"),
+        "sunloginclient.exe" => Some("向日葵远程控制"),
+        "uu.exe" | "uubooster.exe" => Some("网易 UU 加速器"),
+        "leigod.exe" | "leishen.exe" => Some("雷神加速器"),
+        "xunyou.exe" => Some("迅游加速器"),
+        "wegame.exe" | "tgp_daemon.exe" => Some("WeGame 游戏平台"),
+        "epicgameslauncher.exe" => Some("Epic 游戏启动器"),
+        "battle.net.exe" => Some("暴雪战网"),
         "mumunxmain.exe" => Some("MuMu 模拟器"),
         "mumunxservice.exe" => Some("MuMu 模拟器后台服务"),
+        "dnplayer.exe" => Some("雷电模拟器"),
         "wechat.exe" | "weixin.exe" => Some("微信"),
         "qq.exe" => Some("QQ"),
+        "tim.exe" => Some("TIM 办公版 QQ"),
         "feishu.exe" | "lark.exe" => Some("飞书"),
         "dingtalk.exe" => Some("钉钉"),
         "wxwork.exe" => Some("企业微信"),
-        "steam.exe" => Some("Steam"),
+        "wemeetapp.exe" => Some("腾讯会议"),
+        "doubao.exe" => Some("豆包桌面版"),
+        "yuanbao.exe" => Some("腾讯元宝"),
+        "sogoucloud.exe" | "sgtool.exe" => Some("搜狗输入法工具"),
+        "wetype_server.exe" | "wetype_renderer.exe" => Some("微信输入法"),
+        "360tray.exe" | "360sd.exe" => Some("360 安全卫士/杀毒"),
+        "qqpctray.exe" => Some("腾讯电脑管家"),
+        "steam.exe" => Some("Steam 游戏平台"),
+        "discord.exe" => Some("Discord"),
         "cleara.exe" => Some("Cleara 电脑清理"),
         _ => None,
     };
@@ -548,9 +602,185 @@ pub fn set_startup_enabled(id: &str, enabled: bool) -> Result<StartupItem, Strin
         .ok_or_else(|| "已更新但未重新读取到该启动项".into())
 }
 
+fn delete_approved_value_best_effort(root: &RegKey, approved_sub: &str, name: &str) {
+    if let Ok(k) = root.open_subkey_with_flags(approved_sub, KEY_SET_VALUE) {
+        let _ = k.delete_value(name);
+    }
+}
+
+fn remove_single_orphan_item(matched: &StartupItem) -> Result<String, String> {
+    if matched.protected
+        || protected_startup_reason(&matched.name, &matched.exe_path).is_some()
+        || protected_startup_reason(&matched.name, &matched.command).is_some()
+    {
+        return Err("该条目属于系统安全或核心硬件保护项，禁止删除".into());
+    }
+    if matched.target_exists {
+        return Err("对应程序仍然存在，为防误删仅允许移除“已卸载残留”条目（正常程序请用开关禁用）".into());
+    }
+    if !matched.exe_path.is_empty() && !drive_root_online(&matched.exe_path) {
+        return Err("程序原所在磁盘当前未接入，为防误删移动盘软件已保守跳过".into());
+    }
+    let parts: Vec<&str> = matched.id.splitn(3, ':').collect();
+    if parts.len() != 3 {
+        return Err("无效的启动项 ID".into());
+    }
+    match parts[0] {
+        "reg" => {
+            let (hive, run_sub, app_sub) = match parts[1] {
+                "hkcu" => (
+                    HKEY_CURRENT_USER,
+                    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+                    STARTUP_APPROVED_RUN,
+                ),
+                "hklm" => (
+                    HKEY_LOCAL_MACHINE,
+                    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+                    STARTUP_APPROVED_RUN,
+                ),
+                "hklm32" => (
+                    HKEY_LOCAL_MACHINE,
+                    r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run",
+                    STARTUP_APPROVED_RUN32,
+                ),
+                _ => return Err("未知注册表作用域".into()),
+            };
+            let root = RegKey::predef(hive);
+            let run_key = root
+                .open_subkey_with_flags(run_sub, KEY_SET_VALUE | KEY_QUERY_VALUE)
+                .map_err(|e| format!("打开启动项注册表失败（系统级条目请先点「按需提权」）：{e}"))?;
+            run_key
+                .delete_value(&matched.name)
+                .map_err(|e| format!("删除失效启动项失败：{e}"))?;
+            delete_approved_value_best_effort(&root, app_sub, &matched.name);
+        }
+        "dir" => {
+            let (hive, dir) = match parts[1] {
+                "user" => {
+                    let ad = std::env::var("APPDATA").map_err(|_| "无法定位 APPDATA".to_string())?;
+                    (
+                        HKEY_CURRENT_USER,
+                        PathBuf::from(ad).join(r"Microsoft\Windows\Start Menu\Programs\Startup"),
+                    )
+                }
+                "common" => (HKEY_LOCAL_MACHINE, common_startup_dir()),
+                _ => return Err("未知启动文件夹".into()),
+            };
+            if has_reparse_ancestor_or_self(&dir) {
+                return Err("启动文件夹包含快捷链接或目录映射，已拒绝删除".into());
+            }
+            let current_path = Path::new(&matched.command);
+            let Some(cur_fname) = current_path.file_name().and_then(|s| s.to_str()) else {
+                return Err("无法解析启动项文件名".into());
+            };
+            let base_name = strip_suffix_ci(cur_fname, ".disabled").unwrap_or(cur_fname);
+            if !is_safe_single_filename(cur_fname) || !is_safe_single_filename(base_name) {
+                return Err("启动项文件名不安全，已拒绝".into());
+            }
+            let target = dir.join(cur_fname);
+            let md = std::fs::symlink_metadata(&target)
+                .map_err(|_| "该启动快捷方式已不存在".to_string())?;
+            if is_reparse_point(&target) || !md.file_type().is_file() {
+                return Err("目标不是普通启动快捷方式文件，已拒绝删除".into());
+            }
+            std::fs::remove_file(&target)
+                .map_err(|e| format!("删除失效启动快捷方式失败（系统级条目请先点「按需提权」）：{e}"))?;
+            let root = RegKey::predef(hive);
+            delete_approved_value_best_effort(&root, STARTUP_APPROVED_FOLDER, base_name);
+        }
+        _ => return Err("未知启动项类型".into()),
+    }
+    Ok(format!("已彻底清除失效残留「{}」", matched.display_name))
+}
+
+/// 彻底移除单条“已卸载残留”开机启动项（并同步清除 StartupApproved 孤儿记录）
+pub fn delete_startup_orphan(id: &str) -> Result<String, String> {
+    let matched = list_startup_items()
+        .into_iter()
+        .find(|x| x.id == id)
+        .ok_or_else(|| "找不到对应的开机启动项（可能已被清理）".to_string())?;
+    remove_single_orphan_item(&matched)
+}
+
+/// 一键清除当前全部“已卸载残留”开机启动项
+pub fn delete_all_startup_orphans() -> StartupCleanupResult {
+    let orphans: Vec<StartupItem> = list_startup_items()
+        .into_iter()
+        .filter(|x| (!x.target_exists || x.category == "orphan") && !x.protected)
+        .collect();
+    let mut deleted_count = 0usize;
+    let mut skipped_admin_count = 0usize;
+    let mut failed: Vec<(String, String)> = Vec::new();
+    for item in orphans {
+        if item.needs_admin {
+            skipped_admin_count += 1;
+            continue;
+        }
+        match remove_single_orphan_item(&item) {
+            Ok(_) => deleted_count += 1,
+            Err(e) => failed.push((item.display_name, e)),
+        }
+    }
+    let message = if deleted_count > 0 && skipped_admin_count > 0 {
+        format!(
+            "已清除 {} 项失效启动残留；另有 {} 项系统级残留需点击「按需提权」后清除",
+            deleted_count, skipped_admin_count
+        )
+    } else if deleted_count > 0 {
+        format!("已彻底清除全部 {} 项失效开机启动残留", deleted_count)
+    } else if skipped_admin_count > 0 {
+        format!(
+            "这 {} 项失效残留属于所有用户系统级启动项，请先点击「按需提权」后再清除",
+            skipped_admin_count
+        )
+    } else if !failed.is_empty() {
+        format!("清除失效残留失败：{}", failed[0].1)
+    } else {
+        "当前没有可清除的失效启动残留".into()
+    };
+    StartupCleanupResult {
+        deleted_count,
+        skipped_admin_count,
+        failed,
+        message,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refuses_deleting_live_or_protected_startup_items() {
+        let live = StartupItem {
+            id: "reg:hkcu:DemoLive".into(),
+            name: "DemoLive".into(),
+            display_name: "DemoLive".into(),
+            exe_path: r"C:\Demo\app.exe".into(),
+            icon_data: String::new(),
+            category: "app".into(),
+            protected: false,
+            protected_reason: String::new(),
+            duplicate: false,
+            command: r"C:\Demo\app.exe".into(),
+            location: "HKCU\\...\\Run".into(),
+            scope: "user".into(),
+            kind: "registry".into(),
+            enabled: false,
+            needs_admin: false,
+            target_exists: true,
+        };
+        assert!(remove_single_orphan_item(&live).is_err());
+
+        let prot = StartupItem {
+            target_exists: false,
+            protected: true,
+            name: "SecurityHealth".into(),
+            display_name: "Windows 安全中心".into(),
+            ..live
+        };
+        assert!(remove_single_orphan_item(&prot).is_err());
+    }
 
     #[test]
     fn handles_unquoted_space_paths_and_case_insensitive_suffix() {

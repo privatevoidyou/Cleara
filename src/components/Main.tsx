@@ -10,6 +10,7 @@ import { DeepCleanView } from './DeepCleanView';
 import { DiagnoseView } from './DiagnoseView';
 import { Icon } from './Icons';
 import { ItemContextMenu, type ContextMenuState } from './ItemContextMenu';
+import { LeftoversPanel } from './LeftoversPanel';
 import { LiquidButton } from './LiquidKit';
 import { StartupView } from './StartupView';
 import { TopBar } from './TopBar';
@@ -409,7 +410,6 @@ export function Main() {
     })),
   );
 
-  const [showReg, setShowReg] = useState(false);
   const [agentRiskFilter, setAgentRiskFilter] = useState<'all' | 'safe' | 'suggest' | 'caution'>('all');
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
 
@@ -812,22 +812,7 @@ export function Main() {
           })
         )}
 
-        {regItems.length > 0 ? (
-          <div className="reg-disclosure">
-            <button
-              type="button"
-              className={`reg-disclosure-btn ${showReg ? 'open' : ''}`}
-              onClick={() => setShowReg((v) => !v)}
-              aria-expanded={showReg}
-            >
-              <span>
-                只读参考：发现 {regCount} 项软件卸载残留记录（为防影响系统，仅作展示不删除）
-              </span>
-              <Icon name="chev" className="reg-chev" />
-            </button>
-            {showReg ? <div className="glass-sheet">{regItems.map(renderItemRow)}</div> : null}
-          </div>
-        ) : null}
+        {regItems.length > 0 ? <LeftoversPanel count={regCount} /> : null}
 
         {(() => {
           const cDisk = disks.find((d) => d.drive.toUpperCase() === 'C:');

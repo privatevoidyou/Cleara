@@ -55,6 +55,7 @@ import {
   type ThemeId,
   type ToastAction,
   type ToastState,
+  type UninstallLeftover,
   type UpdateCheckResult,
   type UpdateProgress,
 } from '../types';
@@ -94,6 +95,7 @@ function pendingItemsToJobItems(
       it.cat === 'deep_chat_db' ||
       it.cat === 'deep_ai_data' ||
       it.cat === 'deep_model_cache' ||
+      it.cat === 'deep_mobile_backup' ||
       it.cat === 'deep_locked';
     const supportsAge = it.cat === 'deep_media' || it.cat === 'deep_ai_data';
     return {
@@ -215,6 +217,7 @@ interface State {
     roots?: string[];
     itemId?: string;
   }) => Promise<void>;
+  syncUninstallLeftovers: (remaining: UninstallLeftover[]) => void;
   showSettings: (v: boolean, tab?: SettingsTab) => void;
   handleStreamEvent: (ev: ChatStreamEvent) => void;
   sendChat: (text: string, images?: string[]) => Promise<void>;
@@ -299,6 +302,7 @@ function recalcDeepTotals(ds: DeepScanResult): DeepScanResult {
         it.kind === 'chat_db' ||
         it.kind === 'ai_data' ||
         it.kind === 'model_cache' ||
+        it.kind === 'mobile_backup' ||
         it.kind === 'web_data'
       )
         chatMediaMb += it.mb;
@@ -316,6 +320,7 @@ function recalcDeepTotals(ds: DeepScanResult): DeepScanResult {
           it.kind === 'chat_db' ||
           it.kind === 'ai_data' ||
           it.kind === 'model_cache' ||
+          it.kind === 'mobile_backup' ||
           it.kind === 'web_data'
         )
           dm.mediaMb += it.mb;
@@ -914,9 +919,11 @@ export const useStore = create<State>((set, get) => ({
                 ? 'deep_ai_data'
                 : it.kind === 'model_cache'
                   ? 'deep_model_cache'
-                  : it.readOnly
-                    ? 'deep_locked'
-                    : 'deep',
+                  : it.kind === 'mobile_backup'
+                    ? 'deep_mobile_backup'
+                    : it.readOnly
+                      ? 'deep_locked'
+                      : 'deep',
         name: supportsAge && ageDays > 0 ? `${it.name}（${ageDays} 天前）` : it.name,
         tot: m.sizeText,
         mb: m.mb,
@@ -1092,6 +1099,7 @@ export const useStore = create<State>((set, get) => ({
         (plan.chatDbCount ?? 0) > 0 ||
         (plan.aiDataCount ?? 0) > 0 ||
         (plan.modelCacheCount ?? 0) > 0 ||
+        (plan.mobileBackupCount ?? 0) > 0 ||
         (plan.lockedUnlockCount ?? 0) > 0;
       if (mustConfirm) {
         set({ plan, planning: false, planProgress: null, sheet: true });
@@ -1834,6 +1842,29 @@ export const useStore = create<State>((set, get) => ({
     } catch (e) {
       get().toast_(`加入白名单失败：${String(e)}`);
     }
+  },
+
+  syncUninstallLeftovers(remaining) {
+    const cur = get().scan;
+    if (!cur) return;
+    const nextCats = cur.categories.map((c) => {
+      if (c.id !== 'reg') return c;
+      if (remaining.length === 0) return { ...c, items: [] };
+      const samples = remaining.slice(0, 12).map((x) => `${x.name} → ${x.location}`);
+      const nextItems = c.items.map((it) =>
+        it.id === 'reg_leftover'
+          ? {
+              ...it,
+              files: remaining.length,
+              tot: `${remaining.length} 项`,
+              path: samples[0] ?? it.path,
+              samples,
+            }
+          : it,
+      );
+      return { ...c, items: nextItems };
+    });
+    set({ scan: { ...cur, categories: nextCats } });
   },
 
   showSettings(v, tab) {
