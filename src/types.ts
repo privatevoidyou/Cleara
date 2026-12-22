@@ -365,7 +365,7 @@ export interface JobItem {
 export interface SkipEntry {
   path: string;
   reason: string;
-  kind: 'in_use' | 'no_permission' | 'changed';
+  kind: 'in_use' | 'no_permission' | 'changed' | 'recycle_limit';
 }
 
 export interface CleanProgress {
@@ -395,6 +395,8 @@ export interface LastCleanSummary {
   deleteMode?: 'permanent' | 'recycle';
   failedCount?: number;
   skippedCount?: number;
+  skippedRecycleLimit?: number;
+  cancelled?: boolean;
   failedItems?: [string, string][];
   lockedBy?: string[];
   cFreeBeforeGb?: number;
@@ -410,6 +412,8 @@ export interface JobResult {
   skippedInUse: number;
   skippedNoPermission: number;
   skippedChanged: number;
+  skippedRecycleLimit?: number;
+  cancelled?: boolean;
   skippedItems: SkipEntry[];
   failed: [string, string][];
   lockedBy: string[];
@@ -445,6 +449,7 @@ export interface Plan {
   aiDataCount?: number;
   modelCacheCount?: number;
   lockedUnlockCount?: number;
+  highRiskItemIds?: string[];
   runningChatApps?: string[];
   blockingApps?: BlockingApp[];
   blocked: [string, string][];

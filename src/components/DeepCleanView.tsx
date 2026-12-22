@@ -484,6 +484,7 @@ export function DeepCleanView() {
     planning,
     planProgress,
     cleaning,
+    cleanCancelling,
     cleanProgress,
     lastClean,
     disks,
@@ -494,6 +495,7 @@ export function DeepCleanView() {
     setDeepAgeDays,
     openDeepConfirm,
     cancelPlan,
+    cancelClean,
   } = useStore(
     useShallow((s) => ({
       deepScan: s.deepScan,
@@ -507,6 +509,7 @@ export function DeepCleanView() {
       planning: s.planning,
       planProgress: s.planProgress,
       cleaning: s.cleaning,
+      cleanCancelling: s.cleanCancelling,
       cleanProgress: s.cleanProgress,
       lastClean: s.lastClean,
       disks: s.disks,
@@ -517,6 +520,7 @@ export function DeepCleanView() {
       setDeepAgeDays: s.setDeepAgeDays,
       openDeepConfirm: s.openDeepConfirm,
       cancelPlan: s.cancelPlan,
+      cancelClean: s.cancelClean,
     })),
   );
 
@@ -777,6 +781,16 @@ export function DeepCleanView() {
               取消核对
             </LiquidButton>
           ) : null}
+          {cleaning ? (
+            <LiquidButton
+              variant="danger"
+              size="sm"
+              disabled={cleanCancelling}
+              onClick={cancelClean}
+            >
+              {cleanCancelling ? '正在停止…' : '停止清理'}
+            </LiquidButton>
+          ) : null}
           {deepScan && !busy ? (
             <LiquidButton variant="glass" size="sm" onClick={() => void startDeepScan()}>
               <Icon name="refresh" />
@@ -865,18 +879,23 @@ export function DeepCleanView() {
       ) : null}
 
       {/* 刚完成一次深度清理的反馈条 */}
-      {!cleaning && lastClean && lastClean.deletedFiles > 0 && deepScan ? (
+      {!cleaning && lastClean && (lastClean.deletedFiles > 0 || lastClean.cancelled || (lastClean.skippedRecycleLimit ?? 0) > 0) && deepScan ? (
         <div className="deep-done-banner glass-card">
-          <Icon name="check" />
+          <Icon name={lastClean.cancelled ? 'warn' : 'check'} />
           <span>
-            刚刚{lastClean.deleteMode === 'recycle' ? '已移入回收站' : '已彻底释放'}{' '}
+            {lastClean.cancelled ? '已中途停止清理：' : '刚刚'}
+            {lastClean.deleteMode === 'recycle' ? '已移入回收站' : '已彻底释放'}{' '}
             <strong className="deep-done-size">{fmtBytes(lastClean.freedBytes)}</strong>（{lastClean.deletedFiles.toLocaleString()} 个文件）
             {lastClean.cFreeBeforeGb !== undefined &&
             lastClean.cFreeAfterGb !== undefined &&
             lastClean.cFreeAfterGb - lastClean.cFreeBeforeGb >= 0.05
               ? ` · C 盘可用空间 ${lastClean.cFreeBeforeGb} GB → ${lastClean.cFreeAfterGb} GB`
               : ''}
-            {lastClean.skippedCount ? ` · 自动跳过 ${lastClean.skippedCount} 个占用文件` : ''}
+            {lastClean.skippedRecycleLimit
+              ? ` · ${lastClean.skippedRecycleLimit} 个大文件超过回收站上限已安全保留（可改用彻底删除）`
+              : lastClean.skippedCount
+                ? ` · 自动跳过 ${lastClean.skippedCount} 个受占或变动文件`
+                : ''}
           </span>
         </div>
       ) : null}

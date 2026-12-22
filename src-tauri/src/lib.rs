@@ -289,6 +289,7 @@ pub struct AppState {
     pub proposals: Mutex<Vec<Proposal>>,
     pub frozen_plans: Mutex<HashMap<String, CachedPlan>>,
     pub plan_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    pub clean_cancel: Mutex<Option<Arc<AtomicBool>>>,
     pub mutation_lock: Arc<tokio::sync::Mutex<()>>,
     pub booster_lock: Arc<tokio::sync::Mutex<()>>,
     pub chat_cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
@@ -785,6 +786,13 @@ async fn plan_cleanup(
 }
 
 #[tauri::command]
+fn cancel_clean(state: tauri::State<'_, AppState>) {
+    if let Some(flag) = lock_or_recover(&state.clean_cancel).as_ref() {
+        flag.store(true, Ordering::Relaxed);
+    }
+}
+
+#[tauri::command]
 async fn run_cleanup(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
@@ -813,13 +821,26 @@ async fn run_cleanup(
         .filter(|f| f.cat == "agent")
         .map(|f| f.item_id.clone())
         .collect();
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut slot = lock_or_recover(&state.clean_cancel);
+        *slot = Some(Arc::clone(&cancel));
+    }
+    let cancel_bg = Arc::clone(&cancel);
     let res = tauri::async_runtime::spawn_blocking(move || {
-        job::run_frozen_cleanup_with_progress(frozen, &mut |p| {
+        job::run_frozen_cleanup_with_progress(frozen, Some(&cancel_bg), &mut |p| {
             let _ = app.emit("clean-progress", p);
         })
     })
     .await
-    .map_err(|e| e.to_string())??;
+    .map_err(|e| e.to_string())?;
+    {
+        let mut slot = lock_or_recover(&state.clean_cancel);
+        if slot.as_ref().map(|cur| Arc::ptr_eq(cur, &cancel)).unwrap_or(false) {
+            *slot = None;
+        }
+    }
+    let res = res?;
     if res.error.is_empty() {
         if !cleaned_agent_ids.is_empty() {
             let entry_map: HashMap<&str, &JournalEntry> =
@@ -832,8 +853,10 @@ async fn run_cleanup(
                     let freed_mb = (e.bytes as f64) / 1_048_576.0;
                     let rem_mb = (p.mb - freed_mb).max(0.0);
                     let rem_files = p.files.saturating_sub(e.files);
-                    // 若存在被占用跳过或失败文件，保留提案以便关闭占用软件后直接重试
-                    !(e.failed == 0 && (e.skipped == 0 || rem_mb < 1.0 || rem_files == 0))
+                    // 若存在被占用跳过、失败或中途取消仍有残余文件，保留提案以便继续清理
+                    !(e.failed == 0
+                        && (!res.cancelled || rem_files == 0)
+                        && (e.skipped == 0 || rem_mb < 1.0 || rem_files == 0))
                 } else {
                     true
                 }
@@ -842,10 +865,11 @@ async fn run_cleanup(
         sync_cached_scans_after_cleanup(&state, &res);
     }
     logger::info(&format!(
-        "cleanup done: freed={} files={} failed={}",
+        "cleanup done: freed={} files={} failed={} cancelled={}",
         util::fmt_size(res.deleted_bytes),
         res.deleted_files,
-        res.failed.len()
+        res.failed.len(),
+        res.cancelled
     ));
     Ok(res)
 }
@@ -1191,7 +1215,10 @@ fn sync_cached_scans_after_cleanup(state: &AppState, res: &JobResult) {
                     let freed_mb = (e.bytes as f64) / 1_048_576.0;
                     let rem_mb = (it.mb - freed_mb).max(0.0);
                     let rem_files = it.files.saturating_sub(e.files);
-                    if e.failed == 0 && (e.skipped == 0 || rem_mb < 1.0 || rem_files == 0) {
+                    if e.failed == 0
+                        && (!res.cancelled || rem_files == 0)
+                        && (e.skipped == 0 || rem_mb < 1.0 || rem_files == 0)
+                    {
                         if !matches!(it.id.as_str(), "sys_thumb" | "sys_temp" | "sys_recycle") && it.cat != "lnk" {
                             let np = norm_sync_path(&it.path);
                             if np.len() >= 4 && !np.contains(';') && !np.contains(',') {
@@ -1236,7 +1263,9 @@ fn sync_cached_scans_after_cleanup(state: &AppState, res: &JobResult) {
                 let remove_item = if supports_age {
                     e.failed == 0 && rem_files == 0
                 } else {
-                    e.failed == 0 && (e.skipped == 0 || rem_mb < 1.0 || rem_files == 0)
+                    e.failed == 0
+                        && (!res.cancelled || rem_files == 0)
+                        && (e.skipped == 0 || rem_mb < 1.0 || rem_files == 0)
                 };
                 if remove_item {
                     if !is_filtered_rule {
@@ -1480,6 +1509,7 @@ pub fn run() {
             proposals: Mutex::new(Vec::new()),
             frozen_plans: Mutex::new(HashMap::new()),
             plan_cancel: Mutex::new(None),
+            clean_cancel: Mutex::new(None),
             mutation_lock: Arc::new(tokio::sync::Mutex::new(())),
             booster_lock: Arc::new(tokio::sync::Mutex::new(())),
             chat_cancels: Mutex::new(HashMap::new()),
@@ -1682,6 +1712,7 @@ pub fn run() {
             cancel_plan,
             set_plan_delete_mode,
             run_cleanup,
+            cancel_clean,
             list_journal,
             clear_journal,
             journal_path,

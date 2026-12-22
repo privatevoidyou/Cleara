@@ -85,8 +85,12 @@ const Row = memo(function Row({
       low.includes('\\.claude\\') ||
       low.includes('\\.codex\\') ||
       low.includes('\\.gemini\\antigravity\\brain') ||
+      low.includes('\\.workbuddy\\') ||
+      low.includes('\\.workbuddy-ai\\') ||
       low.includes('\\.cache\\') ||
-      low.endsWith('\\.cache')
+      low.endsWith('\\.cache') ||
+      low.includes('\\.ollama\\models') ||
+      low.includes('\\.lmstudio\\models')
     );
   })();
 
@@ -498,24 +502,32 @@ export function Main() {
               <Icon name="check" />
             </span>
             <b>
-              {lastClean.failedCount && lastClean.failedCount > 0
-                ? `部分清理完成（失败 ${lastClean.failedCount} 个）`
-                : lastClean.deletedFiles > 0
-                  ? lastClean.deleteMode === 'recycle'
-                    ? `已移入回收站 ${fmtBytes(lastClean.freedBytes)}`
-                    : `清理完成，已释放 ${fmtBytes(lastClean.freedBytes)}`
-                  : (lastClean.skippedCount ?? 0) > 0
-                    ? '目标文件正被占用，已安全跳过'
-                    : '清理完成'}
+              {lastClean.cancelled
+                ? '已中途停止清理'
+                : lastClean.failedCount && lastClean.failedCount > 0
+                  ? `部分清理完成（失败 ${lastClean.failedCount} 个）`
+                  : lastClean.deletedFiles > 0
+                    ? lastClean.deleteMode === 'recycle'
+                      ? `已移入回收站 ${fmtBytes(lastClean.freedBytes)}`
+                      : `清理完成，已释放 ${fmtBytes(lastClean.freedBytes)}`
+                    : (lastClean.skippedRecycleLimit ?? 0) > 0
+                      ? '文件超过回收站容量上限，已安全保留'
+                      : (lastClean.skippedCount ?? 0) > 0
+                        ? '目标文件正被占用，已安全跳过'
+                        : '清理完成'}
             </b>
             <p>
-              {lastClean.failedCount && lastClean.failedCount > 0
-                ? `已处理 ${lastClean.deletedFiles.toLocaleString()} 个文件，失败明细请查看上方提示或「设置 → 清理记录」。`
-                : lastClean.deletedFiles > 0
-                  ? `共处理 ${lastClean.deletedFiles.toLocaleString()} 个文件，明细已保存在「设置 → 清理记录」。`
-                  : (lastClean.skippedCount ?? 0) > 0
-                    ? '关闭正在使用这些缓存的软件后可重新扫描清理。'
-                    : '当前可安全清理的垃圾已清空，需要时可随时重新扫描。'}
+              {lastClean.cancelled
+                ? `已处理 ${lastClean.deletedFiles.toLocaleString()} 个文件（释放 ${fmtBytes(lastClean.freedBytes)}），其余文件已安全保留。`
+                : lastClean.failedCount && lastClean.failedCount > 0
+                  ? `已处理 ${lastClean.deletedFiles.toLocaleString()} 个文件，失败明细请查看上方提示或「设置 → 清理记录」。`
+                  : lastClean.deletedFiles > 0
+                    ? `共处理 ${lastClean.deletedFiles.toLocaleString()} 个文件，明细已保存在「设置 → 清理记录」。`
+                    : (lastClean.skippedRecycleLimit ?? 0) > 0
+                      ? '该盘回收站空间不足或已关闭回收站，为防止误永久删已保留；如需清理请改用「彻底删除」。'
+                      : (lastClean.skippedCount ?? 0) > 0
+                        ? '关闭正在使用这些缓存的软件后可重新扫描清理。'
+                        : '当前可安全清理的垃圾已清空，需要时可随时重新扫描。'}
             </p>
           </>
         ) : (

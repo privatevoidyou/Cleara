@@ -10,7 +10,8 @@ use crate::util::{
 use std::collections::{HashMap, HashSet};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const FILE_BASIC_INFO_CLASS: u32 = 0;
 const FILE_DISPOSITION_INFO_CLASS: u32 = 4;
@@ -64,6 +65,7 @@ pub struct DeleteOutcome {
     pub deleted: Vec<String>,
     pub skipped: Vec<crate::model::SkipEntry>,
     pub failed: Vec<(String, String)>,
+    pub cancelled: bool,
 }
 
 enum DeleteIssue {
@@ -71,6 +73,7 @@ enum DeleteIssue {
     InUse(String),
     NoPermission(String),
     Changed(String),
+    RecycleLimit(String),
     Error(String),
 }
 
@@ -125,6 +128,7 @@ fn record_issue(out: &mut DeleteOutcome, path: String, issue: DeleteIssue) -> bo
         DeleteIssue::InUse(r) => ("in_use", r),
         DeleteIssue::NoPermission(r) => ("no_permission", r),
         DeleteIssue::Changed(r) => ("changed", r),
+        DeleteIssue::RecycleLimit(r) => ("recycle_limit", r),
         DeleteIssue::Error(r) => {
             out.failed.push((path, r));
             return false;
@@ -248,6 +252,53 @@ fn check_clean_forbidden(clean: &str) -> Option<&'static str> {
     if FORBIDDEN_FILE.contains(&name) {
         return Some("系统核心文件，禁止操作");
     }
+    if name.ends_with(".kdbx") {
+        return Some("KeePass 密码库文件（.kdbx），已自动硬保护");
+    }
+
+    // 底层引擎级保护浏览器核心登录凭据、Cookie 与书签文件（即使自定义规则也绝不误删）
+    if low.contains("\\user data\\") {
+        let in_pure_cache = low.contains("\\cache\\")
+            || low.contains("\\code cache\\")
+            || low.contains("\\gpucache\\")
+            || low.contains("\\cachestorage\\")
+            || low.contains("\\crashpad\\");
+        if !in_pure_cache
+            && matches!(
+                name,
+                "local state"
+                    | "login data"
+                    | "login data for account"
+                    | "login data-journal"
+                    | "cookies"
+                    | "cookies-journal"
+                    | "web data"
+                    | "web data-journal"
+                    | "bookmarks"
+                    | "bookmarks.bak"
+                    | "history"
+                    | "preferences"
+                    | "secure preferences"
+                    | "extension cookies"
+            )
+        {
+            return Some("浏览器登录凭据、Cookie 或书签核心文件，已自动硬保护");
+        }
+    }
+    if low.contains("\\mozilla\\firefox\\profiles\\")
+        && matches!(
+            name,
+            "logins.json"
+                | "key4.db"
+                | "key3.db"
+                | "cert9.db"
+                | "cookies.sqlite"
+                | "places.sqlite"
+                | "prefs.js"
+        )
+    {
+        return Some("Firefox 浏览器登录凭据、证书或书签核心文件，已自动硬保护");
+    }
 
     // 保护聊天软件全局登录/路由配置与 Telegram 会话密钥（防破坏软件安装与全局路由），
     // 但不硬封杀具体账号的微信/QQ/企微/飞书/钉钉文字聊天记录数据库——把是否清理聊天记录的选择权交给用户（默认不勾选 + 二次确认）。
@@ -309,12 +360,23 @@ fn check_clean_forbidden(clean: &str) -> Option<&'static str> {
             "appdata\\local\\cleara",
             "appdata\\roaming\\io.github.privatevoidyou.cleara",
             "appdata\\local\\io.github.privatevoidyou.cleara",
+            "appdata\\roaming\\bitwarden",
+            "appdata\\local\\1password",
+            "appdata\\roaming\\1password",
+            "appdata\\roaming\\keepass",
+            "appdata\\roaming\\electrum\\wallets",
+            "appdata\\roaming\\exodus\\exodus.wallet",
+            "appdata\\roaming\\gh",
             ".ssh",
             ".gnupg",
             ".aws",
             ".kube",
             ".azure",
             ".gcloud",
+            ".git-credentials",
+            ".netrc",
+            ".npmrc",
+            ".pypirc",
         ];
         if USER_CRITICAL
             .iter()
@@ -628,14 +690,36 @@ pub fn delete_to_recycle_bin_checked(
     targets: &[(String, Option<FileIdentity>)],
     whitelist: &[String],
 ) -> DeleteOutcome {
-    delete_to_recycle_bin_checked_with_progress(targets, whitelist, &mut |_, _, _| {})
+    delete_to_recycle_bin_checked_with_progress(targets, whitelist, None, &mut |_, _, _| {})
 }
 
-const RECYCLE_CHUNK_SIZE: usize = 200;
+const RECYCLE_CHUNK_SIZE: usize = 64;
+
+fn classify_recycle_leftover(p: &Path, op_hard_err: bool) -> DeleteIssue {
+    match std::fs::OpenOptions::new()
+        .access_mode(DELETE_ACCESS)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(p)
+    {
+        Ok(_) => DeleteIssue::RecycleLimit(
+            "体积超过该盘回收站容量上限（或该盘已关闭回收站），已安全保留未永久删；可改用「彻底删除」清理".into(),
+        ),
+        Err(e) => match e.raw_os_error() {
+            Some(32) | Some(33) => DeleteIssue::InUse("正在被其他程序使用".into()),
+            Some(5) | Some(1314) => DeleteIssue::NoPermission("受系统权限保护，无法移入回收站".into()),
+            _ if op_hard_err => DeleteIssue::RecycleLimit(
+                "无法移入回收站（可能超出回收站上限或该盘未启用回收站），已安全保留".into(),
+            ),
+            _ => DeleteIssue::InUse("正在被使用或暂无法移入回收站".into()),
+        },
+    }
+}
 
 pub fn delete_to_recycle_bin_checked_with_progress(
     targets: &[(String, Option<FileIdentity>)],
     whitelist: &[String],
+    cancel: Option<&AtomicBool>,
     on_step: &mut dyn FnMut(&str, bool, bool),
 ) -> DeleteOutcome {
     let mut out = DeleteOutcome::default();
@@ -657,10 +741,18 @@ pub fn delete_to_recycle_bin_checked_with_progress(
         | FOF_NOERRORUI
         | FOF_SILENT;
 
-    // 分块送入 IFileOperation：保证大量文件移入回收站时进度条平滑推进，且单块受占不影响其他批次
+    // 分块送入 IFileOperation：保证大量文件移入回收站时进度条平滑推进、支持即时中止，且单块受占不影响其他批次
     for chunk in targets.chunks(RECYCLE_CHUNK_SIZE) {
+        if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
+            out.cancelled = true;
+            break;
+        }
         let mut verified: Vec<String> = Vec::with_capacity(chunk.len());
         for (raw, exp) in chunk {
+            if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
+                out.cancelled = true;
+                break;
+            }
             match ctx.verify_for_recycle(raw, *exp) {
                 Ok(clean) => verified.push(clean),
                 Err(why) => {
@@ -669,7 +761,10 @@ pub fn delete_to_recycle_bin_checked_with_progress(
                 }
             }
         }
-        if verified.is_empty() {
+        if out.cancelled || verified.is_empty() {
+            if out.cancelled {
+                break;
+            }
             continue;
         }
 
@@ -714,17 +809,24 @@ pub fn delete_to_recycle_bin_checked_with_progress(
             if !queued_paths.is_empty() {
                 if let Err(e) = unsafe { op.PerformOperations() } {
                     op_hard_err = true;
-                    // 忽略常见的部分占用错误（逐文件核实状态，仍在磁盘的归为 in_use 跳过），仅记录真正失败
+                    // 忽略常见占用或回收站上限错误码（逐文件核实状态后精确归类为 in_use / recycle_limit）
                     let msg = format!("{e}");
-                    if !msg.contains("0x80270000") && !msg.contains("0x80070020") {
-                        out.failed.push(("-".into(), format!("回收站部分操作未完成（可能回收站空间不足或文件被占用）：{msg}")));
+                    if !msg.contains("0x80270000")
+                        && !msg.contains("0x80070020")
+                        && !msg.contains("0x80270022")
+                        && !msg.contains("0x80270003")
+                    {
+                        out.failed.push((
+                            "-".into(),
+                            format!("回收站部分操作未完成（可能回收站空间不足或文件被占用）：{msg}"),
+                        ));
                     }
                 }
             }
             drop(op);
 
             // SetOperationFlags 已强制启用 FOFX_RECYCLEONDELETE（拒绝静默永久删），
-            // 执行后已从原位置消失的文件即为成功移入回收站，仍留在磁盘的按被占用跳过。
+            // 执行后已从原位置消失的文件即为成功移入回收站，仍留在磁盘的通过独占句柄精确区分占用与回收站上限。
             for p in queued_paths {
                 match std::fs::symlink_metadata(&p) {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -732,15 +834,8 @@ pub fn delete_to_recycle_bin_checked_with_progress(
                         out.deleted.push(p);
                     }
                     Ok(_) => {
-                        let skipped = record_issue(
-                            &mut out,
-                            p.clone(),
-                            DeleteIssue::InUse(if op_hard_err {
-                                "正在被使用、体积超回收站上限或暂无法移入回收站".into()
-                            } else {
-                                "正在被使用或暂无法移入回收站".into()
-                            }),
-                        );
+                        let issue = classify_recycle_leftover(Path::new(&p), op_hard_err);
+                        let skipped = record_issue(&mut out, p.clone(), issue);
                         on_step(&p, false, skipped);
                     }
                     Err(e) => {
@@ -846,12 +941,13 @@ pub fn delete_permanently_checked(
     targets: &[(String, Option<FileIdentity>)],
     whitelist: &[String],
 ) -> DeleteOutcome {
-    delete_permanently_checked_with_progress(targets, whitelist, &mut |_, _, _| {})
+    delete_permanently_checked_with_progress(targets, whitelist, None, &mut |_, _, _| {})
 }
 
 pub fn delete_permanently_checked_with_progress(
     targets: &[(String, Option<FileIdentity>)],
     whitelist: &[String],
+    cancel: Option<&AtomicBool>,
     on_step: &mut dyn FnMut(&str, bool, bool),
 ) -> DeleteOutcome {
     let mut out = DeleteOutcome::default();
@@ -860,6 +956,10 @@ pub fn delete_permanently_checked_with_progress(
     }
     let mut ctx = DeleteVerifyContext::new(whitelist);
     for (raw, exp) in targets {
+        if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
+            out.cancelled = true;
+            break;
+        }
         // 先经上下文高速校验路径红线/白名单/云目录/祖先重解析点，再由 unlink_verified_by_handle
         // 单次打开句柄并直接在句柄上核验 FileIdentity / 非目录 / 非重解析点 / 非云占位，零重复开句柄。
         let clean = match ctx.verify_pre_handle(raw) {
@@ -882,6 +982,101 @@ pub fn delete_permanently_checked_with_progress(
         }
     }
     out
+}
+
+/// 逐文件清理完成后，安全回收目标范围内严格为空且非重解析点的叶子目录壳。
+/// 底层调用 Win32 RemoveDirectoryW，内核保证目录只要非空就会直接拒绝，绝不会递归删除任何文件。
+pub fn prune_empty_dirs_after_delete(
+    deleted_files: &[String],
+    bounds: &[(String, bool)],
+    whitelist: &[String],
+) -> usize {
+    if deleted_files.is_empty() || bounds.is_empty() {
+        return 0;
+    }
+    let norm_bounds: Vec<(String, bool)> = bounds
+        .iter()
+        .filter_map(|(r, allow_self)| {
+            let clean = validate_local_abs_path(r).ok()?;
+            let low = clean.trim_end_matches('\\').to_ascii_lowercase();
+            if low.len() < 4 {
+                return None;
+            }
+            Some((low, *allow_self))
+        })
+        .collect();
+    if norm_bounds.is_empty() {
+        return 0;
+    }
+
+    let is_within_bounds = |cand_low: &str| -> bool {
+        // 至少达到盘符下二级目录（例如 D:\App\Cache，绝不删 D:\TopDir）
+        if cand_low.split('\\').filter(|s| !s.is_empty()).count() < 3 {
+            return false;
+        }
+        norm_bounds.iter().any(|(root, allow_self)| {
+            if cand_low == root {
+                *allow_self
+            } else {
+                cand_low.len() > root.len()
+                    && cand_low.starts_with(root.as_str())
+                    && cand_low.as_bytes()[root.len()] == b'\\'
+            }
+        })
+    };
+
+    let mut cand_map: HashMap<String, PathBuf> = HashMap::new();
+    for f in deleted_files {
+        let mut cur = Path::new(f).parent();
+        while let Some(dir) = cur {
+            let Some(raw) = crate::util::strict_path_string(dir) else {
+                break;
+            };
+            let low = raw.trim_end_matches('\\').replace('/', "\\").to_ascii_lowercase();
+            if !is_within_bounds(&low) {
+                break;
+            }
+            cand_map.entry(low).or_insert_with(|| dir.to_path_buf());
+            cur = dir.parent();
+        }
+    }
+    if cand_map.is_empty() {
+        return 0;
+    }
+
+    let mut dirs: Vec<PathBuf> = cand_map.into_values().collect();
+    // 从最深层子目录自底向上尝试移除
+    dirs.sort_by(|a, b| b.as_os_str().len().cmp(&a.as_os_str().len()));
+
+    let matcher = WhitelistMatcher::compile(whitelist);
+    let sync = SyncRootMatcher::current();
+    let mut removed = 0usize;
+    for d in dirs {
+        let Some(raw) = crate::util::strict_path_string(&d) else {
+            continue;
+        };
+        let Ok(clean) = validate_local_abs_path(&raw) else {
+            continue;
+        };
+        if forbidden_reason_clean_fast(&clean).is_some()
+            || crate::util::is_protected_root_or_library(&clean, false)
+            || matcher.matches_strict(&d)
+            || sync.matches_strict(&d)
+            || has_reparse_ancestor_or_self(&d)
+        {
+            continue;
+        }
+        let Ok(md) = std::fs::symlink_metadata(&d) else {
+            continue;
+        };
+        if !md.file_type().is_dir() || (md.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            continue;
+        }
+        if crate::util::remove_reparse_dir_only(&d).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 #[cfg(test)]
@@ -1020,5 +1215,60 @@ mod tests {
             )
             .is_some()
         );
+    }
+
+    #[test]
+    fn protects_browser_credentials_and_password_vaults_in_exec_layer() {
+        assert!(check_clean_forbidden(r"C:\Users\demo\AppData\Local\Google\Chrome\User Data\Default\Login Data").is_some());
+        assert!(check_clean_forbidden(r"C:\Users\demo\AppData\Local\Microsoft\Edge\User Data\Default\Network\Cookies").is_some());
+        assert!(check_clean_forbidden(r"C:\Users\demo\AppData\Local\Google\Chrome\User Data\Local State").is_some());
+        assert!(check_clean_forbidden(r"C:\Users\demo\AppData\Roaming\Mozilla\Firefox\Profiles\abc.default\logins.json").is_some());
+        assert!(check_clean_forbidden(r"D:\Backup\my_passwords.kdbx").is_some());
+        assert!(check_clean_forbidden(r"C:\Users\demo\AppData\Roaming\Bitwarden\data.json").is_some());
+        assert!(check_clean_forbidden(r"C:\Users\demo\.git-credentials").is_some());
+        assert!(check_clean_forbidden(r"C:\Users\demo\.npmrc").is_some());
+        assert!(check_clean_forbidden(r"C:\Users\demo\AppData\Roaming\gh\hosts.yml").is_some());
+        // 纯缓存仍放行
+        assert!(check_clean_forbidden(r"C:\Users\demo\AppData\Local\Google\Chrome\User Data\Default\Cache\Cache_Data\f_001").is_none());
+    }
+
+    #[test]
+    fn prune_empty_dirs_and_cancel_flag_work_safely() {
+        let root = std::env::temp_dir().join(format!("cleaner-prune-{}", random_token_hex()));
+        let nested = root.join("sub1").join("sub2");
+        let keep_dir = root.join("keep");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir_all(&keep_dir).unwrap();
+        let f1 = nested.join("a.tmp");
+        let f_keep = keep_dir.join("stay.tmp");
+        std::fs::write(&f1, b"1").unwrap();
+        std::fs::write(&f_keep, b"2").unwrap();
+
+        // 1) 取消标记置 true 时立刻停止，0 文件被删
+        let cancel = AtomicBool::new(true);
+        let cancelled_out = delete_permanently_checked_with_progress(
+            &[(f1.to_string_lossy().to_string(), None)],
+            &[],
+            Some(&cancel),
+            &mut |_, _, _| {},
+        );
+        assert!(cancelled_out.cancelled);
+        assert!(cancelled_out.deleted.is_empty());
+        assert!(f1.is_file());
+
+        // 2) 正常删除后，allow_self=false 仅回收内部空子目录，保留根与非空目录
+        let out = delete_permanently_checked(&[(f1.to_string_lossy().to_string(), None)], &[]);
+        assert_eq!(out.deleted.len(), 1);
+        let pruned = prune_empty_dirs_after_delete(
+            &out.deleted,
+            &[(root.to_string_lossy().to_string(), false)],
+            &[],
+        );
+        assert_eq!(pruned, 2);
+        assert!(!nested.exists());
+        assert!(!root.join("sub1").exists());
+        assert!(root.is_dir(), "allow_self=false 必须保留根容器");
+        assert!(f_keep.is_file());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

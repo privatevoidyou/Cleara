@@ -108,6 +108,7 @@ export const tauriApi = {
     invoke<Plan>('set_plan_delete_mode', { planId, deleteMode }),
   runCleanup: (planId: string, acknowledged: boolean) =>
     invoke<JobResult>('run_cleanup', { planId, acknowledged }),
+  cancelClean: () => invoke<void>('cancel_clean').catch(() => {}),
 
   listJournal: () => invoke<JournalEntry[]>('list_journal'),
   clearJournal: () => invoke<void>('clear_journal'),

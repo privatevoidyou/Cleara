@@ -829,7 +829,7 @@ fn is_safe_temp_dir(p: &Path, clean: &str) -> bool {
     matches!(leaf.as_str(), "temp" | "tmp")
 }
 
-fn expand_rule_paths(r: &Rule) -> Vec<PathBuf> {
+pub(crate) fn expand_rule_paths(r: &Rule) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for pat in &r.patterns {

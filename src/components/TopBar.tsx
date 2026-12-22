@@ -14,6 +14,7 @@ export function TopBar() {
     planning,
     planProgress,
     cleaning,
+    cleanCancelling,
     cleanProgress,
     cleanDoneIds,
     cleanItemStats,
@@ -23,6 +24,7 @@ export function TopBar() {
     resetDefault,
     openConfirm,
     cancelPlan,
+    cancelClean,
   } = useStore(
     useShallow((s) => ({
       cat: s.cat,
@@ -33,6 +35,7 @@ export function TopBar() {
       planning: s.planning,
       planProgress: s.planProgress,
       cleaning: s.cleaning,
+      cleanCancelling: s.cleanCancelling,
       cleanProgress: s.cleanProgress,
       cleanDoneIds: s.cleanDoneIds,
       cleanItemStats: s.cleanItemStats,
@@ -42,6 +45,7 @@ export function TopBar() {
       resetDefault: s.resetDefault,
       openConfirm: s.openConfirm,
       cancelPlan: s.cancelPlan,
+      cancelClean: s.cancelClean,
     })),
   );
 
@@ -205,6 +209,16 @@ export function TopBar() {
           {planning ? (
             <LiquidButton variant="glass" size="md" onClick={cancelPlan}>
               取消核对
+            </LiquidButton>
+          ) : null}
+          {cleaning ? (
+            <LiquidButton
+              variant="danger"
+              size="md"
+              disabled={cleanCancelling}
+              onClick={cancelClean}
+            >
+              {cleanCancelling ? '正在停止…' : '停止清理'}
             </LiquidButton>
           ) : null}
           {!isIdle && !scanning && !cleaning && !planning && hasDefaultItem ? (

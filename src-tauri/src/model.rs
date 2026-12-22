@@ -425,15 +425,18 @@ pub struct FrozenJob {
     pub recycle_items: u64,
     #[serde(default)]
     pub files: Vec<FrozenFile>,
+    /// 每条清理项对应的空目录回收边界：(prune_root_prefix, allow_remove_root_itself)
+    #[serde(default)]
+    pub prune_bounds: std::collections::HashMap<String, Vec<(String, bool)>>,
 }
 
-/// 清理过程中因占用、受系统保护或临时变动而温和跳过的条目
+/// 清理过程中因占用、受系统保护、回收站上限或临时变动而温和跳过的条目
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct SkipEntry {
     pub path: String,
     pub reason: String,
-    /// in_use | no_permission | changed
+    /// in_use | no_permission | changed | recycle_limit
     pub kind: String,
 }
 
@@ -474,6 +477,10 @@ pub struct JobResult {
     pub skipped_no_permission: u64,
     #[serde(default)]
     pub skipped_changed: u64,
+    #[serde(default)]
+    pub skipped_recycle_limit: u64,
+    #[serde(default)]
+    pub cancelled: bool,
     #[serde(default)]
     pub skipped_items: Vec<SkipEntry>,
     pub failed: Vec<(String, String)>,
@@ -521,6 +528,8 @@ pub struct Plan {
     pub model_cache_count: usize,
     #[serde(default)]
     pub locked_unlock_count: usize,
+    #[serde(default)]
+    pub high_risk_item_ids: Vec<String>,
     #[serde(default)]
     pub running_chat_apps: Vec<String>,
     #[serde(default)]

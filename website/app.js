@@ -2,7 +2,7 @@
   const cfg = window.CLEARA_CONFIG || {};
   const repo = cfg.githubRepo || 'privatevoidyou/Cleara';
   const cnbRepo = (cfg.cnbRepo || '').replace(/^\/+|\/+$/g, '');
-  const fallbackVer = cfg.fallbackVersion || '0.7.3';
+  const fallbackVer = cfg.fallbackVersion || '0.7.4';
   const r2Base = (cfg.r2BaseUrl || '').replace(/\/+$/, '');
   const isHttpOrigin = /^https?:$/i.test(window.location.protocol);
   const useSameOrigin = cfg.preferSameOrigin !== false && isHttpOrigin && !r2Base;

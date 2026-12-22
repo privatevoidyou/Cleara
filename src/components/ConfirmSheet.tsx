@@ -121,13 +121,19 @@ export function ConfirmSheet() {
       low.includes('\\.claude\\') ||
       low.includes('\\.codex\\') ||
       low.includes('\\.gemini\\antigravity\\brain') ||
+      low.includes('\\.workbuddy\\') ||
+      low.includes('\\.workbuddy-ai\\') ||
       low.includes('\\.cache\\') ||
-      low.endsWith('\\.cache')
+      low.endsWith('\\.cache') ||
+      low.includes('\\.ollama\\models') ||
+      low.includes('\\.lmstudio\\models')
     );
   };
 
+  const frozenHighSet = new Set(plan.highRiskItemIds ?? []);
   const targetList = (pendingQueuedItems ?? []).map((it) => {
     const highRisk =
+      frozenHighSet.has(it.id) ||
       it.cat === 'deep_chat_db' ||
       it.cat === 'deep_ai_data' ||
       it.cat === 'deep_model_cache' ||

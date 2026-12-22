@@ -81,6 +81,32 @@ fn path_looks_like_chat_app(path: &str) -> bool {
         || low.contains("\\qqnt\\")
 }
 
+fn is_virtual_disk_path_str(path: &str) -> bool {
+    let low = path.trim().to_ascii_lowercase();
+    low.ends_with(".vhdx")
+        || low.ends_with(".vhd")
+        || low.ends_with(".vmdk")
+        || low.ends_with(".vdi")
+        || low.ends_with(".qcow2")
+}
+
+fn is_ai_data_path_str(path: &str) -> bool {
+    let low = path.replace('/', "\\").to_ascii_lowercase();
+    low.contains("\\.claude\\")
+        || low.contains("\\.codex\\")
+        || low.contains("\\.gemini\\antigravity\\brain")
+        || low.contains("\\.workbuddy\\")
+        || low.contains("\\.workbuddy-ai\\")
+}
+
+fn is_model_cache_path_str(path: &str) -> bool {
+    let low = path.replace('/', "\\").to_ascii_lowercase();
+    low.contains("\\.cache\\")
+        || low.ends_with("\\.cache")
+        || low.contains("\\.ollama\\models")
+        || low.contains("\\.lmstudio\\models")
+}
+
 /// 生成不可变冻结清理计划（多线程并发核验 + 实时进度回报 + 支持中途取消，零重复内核风暴）
 pub fn build_frozen_plan_with_progress(
     items: &[JobItem],
@@ -129,7 +155,9 @@ pub fn build_frozen_plan_with_progress(
     #[derive(Default)]
     struct ItemPlanOut {
         idx: usize,
+        item_id: String,
         files: Vec<FrozenFile>,
+        prune_bounds: Vec<(String, bool)>,
         blocked: Vec<(String, String)>,
         unsupported: Vec<String>,
         big_count: usize,
@@ -138,6 +166,7 @@ pub fn build_frozen_plan_with_progress(
         ai_data_count: usize,
         model_cache_count: usize,
         locked_unlock_count: usize,
+        is_high_risk: bool,
         touches_chat_app: bool,
         had_recycle_item: bool,
         empty_recycle_bin: bool,
@@ -174,6 +203,7 @@ pub fn build_frozen_plan_with_progress(
                     let it = &items[idx];
                     let mut out = ItemPlanOut {
                         idx,
+                        item_id: it.id.clone(),
                         ..Default::default()
                     };
                     if path_looks_like_chat_app(&it.path) {
@@ -221,19 +251,31 @@ pub fn build_frozen_plan_with_progress(
                                 } else {
                                     if is_locked_kind {
                                         out.locked_unlock_count += 1;
+                                        out.is_high_risk = true;
                                     }
                                     if deep_item.kind == "chat_db" || deep_item.kind == "protected_db" {
                                         out.chat_db_count += 1;
                                         out.touches_chat_app = true;
+                                        out.is_high_risk = true;
                                     } else if deep_item.kind == "ai_data" {
                                         out.ai_data_count += 1;
+                                        out.is_high_risk = true;
                                     } else if deep_item.kind == "model_cache" {
                                         out.model_cache_count += 1;
+                                        out.is_high_risk = true;
                                     } else if deep_item.kind == "chat_media" {
                                         out.media_count += 1;
                                         out.touches_chat_app = true;
                                     } else if deep_item.kind == "big_file" || deep_item.kind == "installer" {
                                         out.big_count += 1;
+                                    }
+                                    if !matches!(
+                                        deep_item.kind.as_str(),
+                                        "big_file" | "installer" | "game_body"
+                                    ) {
+                                        for r in &deep_item.roots {
+                                            out.prune_bounds.push((r.clone(), false));
+                                        }
                                     }
                                     crate::deep::files_for_deep_item_with_ctx(
                                         deep_item,
@@ -257,32 +299,41 @@ pub fn build_frozen_plan_with_progress(
                                 if exec::is_chat_db_path_str(&it.path) {
                                     out.chat_db_count += 1;
                                     out.touches_chat_app = true;
+                                    out.is_high_risk = true;
                                 }
-                                let low_p = it.path.to_ascii_lowercase();
-                                if low_p.ends_with(".vhdx")
-                                    || low_p.ends_with(".vhd")
-                                    || low_p.ends_with(".vmdk")
-                                    || low_p.ends_with(".vdi")
-                                    || low_p.ends_with(".qcow2")
-                                {
+                                if is_virtual_disk_path_str(&it.path) {
                                     out.locked_unlock_count += 1;
+                                    out.is_high_risk = true;
                                 }
                             }
                             if it.cat == "agent" {
                                 if exec::is_chat_db_path_str(&it.path) {
                                     out.chat_db_count += 1;
                                     out.touches_chat_app = true;
+                                    out.is_high_risk = true;
                                 }
-                                let low_p = it.path.replace('/', "\\").to_ascii_lowercase();
-                                if low_p.contains("\\.claude\\")
-                                    || low_p.contains("\\.codex\\")
-                                    || low_p.contains("\\.gemini\\antigravity\\brain")
-                                    || low_p.contains("\\.workbuddy\\")
-                                {
+                                if is_virtual_disk_path_str(&it.path) {
+                                    out.locked_unlock_count += 1;
+                                    out.is_high_risk = true;
+                                }
+                                if is_ai_data_path_str(&it.path) {
                                     out.ai_data_count += 1;
+                                    out.is_high_risk = true;
                                 }
-                                if low_p.contains("\\.cache\\") || low_p.ends_with("\\.cache") {
+                                if is_model_cache_path_str(&it.path) {
                                     out.model_cache_count += 1;
+                                    out.is_high_risk = true;
+                                }
+                                if Path::new(&it.path).is_dir() {
+                                    out.prune_bounds.push((it.path.clone(), true));
+                                }
+                            } else if matches!(it.cat.as_str(), "sys" | "app") {
+                                if let Some(rule) = rules.iter().find(|r| r.id == it.id) {
+                                    for r in scan::expand_rule_paths(rule) {
+                                        if let Some(s) = crate::util::strict_path_string(&r) {
+                                            out.prune_bounds.push((s, false));
+                                        }
+                                    }
                                 }
                             }
                             scan::files_for_item_with_ctx(
@@ -336,6 +387,46 @@ pub fn build_frozen_plan_with_progress(
                                 }
                             }
                         }
+
+                        // 按冻结出的真实文件反推高影响警示，彻底防止父目录套壳漏报虚拟盘 / 聊天库 / AI 记忆 / 大模型缓存
+                        let mut hit_chat_db = false;
+                        let mut hit_vdisk = false;
+                        let mut hit_ai = false;
+                        let mut hit_model = false;
+                        for f in &out.files {
+                            if !hit_chat_db && exec::is_chat_db_path_str(&f.path) {
+                                hit_chat_db = true;
+                            }
+                            if !hit_vdisk && is_virtual_disk_path_str(&f.path) {
+                                hit_vdisk = true;
+                            }
+                            if !hit_ai && is_ai_data_path_str(&f.path) {
+                                hit_ai = true;
+                            }
+                            if !hit_model && is_model_cache_path_str(&f.path) {
+                                hit_model = true;
+                            }
+                            if hit_chat_db && hit_vdisk && hit_ai && hit_model {
+                                break;
+                            }
+                        }
+                        if hit_chat_db && out.chat_db_count == 0 {
+                            out.chat_db_count = 1;
+                            out.touches_chat_app = true;
+                            out.is_high_risk = true;
+                        }
+                        if hit_vdisk && out.locked_unlock_count == 0 {
+                            out.locked_unlock_count = 1;
+                            out.is_high_risk = true;
+                        }
+                        if hit_ai && out.ai_data_count == 0 {
+                            out.ai_data_count = 1;
+                            out.is_high_risk = true;
+                        }
+                        if hit_model && out.model_cache_count == 0 {
+                            out.model_cache_count = 1;
+                            out.is_high_risk = true;
+                        }
                     }
 
                     let finished = done_items.fetch_add(1, Ordering::Relaxed) + 1;
@@ -371,6 +462,7 @@ pub fn build_frozen_plan_with_progress(
         ..Default::default()
     };
     let mut frozen_files: Vec<FrozenFile> = Vec::new();
+    let mut prune_bounds: HashMap<String, Vec<(String, bool)>> = HashMap::new();
     let mut seen_obj: HashSet<(u32, u64)> = HashSet::new();
     let mut empty_recycle_bin = false;
     let mut had_recycle_item = false;
@@ -385,6 +477,12 @@ pub fn build_frozen_plan_with_progress(
         plan.ai_data_count += o.ai_data_count;
         plan.model_cache_count += o.model_cache_count;
         plan.locked_unlock_count += o.locked_unlock_count;
+        if o.is_high_risk && !o.item_id.is_empty() && !plan.high_risk_item_ids.contains(&o.item_id) {
+            plan.high_risk_item_ids.push(o.item_id.clone());
+        }
+        if !o.prune_bounds.is_empty() && !o.item_id.is_empty() {
+            prune_bounds.entry(o.item_id).or_default().extend(o.prune_bounds);
+        }
         touches_chat_app |= o.touches_chat_app;
         plan.unsupported.extend(o.unsupported);
         plan.blocked.extend(o.blocked);
@@ -444,6 +542,7 @@ pub fn build_frozen_plan_with_progress(
         recycle_bytes,
         recycle_items,
         files: frozen_files,
+        prune_bounds,
     };
     Ok((plan, frozen))
 }
@@ -491,6 +590,7 @@ fn push_skip(res: &mut JobResult, entry: SkipEntry) {
     match entry.kind.as_str() {
         "in_use" => res.skipped_in_use = res.skipped_in_use.saturating_add(1),
         "no_permission" => res.skipped_no_permission = res.skipped_no_permission.saturating_add(1),
+        "recycle_limit" => res.skipped_recycle_limit = res.skipped_recycle_limit.saturating_add(1),
         _ => res.skipped_changed = res.skipped_changed.saturating_add(1),
     }
     if res.skipped_items.len() < MAX_SKIPPED_DETAILS {
@@ -501,15 +601,17 @@ fn push_skip(res: &mut JobResult, entry: SkipEntry) {
 /// 严格按冻结快照执行删除（`write_journal` 仅在发起操作的主进程置为 true）
 #[cfg(test)]
 pub fn execute_frozen_job(job: &FrozenJob, elevated: bool, write_journal: bool) -> JobResult {
-    execute_frozen_job_with_progress(job, elevated, write_journal, &mut |_| {})
+    execute_frozen_job_with_progress(job, elevated, write_journal, None, &mut |_| {})
 }
 
 pub fn execute_frozen_job_with_progress(
     job: &FrozenJob,
     elevated: bool,
     write_journal: bool,
+    cancel: Option<&AtomicBool>,
     emit: &mut dyn FnMut(CleanProgress),
 ) -> JobResult {
+    let is_cancelled = || cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false);
     let mut res = JobResult {
         batch_id: job.batch_id.clone(),
         elevated,
@@ -552,86 +654,94 @@ pub fn execute_frozen_job_with_progress(
 
     let time = now_secs();
     if job.empty_recycle_bin {
-        let rb_total = job.recycle_items.max(1);
-        emit(CleanProgress {
-            phase: "recycle".into(),
-            item_id: "sys_recycle".into(),
-            item_name: "回收站垃圾".into(),
-            item_done_files: 0,
-            item_total_files: rb_total,
-            item_freed_bytes: 0,
-            completed_ids: completed_ids.clone(),
-            done_files,
-            total_files,
-            freed_bytes,
-            skipped_files,
-            current_file: "正在清空系统回收站…".into(),
-        });
-        let mut rb_cleared_bytes = 0u64;
-        match crate::win::empty_recycle_bin() {
-            Ok((bytes, items)) => {
-                let cleared_bytes = if bytes > 0 { bytes } else { job.recycle_bytes };
-                let cleared_items = if items > 0 { items } else { job.recycle_items };
-                rb_cleared_bytes = cleared_bytes;
-                res.deleted_files = res.deleted_files.saturating_add(cleared_items);
-                res.deleted_bytes = res.deleted_bytes.saturating_add(cleared_bytes);
-                done_files = done_files.saturating_add(rb_total);
-                freed_bytes = freed_bytes.saturating_add(cleared_bytes);
-                res.entries.push(JournalEntry {
-                    batch_id: job.batch_id.clone(),
-                    time,
-                    item_id: "sys_recycle".into(),
-                    item_name: "回收站垃圾".into(),
-                    cat: "sys".into(),
-                    files: cleared_items,
-                    bytes: cleared_bytes,
-                    skipped: 0,
-                    failed: 0,
-                    elevated,
-                    delete_mode: "permanent".into(),
-                    sample: vec!["已通过系统回收站接口清空".into()],
-                    failed_sample: vec![],
-                });
+        if is_cancelled() {
+            res.cancelled = true;
+        } else {
+            let rb_total = job.recycle_items.max(1);
+            emit(CleanProgress {
+                phase: "recycle".into(),
+                item_id: "sys_recycle".into(),
+                item_name: "回收站垃圾".into(),
+                item_done_files: 0,
+                item_total_files: rb_total,
+                item_freed_bytes: 0,
+                completed_ids: completed_ids.clone(),
+                done_files,
+                total_files,
+                freed_bytes,
+                skipped_files,
+                current_file: "正在清空系统回收站…".into(),
+            });
+            let mut rb_cleared_bytes = 0u64;
+            match crate::win::empty_recycle_bin() {
+                Ok((bytes, items)) => {
+                    let cleared_bytes = if bytes > 0 { bytes } else { job.recycle_bytes };
+                    let cleared_items = if items > 0 { items } else { job.recycle_items };
+                    rb_cleared_bytes = cleared_bytes;
+                    res.deleted_files = res.deleted_files.saturating_add(cleared_items);
+                    res.deleted_bytes = res.deleted_bytes.saturating_add(cleared_bytes);
+                    done_files = done_files.saturating_add(rb_total);
+                    freed_bytes = freed_bytes.saturating_add(cleared_bytes);
+                    res.entries.push(JournalEntry {
+                        batch_id: job.batch_id.clone(),
+                        time,
+                        item_id: "sys_recycle".into(),
+                        item_name: "回收站垃圾".into(),
+                        cat: "sys".into(),
+                        files: cleared_items,
+                        bytes: cleared_bytes,
+                        skipped: 0,
+                        failed: 0,
+                        elevated,
+                        delete_mode: "permanent".into(),
+                        sample: vec!["已通过系统回收站接口清空".into()],
+                        failed_sample: vec![],
+                    });
+                }
+                Err(e) => {
+                    done_files = done_files.saturating_add(rb_total);
+                    res.failed.push(("系统回收站".into(), e.clone()));
+                    // 明确写入失败条目，确保前端不会把失败的 sys_recycle 误判为成功移除
+                    res.entries.push(JournalEntry {
+                        batch_id: job.batch_id.clone(),
+                        time,
+                        item_id: "sys_recycle".into(),
+                        item_name: "回收站垃圾".into(),
+                        cat: "sys".into(),
+                        files: 0,
+                        bytes: 0,
+                        skipped: 0,
+                        failed: 1,
+                        elevated,
+                        delete_mode: "permanent".into(),
+                        sample: vec![],
+                        failed_sample: vec![format!("系统回收站：{}", e)],
+                    });
+                }
             }
-            Err(e) => {
-                done_files = done_files.saturating_add(rb_total);
-                res.failed.push(("系统回收站".into(), e.clone()));
-                // 明确写入失败条目，确保前端不会把失败的 sys_recycle 误判为成功移除
-                res.entries.push(JournalEntry {
-                    batch_id: job.batch_id.clone(),
-                    time,
-                    item_id: "sys_recycle".into(),
-                    item_name: "回收站垃圾".into(),
-                    cat: "sys".into(),
-                    files: 0,
-                    bytes: 0,
-                    skipped: 0,
-                    failed: 1,
-                    elevated,
-                    delete_mode: "permanent".into(),
-                    sample: vec![],
-                    failed_sample: vec![format!("系统回收站：{}", e)],
-                });
-            }
+            completed_ids.push("sys_recycle".into());
+            emit(CleanProgress {
+                phase: "cleaning".into(),
+                item_id: "sys_recycle".into(),
+                item_name: "回收站垃圾".into(),
+                item_done_files: rb_total,
+                item_total_files: rb_total,
+                item_freed_bytes: rb_cleared_bytes,
+                completed_ids: completed_ids.clone(),
+                done_files,
+                total_files,
+                freed_bytes,
+                skipped_files,
+                current_file: String::new(),
+            });
         }
-        completed_ids.push("sys_recycle".into());
-        emit(CleanProgress {
-            phase: "cleaning".into(),
-            item_id: "sys_recycle".into(),
-            item_name: "回收站垃圾".into(),
-            item_done_files: rb_total,
-            item_total_files: rb_total,
-            item_freed_bytes: rb_cleared_bytes,
-            completed_ids: completed_ids.clone(),
-            done_files,
-            total_files,
-            freed_bytes,
-            skipped_files,
-            current_file: String::new(),
-        });
     }
 
     for (item_id, item_name, cat) in order {
+        if res.cancelled || is_cancelled() {
+            res.cancelled = true;
+            break;
+        }
         let Some(list) = grouped.get(&item_id) else {
             continue;
         };
@@ -688,10 +798,26 @@ pub fn execute_frozen_job_with_progress(
         };
 
         let outcome = if mode == "recycle" {
-            exec::delete_to_recycle_bin_checked_with_progress(&targets, &job.whitelist, &mut on_step)
+            exec::delete_to_recycle_bin_checked_with_progress(
+                &targets,
+                &job.whitelist,
+                cancel,
+                &mut on_step,
+            )
         } else {
-            exec::delete_permanently_checked_with_progress(&targets, &job.whitelist, &mut on_step)
+            exec::delete_permanently_checked_with_progress(
+                &targets,
+                &job.whitelist,
+                cancel,
+                &mut on_step,
+            )
         };
+
+        if !outcome.deleted.is_empty() {
+            if let Some(bounds) = job.prune_bounds.get(&item_id) {
+                let _ = exec::prune_empty_dirs_after_delete(&outcome.deleted, bounds, &job.whitelist);
+            }
+        }
 
         let deleted_bytes: u64 = outcome
             .deleted
@@ -699,19 +825,24 @@ pub fn execute_frozen_job_with_progress(
             .map(|p| sizes.get(p).copied().unwrap_or(0))
             .sum();
         let skipped_cnt = outcome.skipped.len() as u64;
+        let was_cancelled = outcome.cancelled || is_cancelled();
         res.deleted_files += outcome.deleted.len() as u64;
         res.deleted_bytes = res.deleted_bytes.saturating_add(deleted_bytes);
         for sk in outcome.skipped {
             push_skip(&mut res, sk);
         }
         res.failed.extend(outcome.failed.iter().cloned());
-        completed_ids.push(item_id.clone());
+        if !was_cancelled {
+            completed_ids.push(item_id.clone());
+        } else {
+            res.cancelled = true;
+        }
 
         emit(CleanProgress {
             phase: "cleaning".into(),
             item_id: item_id.clone(),
             item_name: item_name.clone(),
-            item_done_files: item_total_files,
+            item_done_files: if was_cancelled { item_done_files } else { item_total_files },
             item_total_files,
             item_freed_bytes: deleted_bytes,
             completed_ids: completed_ids.clone(),
@@ -722,26 +853,31 @@ pub fn execute_frozen_job_with_progress(
             current_file: String::new(),
         });
 
-        res.entries.push(JournalEntry {
-            batch_id: job.batch_id.clone(),
-            time,
-            item_id,
-            item_name,
-            cat,
-            files: outcome.deleted.len() as u64,
-            bytes: deleted_bytes,
-            skipped: skipped_cnt,
-            failed: outcome.failed.len() as u64,
-            elevated,
-            delete_mode: mode.clone(),
-            sample: outcome.deleted.iter().take(20).cloned().collect(),
-            failed_sample: outcome
-                .failed
-                .iter()
-                .take(10)
-                .map(|(p, r)| format!("{}：{}", p, r))
-                .collect(),
-        });
+        if !was_cancelled || !outcome.deleted.is_empty() || skipped_cnt > 0 || !outcome.failed.is_empty() {
+            res.entries.push(JournalEntry {
+                batch_id: job.batch_id.clone(),
+                time,
+                item_id,
+                item_name,
+                cat,
+                files: outcome.deleted.len() as u64,
+                bytes: deleted_bytes,
+                skipped: skipped_cnt,
+                failed: outcome.failed.len() as u64,
+                elevated,
+                delete_mode: mode.clone(),
+                sample: outcome.deleted.iter().take(20).cloned().collect(),
+                failed_sample: outcome
+                    .failed
+                    .iter()
+                    .take(10)
+                    .map(|(p, r)| format!("{}：{}", p, r))
+                    .collect(),
+            });
+        }
+        if was_cancelled {
+            break;
+        }
     }
 
     // 存在真实失败或文件被占用跳过时调用 Restart Manager 查占用，帮助用户明确关闭哪个软件
@@ -771,12 +907,16 @@ pub fn execute_frozen_job_with_progress(
     emit(CleanProgress {
         phase: "done".into(),
         item_id: String::new(),
-        item_name: "清理完成".into(),
+        item_name: if res.cancelled {
+            "已停止清理".into()
+        } else {
+            "清理完成".into()
+        },
         item_done_files: 0,
         item_total_files: 0,
         item_freed_bytes: 0,
         completed_ids,
-        done_files: total_files,
+        done_files: if res.cancelled { done_files } else { total_files },
         total_files,
         freed_bytes: res.deleted_bytes,
         skipped_files,
@@ -785,16 +925,17 @@ pub fn execute_frozen_job_with_progress(
     res
 }
 
-/// 在当前进程内按冻结快照执行清理（绝不触发 UAC 提权删文件；即使进程曾按需提权，exec 层仍硬拦截 C:\Windows 等目录）
+/// 在当前进程内按冻结快照执行清理（绝不触发 UAC 提权删文件；支持实时取消中止；即使进程曾按需提权，exec 层仍硬拦截 C:\Windows 等目录）
 pub fn run_frozen_cleanup_with_progress(
     job: FrozenJob,
+    cancel: Option<&AtomicBool>,
     emit: &mut dyn FnMut(CleanProgress),
 ) -> Result<JobResult, String> {
     if job.files.is_empty() && !job.empty_recycle_bin {
         return Err("计划中没有可执行的文件".into());
     }
     let already_elevated = crate::win::is_elevated();
-    Ok(execute_frozen_job_with_progress(&job, already_elevated, true, emit))
+    Ok(execute_frozen_job_with_progress(&job, already_elevated, true, cancel, emit))
 }
 
 pub fn open_recycle_bin() -> Result<(), String> {
@@ -1038,6 +1179,39 @@ mod tests {
             "1200 个文件并发核验不应缓慢，实际耗时 {:?}",
             elapsed
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn frozen_plan_detects_nested_vhdx_and_supports_mid_clean_cancel() {
+        let dir = std::env::temp_dir().join(format!("cleaner-vhdx-cancel-{}", random_token_hex()));
+        let sub = dir.join("disk");
+        std::fs::create_dir_all(&sub).unwrap();
+        let vhdx = sub.join("ext4.vhdx");
+        let extra = sub.join("other.tmp");
+        std::fs::write(&vhdx, b"vdisk").unwrap();
+        std::fs::write(&extra, b"temp").unwrap();
+
+        let item = JobItem {
+            id: "agent_vdisk".into(),
+            name: "测试虚拟盘父目录".into(),
+            cat: "agent".into(),
+            path: dir.to_string_lossy().to_string(),
+            min_age_days: 0,
+            allow_locked: false,
+        };
+        let (plan, frozen) = build_frozen_plan(&[item], "permanent", &[], &[]).unwrap();
+        assert_eq!(plan.locked_unlock_count, 1, "父目录套壳内含 .vhdx 必须反推为高影响");
+        assert!(plan.requires_ack);
+        assert!(plan.high_risk_item_ids.contains(&"agent_vdisk".to_string()));
+
+        // 执行中途取消：应立刻停止并保留尚未删除的文件
+        let cancel = AtomicBool::new(true);
+        let res = execute_frozen_job_with_progress(&frozen, false, false, Some(&cancel), &mut |_| {});
+        assert!(res.cancelled);
+        assert_eq!(res.deleted_files, 0);
+        assert!(vhdx.is_file());
+        assert!(extra.is_file());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

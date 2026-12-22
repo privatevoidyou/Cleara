@@ -377,6 +377,7 @@ interface State {
   planProgress: PlanProgress | null;
   plan: Plan | null;
   cleaning: boolean;
+  cleanCancelling: boolean;
   cleanProgress: CleanProgress | null;
   cleanQueuedIds: string[];
   cleanActiveId: string | null;
@@ -428,6 +429,7 @@ interface State {
   replanPendingAsRecycle: () => Promise<void>;
   handleCleanProgress: (p: CleanProgress) => void;
   startClean: (acknowledged: boolean) => Promise<void>;
+  cancelClean: () => void;
   loadJournal: () => Promise<void>;
   clearJournal: () => Promise<void>;
   showSettings: (v: boolean, tab?: SettingsTab) => void;
@@ -694,6 +696,7 @@ export const useStore = create<State>((set, get) => ({
   planProgress: null,
   plan: null,
   cleaning: false,
+  cleanCancelling: false,
   cleanProgress: null,
   cleanQueuedIds: [],
   cleanActiveId: null,
@@ -701,7 +704,7 @@ export const useStore = create<State>((set, get) => ({
   cleanItemStats: {},
   lastClean: null,
   isElevated: false,
-  appVersion: '0.7.3',
+  appVersion: '0.7.4',
   updateInfo: null,
   checkingUpdate: false,
   applyingUpdate: false,
@@ -718,7 +721,7 @@ export const useStore = create<State>((set, get) => ({
         api.getSettings(),
         api.disks().catch(() => [] as DiskInfo[]),
         api.isElevated().catch(() => false),
-        api.getAppMeta().catch(() => ({ version: '0.7.3', justUpdated: false, installKind: 'portable' })),
+        api.getAppMeta().catch(() => ({ version: '0.7.4', justUpdated: false, installKind: 'portable' })),
       ]);
       const theme = normalizeTheme(settings.theme);
       applySkinToRoot(theme);
@@ -734,7 +737,7 @@ export const useStore = create<State>((set, get) => ({
         theme,
         disks,
         isElevated,
-        appVersion: appMeta.version || '0.7.3',
+        appVersion: appMeta.version || '0.7.4',
         lastUpdateCheckAt: settings.lastUpdateCheckAt ?? 0,
       });
       if (appMeta.justUpdated) {
@@ -1425,6 +1428,13 @@ export const useStore = create<State>((set, get) => ({
     }
   },
 
+  cancelClean() {
+    if (!get().cleaning || get().cleanCancelling) return;
+    set({ cleanCancelling: true });
+    void api.cancelClean();
+    get().toast_('正在停止清理，当前文件处理完毕后即刻中止…');
+  },
+
   async startClean(acknowledged) {
     const plan = get().plan;
     if (!plan || !plan.planId || cleaningLock || get().cleaning) return;
@@ -1450,6 +1460,7 @@ export const useStore = create<State>((set, get) => ({
       sheet: false,
       open: {},
       cleaning: true,
+      cleanCancelling: false,
       lastClean: null,
       cat: firstCat,
       cleanQueuedIds: queuedIds,
@@ -1476,6 +1487,7 @@ export const useStore = create<State>((set, get) => ({
       window.clearTimeout(catFollowTimer);
       set({
         cleaning: false,
+        cleanCancelling: false,
         plan: null,
         pendingQueuedItems: null,
         cleanProgress: null,
@@ -1495,8 +1507,13 @@ export const useStore = create<State>((set, get) => ({
       }
 
       const failedCount = result.failed.length;
+      const recycleLimitCount = result.skippedRecycleLimit ?? 0;
+      const wasCancelled = Boolean(result.cancelled);
       const skippedCount =
-        result.skippedInUse + result.skippedNoPermission + result.skippedChanged;
+        result.skippedInUse +
+        result.skippedNoPermission +
+        result.skippedChanged +
+        recycleLimitCount;
       const entryMap = new Map(result.entries.map((e) => [e.itemId, e]));
       const queuedMetaMap = new Map(queued.map((q) => [q.id, q]));
       const partialRemainMap = new Map<
@@ -1513,7 +1530,10 @@ export const useStore = create<State>((set, get) => ({
         const e = entryMap.get(id);
         const q = queuedMetaMap.get(id);
         if (!e) {
-          completedQueuedIds.push(id);
+          // 中途取消时尚未开始处理的条目必须保留在列表中
+          if (!wasCancelled) {
+            completedQueuedIds.push(id);
+          }
           continue;
         }
         const skippedForEntry = e.skipped ?? 0;
@@ -1522,7 +1542,11 @@ export const useStore = create<State>((set, get) => ({
         const baseFiles = q?.files ?? e.files + skippedForEntry + e.failed;
         const remMb = Math.max(0, baseMb - freedMb);
         const remFiles = Math.max(0, baseFiles - e.files);
-        if (e.failed > 0 || (skippedForEntry > 0 && remMb >= 1.0 && remFiles > 0)) {
+        if (
+          e.failed > 0 ||
+          (wasCancelled && remFiles > 0) ||
+          (skippedForEntry > 0 && remMb >= 1.0 && remFiles > 0)
+        ) {
           partialRemainMap.set(id, {
             remMb,
             remFiles: Math.max(1, remFiles),
@@ -1540,8 +1564,11 @@ export const useStore = create<State>((set, get) => ({
         cleanProgress: {
           phase: 'done',
           itemId: '',
-          itemName:
-            failedCount > 0 || partialRemainMap.size > 0 ? '部分清理完成' : '清理完成',
+          itemName: wasCancelled
+            ? '已停止清理'
+            : failedCount > 0 || partialRemainMap.size > 0
+              ? '部分清理完成'
+              : '清理完成',
           itemDoneFiles: 0,
           itemTotalFiles: 0,
           itemFreedBytes: 0,
@@ -1585,13 +1612,17 @@ export const useStore = create<State>((set, get) => ({
       const fullyCleanedRoots: string[] = [];
       let nextScan = curScan;
       const lockRemainHint =
-        result.skippedInUse > 0
-          ? result.lockedBy.length > 0
-            ? `部分文件正被 ${result.lockedBy.slice(0, 3).join('、')} 占用，已跳过`
-            : '部分文件正被程序使用，已跳过'
-          : result.skippedNoPermission > 0
-            ? '部分文件受系统权限保护，已跳过'
-            : '部分文件在清理前发生变动，已安全跳过';
+        recycleLimitCount > 0
+          ? '部分大文件超过该盘回收站容量上限，已安全保留（可切彻底删除）'
+          : result.skippedInUse > 0
+            ? result.lockedBy.length > 0
+              ? `部分文件正被 ${result.lockedBy.slice(0, 3).join('、')} 占用，已跳过`
+              : '部分文件正被程序使用，已跳过'
+            : result.skippedNoPermission > 0
+              ? '部分文件受系统权限保护，已跳过'
+              : wasCancelled
+                ? '已中途停止清理，剩余文件保留'
+                : '部分文件在清理前发生变动，已安全跳过';
       if (curScan && !isDeep) {
         const categories = curScan.categories.map((c) => {
           if (LOCKED_CATS.has(c.id)) return c;
@@ -1766,6 +1797,7 @@ export const useStore = create<State>((set, get) => ({
         deepUnlocked: nextDeepUnlocked,
         cat: nextCat,
         cleaning: false,
+        cleanCancelling: false,
         plan: null,
         pendingQueuedItems: null,
         cleanProgress: null,
@@ -1779,6 +1811,8 @@ export const useStore = create<State>((set, get) => ({
           deleteMode: plan.deleteMode,
           failedCount,
           skippedCount,
+          skippedRecycleLimit: recycleLimitCount,
+          cancelled: wasCancelled,
           failedItems: result.failed.slice(0, 10),
           lockedBy: result.lockedBy.slice(0, 6),
           cFreeBeforeGb,
@@ -1786,12 +1820,22 @@ export const useStore = create<State>((set, get) => ({
           at: Date.now(),
         },
       });
-      if (failedCount > 0) {
+      const verb = plan.deleteMode === 'recycle' ? '已移入回收站' : '已释放';
+      if (wasCancelled) {
+        get().toast_(
+          result.deletedFiles > 0
+            ? `已中途停止清理：已处理 ${result.deletedFiles.toLocaleString()} 个文件（${verb} ${fmtBytes(result.deletedBytes)}），剩余文件已保留`
+            : '已停止清理，所有文件均已保留',
+        );
+      } else if (failedCount > 0) {
         const lockHint =
           result.lockedBy.length > 0 ? `（可能被 ${result.lockedBy.slice(0, 3).join('、')} 占用）` : '';
         get().toast_(`有 ${failedCount} 个文件未删掉${lockHint}，详见清理结果或历史记录`);
+      } else if (recycleLimitCount > 0) {
+        get().toast_(
+          `${result.deletedBytes > 0 ? `${verb} ${fmtBytes(result.deletedBytes)}；` : ''}有 ${recycleLimitCount} 个大文件超过该盘回收站上限（或该盘已关闭回收站），已安全保留未永久删，可改用「彻底删除」清理`,
+        );
       } else if (partialRemainMap.size > 0 && skippedCount > 0) {
-        const verb = plan.deleteMode === 'recycle' ? '已移入回收站' : '已释放';
         const skipReason =
           result.skippedInUse > 0
             ? result.lockedBy.length > 0

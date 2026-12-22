@@ -332,12 +332,18 @@ fn check_agent_path_norm(low: &str) -> bool {
     true
 }
 
-/// 判断路径是否属于用户资料、聊天媒体、AI 历史或 ProgramData/Program Files 等高提示区（注入时强制标为 caution）
+/// 判断路径是否属于用户资料、聊天媒体、AI 历史、大模型缓存、虚拟磁盘、Git 仓库或 ProgramData/Program Files 等高提示区（注入时强制标为 caution）
 fn is_user_choice_caution_path(clean: &str) -> bool {
-    let low = format!(
-        "{}\\",
-        clean.trim_end_matches('\\').replace('/', "\\").to_ascii_lowercase()
-    );
+    let trimmed = clean.trim_end_matches('\\').replace('/', "\\").to_ascii_lowercase();
+    if trimmed.ends_with(".vhdx")
+        || trimmed.ends_with(".vhd")
+        || trimmed.ends_with(".vmdk")
+        || trimmed.ends_with(".vdi")
+        || trimmed.ends_with(".qcow2")
+    {
+        return true;
+    }
+    let low = format!("{trimmed}\\");
     const CAUTION_MARKERS: &[&str] = &[
         "\\desktop\\",
         "\\documents\\",
@@ -345,6 +351,11 @@ fn is_user_choice_caution_path(clean: &str) -> bool {
         "\\pictures\\",
         "\\videos\\",
         "\\music\\",
+        "\\.cache\\",
+        "\\.ollama\\",
+        "\\.lmstudio\\",
+        "\\docker\\",
+        "\\wsl\\",
         "\\.codex\\",
         "\\.claude\\",
         "\\.workbuddy-ai\\",
@@ -370,7 +381,89 @@ fn is_user_choice_caution_path(clean: &str) -> bool {
         "\\ms-playwright\\",
         "\\.chromium-browser-snapshots\\",
     ];
-    CAUTION_MARKERS.iter().any(|m| low.contains(m))
+    if CAUTION_MARKERS.iter().any(|m| low.contains(m)) {
+        return true;
+    }
+    // 含 .git 的项目仓库目录绝不允许标为 safe/suggest（仍保留用户手动勾选权）
+    let p = Path::new(clean);
+    if p.is_dir() && p.join(".git").exists() {
+        return true;
+    }
+    false
+}
+
+/// 判断 AI 提议路径是否命中明确的缓存/临时/日志/构建产物特征；
+/// 未命中明确缓存特征的未知个人目录（如 D:\MyProject / E:\Photos）强制降级为 caution，绝不被「一键勾选放心/建议项」顺手带走。
+fn is_known_cache_or_temp_path(clean: &str) -> bool {
+    let trimmed = clean.trim_end_matches('\\').replace('/', "\\").to_ascii_lowercase();
+    if trimmed.ends_with(".tmp")
+        || trimmed.ends_with(".log")
+        || trimmed.ends_with(".dmp")
+        || trimmed.ends_with(".bak")
+        || trimmed.ends_with(".old")
+        || trimmed.ends_with(".crdownload")
+        || trimmed.ends_with(".part")
+    {
+        return true;
+    }
+    let low = format!("{trimmed}\\");
+    const CACHE_MARKERS: &[&str] = &[
+        "\\temp\\",
+        "\\tmp\\",
+        "\\cache\\",
+        "\\caches\\",
+        "\\code cache\\",
+        "\\gpucache\\",
+        "\\gpu_cache\\",
+        "\\dawngraphitecache\\",
+        "\\dawnwebgpucache\\",
+        "\\graphitedawncache\\",
+        "\\grshadercache\\",
+        "\\shadercache\\",
+        "\\shadercache2\\",
+        "\\shader_cache\\",
+        "\\d3dscache\\",
+        "\\nv_cache\\",
+        "\\dxcache\\",
+        "\\glcache\\",
+        "\\computecache\\",
+        "\\crashpad\\",
+        "\\crashes\\",
+        "\\crashdumps\\",
+        "\\logs\\",
+        "\\log\\",
+        "\\npm-cache\\",
+        "\\yarn\\cache\\",
+        "\\pnpm-cache\\",
+        "\\pip\\cache\\",
+        "\\go-build\\",
+        "\\nuget\\v3-cache\\",
+        "\\cargo\\registry\\cache\\",
+        "\\cachedextensionvsixs\\",
+        "\\cacheddata\\",
+        "\\cachestorage\\",
+        "\\scriptcache\\",
+        "\\component_crx_cache\\",
+        "\\webcache\\",
+        "\\webcache_4430\\",
+        "\\webcaches\\",
+        "\\cache2\\",
+        "\\startupcache\\",
+        "\\thumbnails\\",
+        "\\jumplistcache\\",
+        "-updater\\",
+        "\\squirreltemp\\",
+        "\\updater\\",
+        "\\updates\\",
+        "\\node_modules\\",
+        "\\__pycache__\\",
+        "\\.pytest_cache\\",
+        "\\.mypy_cache\\",
+        "\\.vite\\",
+        "\\.parcel-cache\\",
+        "\\nvidia corporation\\downloader\\",
+    ];
+    CACHE_MARKERS.iter().any(|m| low.contains(m))
 }
 
 /// Agent 提议路径强守卫（严守 Windows 系统组件、DPAPI/.ssh 凭据、聊天数据库、个人库根目录；
@@ -991,7 +1084,10 @@ fn propose_items_with_roots(
             rejected.push(json!({"path": item.display_path, "why": "没有可处理的普通文件"}));
             continue;
         }
-        let risk = if is_user_choice_caution_path(&item.path) || exec::is_chat_db_path_str(&item.path) {
+        let risk = if is_user_choice_caution_path(&item.path)
+            || exec::is_chat_db_path_str(&item.path)
+            || !is_known_cache_or_temp_path(&item.path)
+        {
             "caution"
         } else {
             match item.risk_raw.as_str() {
@@ -5247,5 +5343,29 @@ mod tests {
         let found = extract_first_win_path(&prompt);
         assert_eq!(found.as_deref(), Some(dir.to_string_lossy().as_ref()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ai_risk_downgrades_git_repo_cache_vdisk_and_unknown_dirs_to_caution() {
+        assert!(is_user_choice_caution_path(r"C:\Users\demo\.cache\huggingface"));
+        assert!(is_user_choice_caution_path(r"D:\VMs\ubuntu\ext4.vhdx"));
+        assert!(!is_known_cache_or_temp_path(r"D:\MyWork\ClientProject"));
+        assert!(is_known_cache_or_temp_path(r"C:\Users\demo\AppData\Local\Temp\foo"));
+        assert!(is_known_cache_or_temp_path(r"D:\App\Cache\data"));
+
+        // 含 .git 的项目目录即使位于 temp 下且模型标 safe，也必须强制降级为 caution
+        let repo_dir = std::env::temp_dir().join(format!("cleara-git-repo-{}", random_token_hex()));
+        std::fs::create_dir_all(repo_dir.join(".git")).unwrap();
+        std::fs::write(repo_dir.join("main.rs"), b"fn main() {}").unwrap();
+        let mut out = vec![];
+        propose_items(
+            &json!({"items":[{"name":"项目仓库","path":repo_dir.to_string_lossy(),"risk":"safe","reason":"test"}]}),
+            &[],
+            false,
+            &mut out,
+        );
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].risk, "caution");
+        let _ = crate::util::safe_remove_dir_no_follow(&repo_dir);
     }
 }

@@ -738,6 +738,7 @@ export const mockApi: CleanerApi = {
   },
 
   cancelPlan: () => Promise.resolve(),
+  cancelClean: () => Promise.resolve(),
   setPlanDeleteMode: async (planId: string, deleteMode: 'permanent' | 'recycle'): Promise<Plan> => {
     if (previewLastPlan && previewLastPlan.planId === planId) {
       previewLastPlan = { ...previewLastPlan, deleteMode };
