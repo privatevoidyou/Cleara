@@ -27,6 +27,7 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows::Win32::System::ProcessStatus::{
     EmptyWorkingSet, GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    PROCESS_MEMORY_COUNTERS_EX2,
 };
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{
@@ -35,10 +36,10 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, SystemParametersInfoW,
-    GWL_EXSTYLE, GW_OWNER, SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_CLOSE,
-    WS_EX_TOOLWINDOW,
+    EnumWindows, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    PostMessageW, SystemParametersInfoW, GWL_EXSTYLE, GW_OWNER, SPI_GETWORKAREA,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_CLOSE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
 const GRACEFUL_WAIT: Duration = Duration::from_secs(5);
@@ -265,6 +266,88 @@ extern "system" {
 }
 
 type NtSetSystemInformationFn = unsafe extern "system" fn(i32, *const c_void, u32) -> i32;
+type NtQuerySystemInformationFn = unsafe extern "system" fn(i32, *mut c_void, u32, *mut u32) -> i32;
+
+fn resolve_nt_query_system_information() -> Option<NtQuerySystemInformationFn> {
+    static CACHE: OnceLock<Option<NtQuerySystemInformationFn>> = OnceLock::new();
+    *CACHE.get_or_init(|| unsafe {
+        let mod_name = wide_z("ntdll.dll");
+        let hmod = GetModuleHandleW(mod_name.as_ptr());
+        if hmod.is_null() {
+            return None;
+        }
+        let proc = GetProcAddress(hmod, b"NtQuerySystemInformation\0".as_ptr());
+        if proc.is_null() {
+            None
+        } else {
+            Some(std::mem::transmute::<*const c_void, NtQuerySystemInformationFn>(proc))
+        }
+    })
+}
+
+/// 兼容老版本 Windows 10（不支持 PROCESS_MEMORY_COUNTERS_EX2 时）的专用工作集读取：
+/// 通过 SystemProcessInformation(5) 一次性取回各 PID 的 WorkingSetPrivateSize（x64 offset 0x08）
+#[cfg(target_pointer_width = "64")]
+fn query_private_ws_map_nt() -> HashMap<u32, u64> {
+    let mut map = HashMap::new();
+    let Some(nt_query) = resolve_nt_query_system_information() else {
+        return map;
+    };
+    const SYSTEM_PROCESS_INFORMATION_CLASS: i32 = 5;
+    const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004u32 as i32;
+    let mut buf_len: u32 = 512 * 1024;
+    let mut words: Vec<u64> = vec![0u64; (buf_len as usize + 7) / 8];
+    for _ in 0..6 {
+        let byte_cap = (words.len() * 8).min(u32::MAX as usize) as u32;
+        let mut ret_len: u32 = 0;
+        let status = unsafe {
+            nt_query(
+                SYSTEM_PROCESS_INFORMATION_CLASS,
+                words.as_mut_ptr() as *mut c_void,
+                byte_cap,
+                &mut ret_len,
+            )
+        };
+        if status == STATUS_INFO_LENGTH_MISMATCH {
+            buf_len = ret_len.max(byte_cap.saturating_mul(2)).min(64 * 1024 * 1024);
+            words.resize((buf_len as usize + 7) / 8, 0);
+            continue;
+        }
+        if status < 0 {
+            return map;
+        }
+        let valid_len = if ret_len > 0 {
+            (ret_len as usize).min(words.len() * 8)
+        } else {
+            words.len() * 8
+        };
+        let buf = unsafe { std::slice::from_raw_parts(words.as_ptr() as *const u8, valid_len) };
+        let mut off = 0usize;
+        while off + 0x98 <= buf.len() {
+            let next_off = u32::from_ne_bytes(buf[off..off + 4].try_into().unwrap_or([0; 4])) as usize;
+            let ws_priv_raw = i64::from_ne_bytes(buf[off + 0x08..off + 0x10].try_into().unwrap_or([0; 8]));
+            let pid_raw = usize::from_ne_bytes(buf[off + 0x50..off + 0x58].try_into().unwrap_or([0; 8]));
+            let ws_total = usize::from_ne_bytes(buf[off + 0x90..off + 0x98].try_into().unwrap_or([0; 8])) as u64;
+            if pid_raw > 0 && pid_raw <= u32::MAX as usize && ws_priv_raw >= 0 {
+                let ws_priv = ws_priv_raw as u64;
+                if ws_total == 0 || ws_priv <= ws_total.saturating_add(4 * 1024 * 1024) {
+                    map.insert(pid_raw as u32, ws_priv);
+                }
+            }
+            if next_off == 0 || off.saturating_add(next_off) <= off {
+                break;
+            }
+            off = off.saturating_add(next_off);
+        }
+        break;
+    }
+    map
+}
+
+#[cfg(not(target_pointer_width = "64"))]
+fn query_private_ws_map_nt() -> HashMap<u32, u64> {
+    HashMap::new()
+}
 
 fn resolve_nt_set_system_information() -> Option<NtSetSystemInformationFn> {
     static CACHE: OnceLock<Option<NtSetSystemInformationFn>> = OnceLock::new();
@@ -1178,7 +1261,26 @@ fn query_image_path(handle: HANDLE) -> Option<String> {
     }
 }
 
+/// 读取进程 (虚拟提交 PrivateUsage, 专用物理工作集 PrivateWorkingSetSize)
+/// 优先使用 Windows 10/11 原生 PROCESS_MEMORY_COUNTERS_EX2.PrivateWorkingSetSize（与任务管理器完全一致，绝不把多进程共享 DLL 重复计费）
 fn query_proc_memory(handle: HANDLE) -> (u64, u64) {
+    if supports_pmc_ex2() {
+        let mut pmc2 = PROCESS_MEMORY_COUNTERS_EX2 {
+            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32,
+            ..Default::default()
+        };
+        let ok2 = unsafe {
+            GetProcessMemoryInfo(
+                handle,
+                &mut pmc2 as *mut _ as *mut PROCESS_MEMORY_COUNTERS,
+                pmc2.cb,
+            )
+            .is_ok()
+        };
+        if ok2 {
+            return (pmc2.PrivateUsage as u64, pmc2.PrivateWorkingSetSize as u64);
+        }
+    }
     let mut pmc = PROCESS_MEMORY_COUNTERS_EX {
         cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
         ..Default::default()
@@ -1192,10 +1294,34 @@ fn query_proc_memory(handle: HANDLE) -> (u64, u64) {
         .is_ok()
     };
     if ok {
-        (pmc.PrivateUsage as u64, pmc.WorkingSetSize as u64)
+        let priv_u = pmc.PrivateUsage as u64;
+        let ws = pmc.WorkingSetSize as u64;
+        // 若系统不支持 EX2，优先回退到 WorkingSet 与 PrivateUsage 的较小值作为保守专用工作集估计
+        let fallback_ws = if priv_u > 0 { ws.min(priv_u) } else { ws };
+        (priv_u, fallback_ws)
     } else {
         (0, 0)
     }
+}
+
+/// 探测当前 Windows 版本是否原生支持 PROCESS_MEMORY_COUNTERS_EX2
+fn supports_pmc_ex2() -> bool {
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        let mut pmc2 = PROCESS_MEMORY_COUNTERS_EX2 {
+            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            GetProcessMemoryInfo(
+                GetCurrentProcess(),
+                &mut pmc2 as *mut _ as *mut PROCESS_MEMORY_COUNTERS,
+                pmc2.cb,
+            )
+            .is_ok()
+                && pmc2.PrivateWorkingSetSize > 0
+        }
+    })
 }
 
 fn query_is_critical(handle: HANDLE) -> bool {
@@ -1212,6 +1338,11 @@ fn snapshot_processes() -> Vec<ProcInfo> {
         dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
     };
+    let nt_priv_ws = if supports_pmc_ex2() {
+        HashMap::new()
+    } else {
+        query_private_ws_map_nt()
+    };
     let mut out = Vec::new();
     let mut has_row = unsafe { Process32FirstW(snap.0, &mut pe).is_ok() };
     while has_row {
@@ -1226,7 +1357,10 @@ fn snapshot_processes() -> Vec<ProcInfo> {
             let guard = OwnedHandle(h);
             let p = query_image_path(guard.0);
             let ct = query_creation_time(guard.0);
-            let (priv_b, ws_b) = query_proc_memory(guard.0);
+            let (priv_b, mut ws_b) = query_proc_memory(guard.0);
+            if let Some(&nt_ws) = nt_priv_ws.get(&pid) {
+                ws_b = nt_ws;
+            }
             let crit = query_is_critical(guard.0);
             (p, ct, priv_b, ws_b, crit)
         } else {
@@ -1369,8 +1503,78 @@ struct WinInventory {
     /// 位于其他虚拟桌面的可见用户窗口（DWM_CLOAKED_SHELL），防止关软件时漏检保存提示框导致强杀丢数据
     cloaked_shell: HashMap<u32, Vec<(isize, String, i64)>>,
     tray_hidden: HashMap<u32, Vec<(isize, String)>>,
-    /// 按 Z 轴从前到后记录当前桌面未最小化的活跃窗口 PID，用于整理内存时免打扰当前正在使用的应用
+    /// Windows 当前实时前台焦点窗口所属 PID
+    foreground_pid: Option<u32>,
+    /// 按 Z 轴从前到后记录非置顶、未最小化且具备正常主窗口尺寸（>= 240x160）的活跃窗口 PID
     z_order_active_pids: Vec<u32>,
+    /// 置顶窗口（WS_EX_TOPMOST）兜底列表：仅当桌面没有普通活跃主窗口时作为回退，避免悬浮小窗抢占“正在使用”
+    z_order_topmost_pids: Vec<u32>,
+}
+
+/// 过滤底层框架/系统/插件的隐藏技术窗口标题（如 AsyncDNSWindow、aa_guild、GDI+ Window 等），避免误拆分独立应用或污染副标题
+fn is_noisy_hidden_window_title(title: &str) -> bool {
+    let t = title.trim();
+    if t.is_empty() {
+        return true;
+    }
+    let low = t.to_ascii_lowercase();
+    if low == "default ime"
+        || low == "msctfime ui"
+        || low.starts_with("gdi+")
+        || low.contains("broadcasteventwindow")
+        || low == "d3dproxywindow"
+        || low == "asyncdnswindow"
+        || low == "aa_guild"
+        || low.starts_with("olemainthreadwnd")
+        || low.starts_with("cicmarshalwnd")
+        || low.contains("qt5qwindow")
+        || low.contains("qt6qwindow")
+        || low.contains("hiddenwindow")
+        || low.contains("messagewindow")
+        || low.contains("ipcwindow")
+        || low.contains("dummywindow")
+        || low.contains("proxywindow")
+        || low.contains("helperwindow")
+        || low.contains("notifywindow")
+    {
+        return true;
+    }
+    // 纯 ASCII 无空格的技术标识符：snake_case（如 aa_guild / qq_ipc_wnd）或以 Window/Wnd/Host/Proxy/Sink/Helper 结尾的内部类名
+    if t.is_ascii() && !t.contains(' ') {
+        if t.contains('_') && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return true;
+        }
+        if low.ends_with("window")
+            || low.ends_with("wnd")
+            || low.ends_with("proxy")
+            || low.ends_with("sink")
+            || low.ends_with("dispatcher")
+            || low.ends_with("receiver")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn resolve_active_fg_pid(inv: &WinInventory, eligible_pids: &HashSet<u32>) -> Option<u32> {
+    if let Some(pid) = inv.foreground_pid {
+        if eligible_pids.contains(&pid) {
+            return Some(pid);
+        }
+    }
+    if let Some(pid) = inv
+        .z_order_active_pids
+        .iter()
+        .copied()
+        .find(|pid| eligible_pids.contains(pid))
+    {
+        return Some(pid);
+    }
+    inv.z_order_topmost_pids
+        .iter()
+        .copied()
+        .find(|pid| eligible_pids.contains(pid))
 }
 
 const DWM_CLOAKED_SHELL: u32 = 0x2;
@@ -1427,8 +1631,15 @@ unsafe extern "system" fn enum_win_inventory_cb(hwnd: HWND, lparam: LPARAM) -> B
                 let area = w.saturating_mul(h);
                 if cloaked == 0 {
                     ctx.visible.entry(pid).or_default().push((hwnd.0 as isize, title, area));
-                    if !IsIconic(hwnd).as_bool() && !ctx.z_order_active_pids.contains(&pid) {
-                        ctx.z_order_active_pids.push(pid);
+                    let is_topmost = (ex & WS_EX_TOPMOST.0) != 0;
+                    if !IsIconic(hwnd).as_bool() && w >= 240 && h >= 160 {
+                        if is_topmost {
+                            if !ctx.z_order_topmost_pids.contains(&pid) {
+                                ctx.z_order_topmost_pids.push(pid);
+                            }
+                        } else if !ctx.z_order_active_pids.contains(&pid) {
+                            ctx.z_order_active_pids.push(pid);
+                        }
                     }
                     return;
                 }
@@ -1442,13 +1653,7 @@ unsafe extern "system" fn enum_win_inventory_cb(hwnd: HWND, lparam: LPARAM) -> B
         if !is_tool && !title.is_empty() {
             let owner = GetWindow(hwnd, GW_OWNER).ok();
             let has_owner = owner.map(|o| !o.0.is_null()).unwrap_or(false);
-            let low = title.to_ascii_lowercase();
-            let noisy_title = low == "default ime"
-                || low == "msctfime ui"
-                || low.starts_with("gdi+")
-                || low.contains("broadcasteventwindow")
-                || low == "d3dproxywindow";
-            if !has_owner && !noisy_title {
+            if !has_owner && !is_noisy_hidden_window_title(&title) {
                 ctx.tray_hidden.entry(pid).or_default().push((hwnd.0 as isize, title));
             }
         }
@@ -1459,6 +1664,14 @@ unsafe extern "system" fn enum_win_inventory_cb(hwnd: HWND, lparam: LPARAM) -> B
 fn collect_window_inventory() -> WinInventory {
     let mut inv = WinInventory::default();
     unsafe {
+        let fg = GetForegroundWindow();
+        if !fg.0.is_null() {
+            let mut fpid = 0u32;
+            GetWindowThreadProcessId(fg, Some(&mut fpid));
+            if fpid > 4 {
+                inv.foreground_pid = Some(fpid);
+            }
+        }
         let _ = EnumWindows(Some(enum_win_inventory_cb), LPARAM(&mut inv as *mut _ as isize));
     }
     inv
@@ -1649,12 +1862,12 @@ fn app_install_vendor_root(norm_path: &str) -> Option<String> {
         return None;
     }
     let p1 = parts[1];
-    // 同一大厂目录下往往并存多款独立软件（如 Tencent\Weixin 与 Tencent\QQNT、Adobe\PS 与 PR），必须按产品子目录区分
+    // 同一大厂或公共容器目录下往往并存多款独立软件（如 Tencent\Weixin 与 QQNT、AppData\Local\Programs\VS Code 与 Notion），必须按产品子目录区分
     const MULTI_PRODUCT_VENDORS: &[&str] = &[
         "tencent", "microsoft", "google", "adobe", "jetbrains", "bytedance", "common files",
         "kingsoft", "netease", "baidu", "alibaba", "mihoyo", "epic games", "riot games",
         "electronic arts", "ubisoft", "windowsapps", "oracle", "autodesk", "nvidia corporation",
-        "amd", "intel", "valve", "mozilla", "360",
+        "amd", "intel", "valve", "mozilla", "360", "programs", "packages", "temp", "squirreltemp",
     ];
     if p1 == "program files" || p1 == "program files (x86)" {
         if parts.len() >= 5 && MULTI_PRODUCT_VENDORS.contains(&parts[2]) {
@@ -1662,11 +1875,30 @@ fn app_install_vendor_root(norm_path: &str) -> Option<String> {
         }
         return Some(format!("{}\\{}\\{}", parts[0], p1, parts[2]));
     }
-    if p1 == "users" && parts.len() >= 6 && parts[3] == "appdata" {
-        if parts.len() >= 8 && MULTI_PRODUCT_VENDORS.contains(&parts[5]) {
-            return Some(format!("appdata_vendor:{}\\{}", parts[5], parts[6]));
+    if p1 == "programdata" {
+        if parts.len() >= 5 && MULTI_PRODUCT_VENDORS.contains(&parts[2]) {
+            return Some(format!("{}\\{}\\{}\\{}", parts[0], p1, parts[2], parts[3]));
         }
-        return Some(format!("appdata_vendor:{}", parts[5]));
+        if parts.len() >= 4 {
+            return Some(format!("{}\\{}\\{}", parts[0], p1, parts[2]));
+        }
+        return None;
+    }
+    if p1 == "users" {
+        if parts.len() >= 6 && parts[3] == "appdata" {
+            if MULTI_PRODUCT_VENDORS.contains(&parts[5]) {
+                if parts.len() >= 8 {
+                    return Some(format!("appdata_vendor:{}\\{}", parts[5], parts[6]));
+                }
+                return None;
+            }
+            return Some(format!("appdata_vendor:{}", parts[5]));
+        }
+        // C:\Users\<user>\Desktop / Downloads / Scoop 等用户目录绝不能合并为同一个 "c:\users" 根
+        if parts.len() >= 6 && parts[3] == "scoop" && parts[4] == "apps" {
+            return Some(format!("scoop:{}", parts[5]));
+        }
+        return None;
     }
     // 常见多软件合集根目录（如 D:\Tools\AppA 与 D:\Tools\AppB）必须按子目录区分，严禁误合并无关软件
     const SHARED_CONTAINER_DIRS: &[&str] = &[
@@ -1697,6 +1929,20 @@ fn shares_app_install_tree(parent_key: &str, child_key: &str) -> bool {
             || k.ends_with("\\wechatappex.exe")
     };
     if is_wechat_host(parent_key) && is_wechat_host(child_key) {
+        return true;
+    }
+    // 仅针对 QQ / QQNT 与其频道/插件子进程（不跨产品合并微信或腾讯会议）
+    let is_qq_host = |k: &str| {
+        k.contains("\\qqnt\\")
+            || k.contains("\\tencent\\qq\\")
+            || k.contains("\\tencent\\qqguild")
+            || k.ends_with("\\qq.exe")
+            || k.ends_with("\\qqguild.exe")
+            || k.ends_with("\\qqexternal.exe")
+            || k.ends_with("\\qqprotect.exe")
+            || k.ends_with("\\txplatform.exe")
+    };
+    if is_qq_host(parent_key) && is_qq_host(child_key) {
         return true;
     }
     match (app_install_vendor_root(parent_key), app_install_vendor_root(child_key)) {
@@ -1822,20 +2068,21 @@ pub fn scan_booster() -> BoosterSnapshot {
         eligible_pids.insert(p.pid);
     }
 
+    let partitioned = partition_processes_by_owner_key(&procs, &eligible_pids, &inv, cfg.kill_tree);
     let active_audio = query_active_audio_pids();
-    let active_fg_pid = inv
-        .z_order_active_pids
-        .iter()
-        .copied()
-        .find(|pid| eligible_pids.contains(pid));
+    let active_fg_pid = resolve_active_fg_pid(&inv, &eligible_pids);
     let active_fg_key: Option<String> = active_fg_pid
         .and_then(|pid| by_pid.get(&pid))
         .and_then(|p| p.path.as_deref())
         .map(|s| s.replace('/', "\\").to_ascii_lowercase());
-    let trim_exempt =
-        collect_trim_exempt_pids(&procs, &inv, &eligible_pids, &active_audio, active_fg_pid);
-
-    let partitioned = partition_processes_by_owner_key(&procs, &eligible_pids, &inv, cfg.kill_tree);
+    let trim_exempt = collect_trim_exempt_pids(
+        &procs,
+        &inv,
+        &eligible_pids,
+        &active_audio,
+        active_fg_pid,
+        Some(&partitioned),
+    );
     let mut groups = Vec::new();
 
     for (key, list) in &partitioned {
@@ -1911,7 +2158,7 @@ pub fn scan_booster() -> BoosterSnapshot {
             String::new()
         };
 
-        let display_mem = if total_ws > 0 { total_ws } else { total_priv };
+        let display_mem = if supports_pmc_ex2() || total_ws > 0 { total_ws } else { total_priv };
         let has_audio = list.iter().any(|p| active_audio.contains(&p.pid));
         let is_active_fg = active_fg_pid.map(|fp| list.iter().any(|p| p.pid == fp)).unwrap_or(false)
             || active_fg_key.as_deref() == Some(key.as_str());
@@ -1988,6 +2235,11 @@ pub fn scan_booster() -> BoosterSnapshot {
         } else {
             String::new()
         };
+        let port_mem = if supports_pmc_ex2() || p.working_set > 0 {
+            p.working_set
+        } else {
+            p.private_bytes
+        };
         ports.push(ListeningPort {
             pid: l.pid,
             created_100ns: p.created_100ns.map(|v| v.to_string()).unwrap_or_default(),
@@ -2000,8 +2252,8 @@ pub fn scan_booster() -> BoosterSnapshot {
             path: display_path,
             parent_name,
             icon_data,
-            private_bytes: p.private_bytes,
-            size_text: fmt_size(p.private_bytes),
+            private_bytes: port_mem,
+            size_text: fmt_size(port_mem),
             protected: is_prot,
             protected_reason: prot_reason,
             whitelisted: wl,
@@ -2129,6 +2381,7 @@ fn collect_trim_exempt_pids(
     eligible_pids: &HashSet<u32>,
     active_audio: &HashSet<u32>,
     active_fg_pid: Option<u32>,
+    partitioned: Option<&BTreeMap<String, Vec<&ProcInfo>>>,
 ) -> HashSet<u32> {
     let by_pid: HashMap<u32, &ProcInfo> = procs.iter().map(|p| (p.pid, p)).collect();
     let mut by_key: HashMap<String, Vec<u32>> = HashMap::new();
@@ -2146,13 +2399,8 @@ fn collect_trim_exempt_pids(
     let mut exempt = HashSet::new();
     let mut exempt_keys: HashSet<String> = HashSet::new();
 
-    // 豁免当前正在操作的单一前台应用组（优先使用显式传入的 active_fg_pid，否则取 Z 轴最顶层未最小化窗口）
-    let fg_pid = active_fg_pid.or_else(|| {
-        inv.z_order_active_pids
-            .iter()
-            .copied()
-            .find(|pid| eligible_pids.contains(pid))
-    });
+    // 豁免当前正在操作的单一前台应用组（优先使用显式传入的 active_fg_pid，否则按普通主窗口 > 置顶窗回退）
+    let fg_pid = active_fg_pid.or_else(|| resolve_active_fg_pid(inv, eligible_pids));
     if let Some(fpid) = fg_pid {
         exempt.insert(fpid);
         roots.push(fpid);
@@ -2182,11 +2430,17 @@ fn collect_trim_exempt_pids(
                 exempt_keys.insert(path.replace('/', "\\").to_ascii_lowercase());
             }
             if p.ppid > 4 {
-                exempt.insert(p.ppid);
-                roots.push(p.ppid);
                 if let Some(par) = by_pid.get(&p.ppid) {
-                    if let Some(ref path) = par.path {
-                        exempt_keys.insert(path.replace('/', "\\").to_ascii_lowercase());
+                    let valid_parent = match (par.created_100ns, p.created_100ns) {
+                        (Some(p_ct), Some(c_ct)) => c_ct >= p_ct,
+                        _ => false,
+                    };
+                    if valid_parent {
+                        exempt.insert(p.ppid);
+                        roots.push(p.ppid);
+                        if let Some(ref path) = par.path {
+                            exempt_keys.insert(path.replace('/', "\\").to_ascii_lowercase());
+                        }
                     }
                 }
             }
@@ -2198,6 +2452,19 @@ fn collect_trim_exempt_pids(
             for &pid in pids {
                 if exempt.insert(pid) {
                     roots.push(pid);
+                }
+            }
+        }
+    }
+
+    // 与 UI 归组口径完全对齐：若归组内任一子进程命中前台/放音/音视频豁免，则整组主从进程一并豁免
+    if let Some(groups) = partitioned {
+        for list in groups.values() {
+            if list.iter().any(|p| exempt.contains(&p.pid)) {
+                for p in list {
+                    if exempt.insert(p.pid) {
+                        roots.push(p.pid);
+                    }
                 }
             }
         }
@@ -2384,24 +2651,12 @@ pub fn trim_group_memory(key: &str) -> Result<String, String> {
         return Err("未找到可整理的目标应用（可能已退出或在白名单中）".into());
     };
 
-    let mut trimmed = 0usize;
-    let mut saved = 0u64;
     let mut label = String::new();
     for p in group_procs {
-        if label.is_empty() {
-            if let Some(ref path) = p.path {
-                if path.replace('/', "\\").to_ascii_lowercase() == target_key {
-                    label = friendly_app_name(Some(path), &p.exe_name);
-                }
-            }
-        }
-        if active_audio.contains(&p.pid) {
-            continue;
-        }
-        if let Some(ct) = p.created_100ns {
-            if let Some(delta) = trim_single_process(p.pid, ct, p.working_set) {
-                trimmed += 1;
-                saved = saved.saturating_add(delta);
+        if let Some(ref path) = p.path {
+            if path.replace('/', "\\").to_ascii_lowercase() == target_key {
+                label = friendly_app_name(Some(path), &p.exe_name);
+                break;
             }
         }
     }
@@ -2409,11 +2664,28 @@ pub fn trim_group_memory(key: &str) -> Result<String, String> {
         let first = group_procs[0];
         label = friendly_app_name(first.path.as_deref(), &first.exe_name);
     }
+    if group_procs.iter().any(|p| active_audio.contains(&p.pid)) {
+        return Err(format!("「{}」当前正在播放音视频，已完整免打扰跳过整理", label));
+    }
+
+    let mut trimmed = 0usize;
+    let mut saved = 0u64;
+    for p in group_procs {
+        if let Some(ct) = p.created_100ns {
+            if let Some(delta) = trim_single_process(p.pid, ct, p.working_set) {
+                trimmed += 1;
+                saved = saved.saturating_add(delta);
+            }
+        }
+    }
     if trimmed == 0 {
-        return Err(format!("「{}」当前正在播放音频或状态已变化，已安全跳过整理", label));
+        return Err(format!("「{}」状态已变化，已安全跳过整理", label));
+    }
+    if saved < 1024 * 1024 {
+        return Ok(format!("「{}」当前占用已较轻量，无需重复瘦身", label));
     }
     Ok(format!(
-        "已为「{}」瘦身内存（整理 {} 个关联进程，回收闲置工作集约 {}，软件保持正常运行）",
+        "已为「{}」瘦身内存（整理 {} 个关联进程，专用工作集减少约 {}，软件保持正常运行）",
         label,
         trimmed,
         fmt_size(saved)
@@ -2495,19 +2767,24 @@ pub fn kill_port_process(
     let mut sent_close_vis = false;
     let mut sent_close_hidden = false;
     for &p_id in &pids {
-        if let Some(ws) = inv.visible.get(&p_id).or_else(|| inv.cloaked_shell.get(&p_id)) {
+        let mut had_vis = false;
+        for ws in [inv.visible.get(&p_id), inv.cloaked_shell.get(&p_id)].into_iter().flatten() {
+            had_vis = true;
             for &(hwnd_raw, _, _) in ws {
                 let ok = unsafe {
                     PostMessageW(Some(HWND(hwnd_raw as *mut c_void)), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok()
                 };
                 sent_close_vis |= ok;
             }
-        } else if let Some(ts) = inv.tray_hidden.get(&p_id) {
-            for &(hwnd_raw, _) in ts {
-                let ok = unsafe {
-                    PostMessageW(Some(HWND(hwnd_raw as *mut c_void)), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok()
-                };
-                sent_close_hidden |= ok;
+        }
+        if !had_vis {
+            if let Some(ts) = inv.tray_hidden.get(&p_id) {
+                for &(hwnd_raw, _) in ts {
+                    let ok = unsafe {
+                        PostMessageW(Some(HWND(hwnd_raw as *mut c_void)), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok()
+                    };
+                    sent_close_hidden |= ok;
+                }
             }
         }
     }
@@ -2543,15 +2820,16 @@ pub fn kill_port_process(
     for p_id in pids {
         let Some(pi) = by_pid.get(&p_id) else { continue };
         let Some(ct) = pi.created_100ns else { continue };
+        let mem_b = if pi.working_set > 0 { pi.working_set } else { pi.private_bytes };
         if !is_pid_alive_same(p_id, ct) {
             closed += 1;
-            freed = freed.saturating_add(pi.private_bytes);
+            freed = freed.saturating_add(mem_b);
             continue;
         }
         match terminate_verified_pid(p_id, ct) {
             Ok(true) => {
                 closed += 1;
-                freed = freed.saturating_add(pi.private_bytes);
+                freed = freed.saturating_add(mem_b);
             }
             Ok(false) => {}
             Err(()) => denied += 1,
@@ -2618,23 +2896,28 @@ pub fn close_blocking_apps(exe_names: &[String]) -> Result<crate::model::CloseAp
     all_pids.sort_unstable();
     all_pids.dedup();
 
-    // 先对可见窗口和托盘窗口发送 WM_CLOSE，让微信/QQ/浏览器优雅落盘再退出，避免数据库损坏
-    let mut sent_close = false;
+    // 先对可见窗口（含其他虚拟桌面）与托盘窗口发送 WM_CLOSE，让微信/QQ/WPS/剪映等优雅落盘或弹出保存提示，绝不硬杀未保存文档
+    let mut sent_close_vis = false;
+    let mut sent_close_hidden = false;
     for &pid in &all_pids {
-        if let Some(ws) = inv.visible.get(&pid) {
+        let mut had_vis = false;
+        for ws in [inv.visible.get(&pid), inv.cloaked_shell.get(&pid)].into_iter().flatten() {
+            had_vis = true;
             for &(hwnd_raw, _, _) in ws {
                 let ok = unsafe {
                     PostMessageW(Some(HWND(hwnd_raw as *mut c_void)), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok()
                 };
-                sent_close |= ok;
+                sent_close_vis |= ok;
             }
         }
-        if let Some(ts) = inv.tray_hidden.get(&pid) {
-            for &(hwnd_raw, _) in ts {
-                let ok = unsafe {
-                    PostMessageW(Some(HWND(hwnd_raw as *mut c_void)), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok()
-                };
-                sent_close |= ok;
+        if !had_vis {
+            if let Some(ts) = inv.tray_hidden.get(&pid) {
+                for &(hwnd_raw, _) in ts {
+                    let ok = unsafe {
+                        PostMessageW(Some(HWND(hwnd_raw as *mut c_void)), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok()
+                    };
+                    sent_close_hidden |= ok;
+                }
             }
         }
     }
@@ -2642,9 +2925,13 @@ pub fn close_blocking_apps(exe_names: &[String]) -> Result<crate::model::CloseAp
         .iter()
         .filter_map(|&pid| by_pid.get(&pid).and_then(|pi| pi.created_100ns).map(|ct| (pid, ct)))
         .collect();
-    if sent_close {
+    if sent_close_vis || sent_close_hidden {
         let start = Instant::now();
-        let wait = Duration::from_millis(1800);
+        let wait = if sent_close_vis {
+            GRACEFUL_WAIT
+        } else {
+            Duration::from_millis(2000)
+        };
         while start.elapsed() < wait {
             if !pid_cts.iter().any(|&(pid, ct)| is_pid_alive_same(pid, ct)) {
                 break;
@@ -2653,21 +2940,38 @@ pub fn close_blocking_apps(exe_names: &[String]) -> Result<crate::model::CloseAp
         }
     }
 
+    // 复查所有仍保有可见/虚拟桌面窗口的应用（如 WPS/剪映弹出「是否保存」对话框），按应用 exe 整体保留绝不强杀
+    let after_wait_inv = collect_window_inventory();
+    let mut retained_exe_keys: HashSet<String> = HashSet::new();
+    for &pid in &all_pids {
+        if after_wait_inv.visible.contains_key(&pid) || after_wait_inv.cloaked_shell.contains_key(&pid) {
+            if let Some(pi) = by_pid.get(&pid) {
+                retained_exe_keys.insert(pi.exe_name.to_ascii_lowercase());
+            }
+        }
+    }
+
     let mut closed_procs = 0usize;
     let mut denied_count = 0usize;
     let mut freed_bytes = 0u64;
+    let mut retained_count = 0usize;
     for pid in &all_pids {
         let Some(pi) = by_pid.get(pid) else { continue };
         let Some(ct) = pi.created_100ns else { continue };
+        let mem_b = if pi.working_set > 0 { pi.working_set } else { pi.private_bytes };
         if !is_pid_alive_same(*pid, ct) {
             closed_procs += 1;
-            freed_bytes = freed_bytes.saturating_add(pi.private_bytes);
+            freed_bytes = freed_bytes.saturating_add(mem_b);
+            continue;
+        }
+        if retained_exe_keys.contains(&pi.exe_name.to_ascii_lowercase()) {
+            retained_count += 1;
             continue;
         }
         match terminate_verified_pid(*pid, ct) {
             Ok(true) => {
                 closed_procs += 1;
-                freed_bytes = freed_bytes.saturating_add(pi.private_bytes);
+                freed_bytes = freed_bytes.saturating_add(mem_b);
             }
             Ok(false) => {}
             Err(()) => denied_count += 1,
@@ -2687,9 +2991,13 @@ pub fn close_blocking_apps(exe_names: &[String]) -> Result<crate::model::CloseAp
 
     let message = if remaining.is_empty() {
         format!(
-            "已关闭占用程序（{} 个进程，释放内存约 {}），现在可以顺畅清理",
+            "已温和关闭占用程序（{} 个进程，释放内存约 {}），现在可以顺畅清理",
             closed_procs,
             fmt_size(freed_bytes)
+        )
+    } else if retained_count > 0 {
+        format!(
+            "部分程序仍有窗口停留（可能有未保存内容），已为你完整保留；请先保存并手动退出后再继续清理"
         )
     } else if denied_count > 0 {
         format!(
@@ -2794,9 +3102,12 @@ pub fn run_boost(
         for pid in group_pids {
             let Some(p) = by_pid.get(&pid) else { continue };
             let Some(ct) = p.created_100ns else { continue };
+            let mem_b = if p.working_set > 0 { p.working_set } else { p.private_bytes };
             selected_pid_set.insert(pid);
-            tuples.push((pid, ct, p.private_bytes));
-            if let Some(ws) = inv.visible.get(&pid).or_else(|| inv.cloaked_shell.get(&pid)) {
+            tuples.push((pid, ct, mem_b));
+            let mut had_vis = false;
+            for ws in [inv.visible.get(&pid), inv.cloaked_shell.get(&pid)].into_iter().flatten() {
+                had_vis = true;
                 for &(hwnd_raw, _, _) in ws {
                     let ok = unsafe {
                         PostMessageW(Some(HWND(hwnd_raw as *mut c_void)), WM_CLOSE, WPARAM(0), LPARAM(0))
@@ -2804,13 +3115,16 @@ pub fn run_boost(
                     };
                     sent_close_vis |= ok;
                 }
-            } else if let Some(ts) = inv.tray_hidden.get(&pid) {
-                for &(hwnd_raw, _) in ts {
-                    let ok = unsafe {
-                        PostMessageW(Some(HWND(hwnd_raw as *mut c_void)), WM_CLOSE, WPARAM(0), LPARAM(0))
-                            .is_ok()
-                    };
-                    sent_close_hidden |= ok;
+            }
+            if !had_vis {
+                if let Some(ts) = inv.tray_hidden.get(&pid) {
+                    for &(hwnd_raw, _) in ts {
+                        let ok = unsafe {
+                            PostMessageW(Some(HWND(hwnd_raw as *mut c_void)), WM_CLOSE, WPARAM(0), LPARAM(0))
+                                .is_ok()
+                        };
+                        sent_close_hidden |= ok;
+                    }
                 }
             }
         }
@@ -2914,14 +3228,21 @@ pub fn run_boost(
     let mut trimmed_procs = 0usize;
     let mut trimmed_bytes = 0u64;
     if trim_bg {
+        let trim_inv = if !closed_keys.is_empty() || retained_groups > 0 {
+            &after_wait_inv
+        } else {
+            &inv
+        };
         let active_audio = query_active_audio_pids();
-        let active_fg_pid = inv
-            .z_order_active_pids
-            .iter()
-            .copied()
-            .find(|pid| eligible_pids.contains(pid));
-        let trim_exempt =
-            collect_trim_exempt_pids(&procs, &inv, &eligible_pids, &active_audio, active_fg_pid);
+        let active_fg_pid = resolve_active_fg_pid(trim_inv, &eligible_pids);
+        let trim_exempt = collect_trim_exempt_pids(
+            &procs,
+            trim_inv,
+            &eligible_pids,
+            &active_audio,
+            active_fg_pid,
+            Some(&partitioned),
+        );
         for p in &procs {
             if !eligible_pids.contains(&p.pid)
                 || selected_pid_set.contains(&p.pid)
@@ -2942,27 +3263,35 @@ pub fn run_boost(
     }
 
     let deep_trimmed = if deep_trim { run_deep_system_trim() } else { false };
+    if closed_procs > 0 || trimmed_procs > 0 || deep_trimmed {
+        // 给 Windows 内存管理器短暂回落时间（含 TerminateProcess 异步释放地址空间），使可用物理内存读数稳定准确
+        std::thread::sleep(Duration::from_millis(if closed_procs > 0 { 120 } else { 80 }));
+    }
     let after_mem = mem_status();
     let real_avail_gain = after_mem.avail_bytes.saturating_sub(before_mem.avail_bytes);
 
     let mut parts = Vec::new();
     if closed_groups > 0 {
-        parts.push(format!(
-            "已结束 {} 项（{} 个进程，释放约 {}）",
-            closed_groups,
-            closed_procs,
-            fmt_size(closed_bytes)
-        ));
+        parts.push(format!("已温和关闭 {} 款软件（{} 个进程）", closed_groups, closed_procs));
     }
     if retained_groups > 0 {
         parts.push(format!("{} 项仍有窗口停留（可能待保存），已完整保留", retained_groups));
     }
     if trimmed_procs > 0 {
-        parts.push(format!(
-            "整理 {} 个闲置进程，回收工作集约 {}",
-            trimmed_procs,
-            fmt_size(trimmed_bytes)
-        ));
+        if real_avail_gain >= 4 * 1024 * 1024 {
+            parts.push(format!(
+                "已无损整理 {} 个闲置进程（当前窗口与音视频已自动豁免）",
+                trimmed_procs
+            ));
+        } else if trimmed_bytes >= 8 * 1024 * 1024 {
+            parts.push(format!(
+                "已整理 {} 个闲置进程，归还约 {} 专用工作集至系统备用缓存",
+                trimmed_procs,
+                fmt_size(trimmed_bytes)
+            ));
+        } else {
+            parts.push(format!("已检查 {} 个闲置进程，当前内存已较清爽", trimmed_procs));
+        }
     }
     if deep_trimmed {
         parts.push("已完成深度内存回收".into());
@@ -3071,7 +3400,7 @@ mod tests {
         inv.z_order_active_pids.push(10);
         let active_audio: HashSet<u32> = [20].into_iter().collect();
 
-        let exempt = collect_trim_exempt_pids(&procs, &inv, &eligible, &active_audio, Some(10));
+        let exempt = collect_trim_exempt_pids(&procs, &inv, &eligible, &active_audio, Some(10), None);
         assert!(exempt.contains(&10), "当前焦点前台主进程免整理");
         assert!(exempt.contains(&11), "当前焦点前台同 exe 音频/GPU 子进程免整理");
         assert!(exempt.contains(&12), "当前焦点前台子进程树免整理");
@@ -3223,8 +3552,72 @@ mod tests {
         let part = partition_processes_by_owner_key(&procs, &eligible, &inv, true);
         assert_eq!(part.len(), 3, "微信、QQ 与独立编辑器必须保持独立分组，不能同属 Tencent 就合并误杀");
 
-        let exempt = collect_trim_exempt_pids(&procs, &inv, &eligible, &HashSet::new(), Some(100));
+        let exempt = collect_trim_exempt_pids(&procs, &inv, &eligible, &HashSet::new(), Some(100), Some(&part));
         assert!(exempt.contains(&100), "当前活跃前台微信免整理");
         assert!(!exempt.contains(&300), "非焦点闲置窗口软件应允许安全瘦身");
+
+        // AppData\Local\Programs\*、Packages\* 与 C:\Users\* 下独立软件不能误合并
+        assert_ne!(
+            app_install_vendor_root(r"C:\Users\alice\AppData\Local\Programs\Microsoft VS Code\Code.exe"),
+            app_install_vendor_root(r"C:\Users\alice\AppData\Local\Programs\Notion\Notion.exe"),
+            "AppData\\Local\\Programs 下不同独立软件不能共享归组根"
+        );
+        assert_eq!(
+            app_install_vendor_root(r"C:\Users\alice\Desktop\ToolA.exe"),
+            None,
+            "C:\\Users 非 AppData 路径不能兜底合并为 c:\\users"
+        );
+        assert_ne!(
+            app_install_vendor_root(r"C:\ProgramData\VendorA\app.exe"),
+            app_install_vendor_root(r"C:\ProgramData\VendorB\app.exe"),
+            "ProgramData 下不同厂商不能共享归组根"
+        );
+    }
+
+    #[test]
+    fn private_ws_noisy_titles_qq_guild_merge_and_topmost_z_order_work() {
+        // 1. 实机验证专用工作集读取（PROCESS_MEMORY_COUNTERS_EX2 与 NtQuerySystemInformation 均可正常返回正值）
+        let (priv_u, priv_ws) = query_proc_memory(unsafe { GetCurrentProcess() });
+        assert!(priv_ws > 0, "当前进程专用工作集应大于 0");
+        assert!(priv_u > 0, "当前进程虚拟提交应大于 0");
+        let nt_map = query_private_ws_map_nt();
+        let my_pid = std::process::id();
+        assert!(
+            nt_map.get(&my_pid).copied().unwrap_or(0) > 0,
+            "NtQuerySystemInformation 必须返回当前进程的有效专用工作集"
+        );
+
+        // 2. 过滤 AsyncDNSWindow / aa_guild 等底层技术隐藏窗口标题，保留正常软件名
+        assert!(is_noisy_hidden_window_title("AsyncDNSWindow"));
+        assert!(is_noisy_hidden_window_title("aa_guild"));
+        assert!(is_noisy_hidden_window_title("GDI+ Window (KuGou.exe)"));
+        assert!(!is_noisy_hidden_window_title("酷狗音乐"));
+        assert!(!is_noisy_hidden_window_title("Google Chrome"));
+
+        // 3. 置顶小窗不能抢占普通前台主窗口的「正在使用」判定
+        let mut inv = WinInventory::default();
+        inv.z_order_topmost_pids.push(100);
+        inv.z_order_active_pids.push(200);
+        let eligible: HashSet<u32> = [100, 200].into_iter().collect();
+        assert_eq!(resolve_active_fg_pid(&inv, &eligible), Some(200));
+
+        // 4. QQNT 与跨目录 QQ 频道子进程应合并为同一分组，同时保持与微信独立
+        let qq = fake_proc(200, 1, "QQ.exe", Some(r"C:\Program Files\Tencent\QQNT\QQ.exe"), 1000);
+        let guild = fake_proc(
+            201,
+            200,
+            "QQGuild.exe",
+            Some(r"C:\Users\demo\AppData\Roaming\Tencent\QQ\QQGuild.exe"),
+            1100,
+        );
+        let wx = fake_proc(300, 1, "Weixin.exe", Some(r"C:\Program Files\Tencent\Weixin\Weixin.exe"), 1000);
+        let procs = vec![qq, guild, wx];
+        let elig2: HashSet<u32> = [200, 201, 300].into_iter().collect();
+        let mut inv2 = WinInventory::default();
+        inv2.visible.insert(200, vec![(1, "腾讯QQ".into(), 600_000)]);
+        inv2.tray_hidden.insert(201, vec![(2, "频道".into())]);
+        inv2.visible.insert(300, vec![(3, "微信".into(), 600_000)]);
+        let part = partition_processes_by_owner_key(&procs, &elig2, &inv2, true);
+        assert_eq!(part.len(), 2, "QQ 与 QQGuild 应合并为一组，微信保持独立；keys={:?}", part.keys().collect::<Vec<_>>());
     }
 }

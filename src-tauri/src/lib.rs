@@ -65,6 +65,56 @@ extern "system" {
     ) -> u32;
     fn GetLastError() -> u32;
     fn CloseHandle(h_object: *mut std::ffi::c_void) -> i32;
+    fn LocalFree(hmem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+}
+
+#[repr(C)]
+struct WinSecurityAttributes {
+    n_length: u32,
+    lp_security_descriptor: *mut std::ffi::c_void,
+    b_inherit_handle: i32,
+}
+
+#[link(name = "advapi32")]
+extern "system" {
+    fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        string_security_descriptor: *const u16,
+        string_sd_revision: u32,
+        security_descriptor: *mut *mut std::ffi::c_void,
+        security_descriptor_size: *mut u32,
+    ) -> i32;
+}
+
+/// 为跨提权单实例唤醒事件构造安全描述符：允许当前交互会话的普通权限进程（Medium Integrity）触发唤醒事件
+fn create_cross_elevation_wake_event(name: &[u16]) -> *mut std::ffi::c_void {
+    const SDDL_REVISION_1: u32 = 1;
+    let sddl = wide_z("D:(A;;0x001F0003;;;BA)(A;;0x001F0003;;;IU)S:(ML;;NW;;;ME)");
+    let mut sd: *mut std::ffi::c_void = std::ptr::null_mut();
+    let ok = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok != 0 && !sd.is_null() {
+        let sa = WinSecurityAttributes {
+            n_length: std::mem::size_of::<WinSecurityAttributes>() as u32,
+            lp_security_descriptor: sd,
+            b_inherit_handle: 0,
+        };
+        let ev = unsafe {
+            CreateEventW(&sa as *const _ as *const std::ffi::c_void, 0, 0, name.as_ptr())
+        };
+        unsafe {
+            LocalFree(sd);
+        }
+        if !ev.is_null() {
+            return ev;
+        }
+    }
+    unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) }
 }
 
 struct SingleInstanceGuard {
@@ -155,7 +205,7 @@ fn acquire_single_instance(wait_previous_exit: bool) -> Option<SingleInstanceGua
             }
             return None;
         }
-        let h_wake = unsafe { CreateEventW(std::ptr::null(), 0, 0, wake_name.as_ptr()) };
+        let h_wake = create_cross_elevation_wake_event(&wake_name);
         let h_stop = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
         return Some(SingleInstanceGuard {
             mutex_handle: h_mutex,
@@ -242,6 +292,7 @@ pub struct AppState {
     pub mutation_lock: Arc<tokio::sync::Mutex<()>>,
     pub booster_lock: Arc<tokio::sync::Mutex<()>>,
     pub chat_cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    pub last_update_check: Mutex<Option<UpdateCheckResult>>,
 }
 
 const MAX_CACHED_PLANS: usize = 8;
@@ -281,17 +332,20 @@ fn is_elevated() -> bool {
 }
 
 #[tauri::command]
-fn relaunch_as_admin(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> Result<(), String> {
+async fn relaunch_as_admin(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> Result<(), String> {
     if win::is_elevated() {
         return Ok(());
     }
-    if state.mutation_lock.try_lock().is_err() {
-        return Err("当前正在执行清理、卸载或更新任务，请等待完成后再切换管理员模式".into());
-    }
+    let _guard = state
+        .mutation_lock
+        .try_lock()
+        .map_err(|_| "当前正在执行清理、卸载或更新任务，请等待完成后再切换管理员模式".to_string())?;
     if tauri::is_dev() {
         return Err("开发模式下请以管理员身份启动开发终端；正式打包版点此可按需提权（仅用于修改系统级启动项、虚拟内存或深度回收内存，绝不用于删除系统盘文件）。".into());
     }
-    win::relaunch_as_admin()?;
+    tauri::async_runtime::spawn_blocking(win::relaunch_as_admin)
+        .await
+        .map_err(|e| e.to_string())??;
     app.exit(0);
     Ok(())
 }
@@ -403,9 +457,11 @@ async fn get_virtual_memory_info() -> Result<VirtualMemoryInfo, String> {
 
 #[tauri::command]
 async fn configure_virtual_memory(
+    state: tauri::State<'_, AppState>,
     mode: String,
     target_drive: Option<String>,
 ) -> Result<VirtualMemoryInfo, String> {
+    let _guard = state.mutation_lock.try_lock().map_err(|_| BUSY_ERR.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
         diagnose::configure_virtual_memory(&mode, target_drive.as_deref())
     })
@@ -459,8 +515,13 @@ async fn detect_agents() -> Vec<AgentInfo> {
 async fn probe_endpoint(base_url: String, api_key: String) -> ProbeResult {
     let effective_key = if api_key.trim().is_empty() {
         match settings::load_strict() {
-            Ok(st) if !st.api_key.trim().is_empty() && !settings::endpoint_origin_changed(&st.base_url, &base_url) => {
-                st.api_key
+            Ok(st) if !st.api_key.trim().is_empty() => {
+                let saved_eff = settings::effective_endpoint_url(&st.mode, &st.base_url);
+                if !saved_eff.is_empty() && !settings::endpoint_origin_changed(&saved_eff, &base_url) {
+                    st.api_key
+                } else {
+                    String::new()
+                }
             }
             _ => String::new(),
         }
@@ -547,7 +608,7 @@ fn save_settings(
     Ok(saved)
 }
 
-/// 仅局部更新界面/模型偏好，绝不提交完整 Settings 快照，防止覆盖用户的白名单或自定义规则
+/// 仅局部更新界面/模型偏好（单锁原子改写，绝不覆盖白名单或抹掉不可解密的 DPAPI 密文）
 #[tauri::command]
 fn patch_ui_prefs(
     app: tauri::AppHandle,
@@ -555,22 +616,12 @@ fn patch_ui_prefs(
     model: Option<String>,
     reasoning_effort: Option<String>,
 ) -> Result<Settings, String> {
-    let mut st = settings::load_strict()?;
     let theme_updated = theme.is_some();
-    if let Some(t) = theme {
-        st.theme = t;
-    }
-    if let Some(m) = model {
-        st.model = m;
-    }
-    if let Some(e) = reasoning_effort {
-        st.reasoning_effort = e;
-    }
-    settings::save(&st)?;
+    let saved = settings::patch_ui_prefs(theme, model, reasoning_effort)?;
     if theme_updated {
-        let _ = app.emit("theme-changed", &st.theme);
+        let _ = app.emit("theme-changed", &saved.theme);
     }
-    Ok(settings::sanitize_for_ui(st))
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -771,7 +822,22 @@ async fn run_cleanup(
     .map_err(|e| e.to_string())??;
     if res.error.is_empty() {
         if !cleaned_agent_ids.is_empty() {
-            lock_or_recover(&state.proposals).retain(|p| !cleaned_agent_ids.contains(&p.id));
+            let entry_map: HashMap<&str, &JournalEntry> =
+                res.entries.iter().map(|e| (e.item_id.as_str(), e)).collect();
+            lock_or_recover(&state.proposals).retain(|p| {
+                if !cleaned_agent_ids.contains(&p.id) {
+                    return true;
+                }
+                if let Some(e) = entry_map.get(p.id.as_str()) {
+                    let freed_mb = (e.bytes as f64) / 1_048_576.0;
+                    let rem_mb = (p.mb - freed_mb).max(0.0);
+                    let rem_files = p.files.saturating_sub(e.files);
+                    // 若存在被占用跳过或失败文件，保留提案以便关闭占用软件后直接重试
+                    !(e.failed == 0 && (e.skipped == 0 || rem_mb < 1.0 || rem_files == 0))
+                } else {
+                    true
+                }
+            });
         }
         sync_cached_scans_after_cleanup(&state, &res);
     }
@@ -1066,7 +1132,10 @@ fn get_app_meta() -> AppMeta {
 }
 
 #[tauri::command]
-async fn check_update(mirror_override: Option<String>) -> Result<UpdateCheckResult, String> {
+async fn check_update(
+    state: tauri::State<'_, AppState>,
+    mirror_override: Option<String>,
+) -> Result<UpdateCheckResult, String> {
     let saved = settings::load();
     let mirror = mirror_override
         .unwrap_or_default()
@@ -1078,6 +1147,7 @@ async fn check_update(mirror_override: Option<String>) -> Result<UpdateCheckResu
         saved.update_mirror_url
     };
     let res = updater::check_for_updates(&eff).await?;
+    *lock_or_recover(&state.last_update_check) = Some(res.clone());
     let _ = settings::record_update_checked_now();
     Ok(res)
 }
@@ -1122,9 +1192,11 @@ fn sync_cached_scans_after_cleanup(state: &AppState, res: &JobResult) {
                     let rem_mb = (it.mb - freed_mb).max(0.0);
                     let rem_files = it.files.saturating_sub(e.files);
                     if e.failed == 0 && (e.skipped == 0 || rem_mb < 1.0 || rem_files == 0) {
-                        let np = norm_sync_path(&it.path);
-                        if np.len() >= 4 && !np.contains(';') && !np.contains(',') {
-                            fully_cleaned_roots.push(np);
+                        if !matches!(it.id.as_str(), "sys_thumb" | "sys_temp" | "sys_recycle") && it.cat != "lnk" {
+                            let np = norm_sync_path(&it.path);
+                            if np.len() >= 4 && !np.contains(';') && !np.contains(',') {
+                                fully_cleaned_roots.push(np);
+                            }
                         }
                         continue;
                     }
@@ -1155,13 +1227,19 @@ fn sync_cached_scans_after_cleanup(state: &AppState, res: &JobResult) {
                 let rem_mb = (it.mb - freed_mb).max(0.0);
                 let rem_files = it.files.saturating_sub(e.files);
                 let supports_age = it.kind == "chat_media" || it.kind == "ai_data";
+                let is_filtered_rule = supports_age
+                    || !it.extensions.is_empty()
+                    || it.base_min_age_days > 0
+                    || it.min_age_hours > 0
+                    || it.id.starts_with("deep_qq_classic_db")
+                    || it.id.starts_with("deep_user_temp");
                 let remove_item = if supports_age {
                     e.failed == 0 && rem_files == 0
                 } else {
                     e.failed == 0 && (e.skipped == 0 || rem_mb < 1.0 || rem_files == 0)
                 };
                 if remove_item {
-                    if !supports_age {
+                    if !is_filtered_rule {
                         for r in &it.roots {
                             let np = norm_sync_path(r);
                             if np.len() >= 4 {
@@ -1177,6 +1255,12 @@ fn sync_cached_scans_after_cleanup(state: &AppState, res: &JobResult) {
                 if let Some(ref mut b) = it.age_buckets {
                     b.all_bytes = b.all_bytes.saturating_sub(e.bytes);
                     b.all_files = b.all_files.saturating_sub(e.files);
+                    b.d90_bytes = b.d90_bytes.min(b.all_bytes);
+                    b.d90_files = b.d90_files.min(b.all_files);
+                    b.d180_bytes = b.d180_bytes.min(b.d90_bytes);
+                    b.d180_files = b.d180_files.min(b.d90_files);
+                    b.d365_bytes = b.d365_bytes.min(b.d180_bytes);
+                    b.d365_files = b.d365_files.min(b.d180_files);
                 }
             } else if !it.read_only && !fully_cleaned_roots.is_empty() {
                 let check_roots: Vec<String> = if !it.roots.is_empty() {
@@ -1195,7 +1279,7 @@ fn sync_cached_scans_after_cleanup(state: &AppState, res: &JobResult) {
             next_deep.push(it);
         }
         ds.items = next_deep;
-        ds.total_cleanable_mb = ds.items.iter().filter(|i| !i.read_only).map(|i| i.mb).sum();
+        deep::recompute_deep_summaries(ds);
     }
 
     if !fully_cleaned_roots.is_empty() {
@@ -1233,6 +1317,30 @@ async fn download_and_apply_update(
         .mutation_lock
         .try_lock()
         .map_err(|_| "当前正在执行清理或卸载任务，请等待完成后再更新升级".to_string())?;
+    // 严格核对下载参数与最近一次后端已核验的更新检查快照一致，拒绝被篡改的任意 URL/SHA 参数
+    let (verified_url, verified_sha, verified_name, verified_kind) = {
+        let cached = lock_or_recover(&state.last_update_check).clone();
+        let Some(chk) = cached else {
+            return Err("请先执行一次版本检查后再下载更新".into());
+        };
+        if !chk.has_update
+            || chk.download_url.trim() != download_url.trim()
+            || !chk.sha256.eq_ignore_ascii_case(expected_sha256.trim())
+        {
+            return Err("更新包校验参数与最新检查结果不一致，请重新点击「检查更新」后再试".into());
+        }
+        let kind = if install_kind.trim().is_empty() {
+            chk.install_kind
+        } else {
+            install_kind
+        };
+        let fname = if file_name.trim().is_empty() {
+            chk.file_name
+        } else {
+            file_name
+        };
+        (chk.download_url, chk.sha256, fname, kind)
+    };
     let saved = settings::load();
     let mirror = mirror_override.unwrap_or_default().trim().to_string();
     let eff = if !mirror.is_empty() {
@@ -1242,10 +1350,10 @@ async fn download_and_apply_update(
     };
     let emit_app = app.clone();
     let res = updater::download_and_apply_update(
-        &download_url,
-        &expected_sha256,
-        &file_name,
-        &install_kind,
+        &verified_url,
+        &verified_sha,
+        &verified_name,
+        &verified_kind,
         &eff,
         move |prog| {
             let _ = emit_app.emit("update-progress", prog);
@@ -1324,6 +1432,14 @@ fn try_exit_safely(app: &tauri::AppHandle) -> bool {
             let _ = app.emit("app-busy", BUSY_ERR);
             return false;
         }
+        // 退出前主动通知所有进行中的 AI 流/CLI 子进程停止，确保临时截图目录与子进程树及时回收
+        let cancels: Vec<Arc<AtomicBool>> = lock_or_recover(&st.chat_cancels)
+            .values()
+            .cloned()
+            .collect();
+        for c in cancels {
+            c.store(true, Ordering::Relaxed);
+        }
     }
     app.exit(0);
     true
@@ -1367,6 +1483,7 @@ pub fn run() {
             mutation_lock: Arc::new(tokio::sync::Mutex::new(())),
             booster_lock: Arc::new(tokio::sync::Mutex::new(())),
             chat_cancels: Mutex::new(HashMap::new()),
+            last_update_check: Mutex::new(None),
         })
         .setup(move |app| {
             use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};

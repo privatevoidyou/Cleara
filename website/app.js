@@ -2,15 +2,13 @@
   const cfg = window.CLEARA_CONFIG || {};
   const repo = cfg.githubRepo || 'privatevoidyou/Cleara';
   const cnbRepo = (cfg.cnbRepo || '').replace(/^\/+|\/+$/g, '');
-  const fallbackVer = cfg.fallbackVersion || '0.7.2';
+  const fallbackVer = cfg.fallbackVersion || '0.7.3';
   const r2Base = (cfg.r2BaseUrl || '').replace(/\/+$/, '');
   const isHttpOrigin = /^https?:$/i.test(window.location.protocol);
   const useSameOrigin = cfg.preferSameOrigin !== false && isHttpOrigin && !r2Base;
-  const preferCnb = cfg.preferCnbDownload === true && Boolean(cnbRepo);
   const ghBase = `https://github.com/${repo}`;
   const ghReleases = `${ghBase}/releases`;
   const ghIssues = `${ghBase}/issues`;
-  const cnbBase = cnbRepo ? `https://cnb.cool/${cnbRepo}` : '';
 
   const $ = (id) => document.getElementById(id);
 
@@ -35,8 +33,6 @@
       typeof info.portable?.cnbUrl === 'string' && /^https:\/\/cnb\.cool\//i.test(info.portable.cnbUrl)
         ? info.portable.cnbUrl.trim()
         : '';
-    const cnbPortableUrl =
-      cnbUrlFromManifest || (cnbBase ? `${cnbBase}/-/releases/download/${tag}/${portableFile}` : '');
 
     let downloadUrl = ghPortableUrl;
     let shaUrl = `${ghReleases}/download/${tag}/SHA256SUMS.txt`;
@@ -49,20 +45,24 @@
       shaUrl = './releases/latest/SHA256SUMS.txt';
     }
 
-    if ((Boolean(cnbUrlFromManifest) || preferCnb) && cnbPortableUrl) {
-      downloadUrl = cnbPortableUrl;
+    // 仅当 latest.json 显式提供了已验证的 portable.cnbUrl 时才切到 CNB 主源，避免新版本尚未上传 CNB 时拼出 404 直链
+    if (cnbUrlFromManifest) {
+      downloadUrl = cnbUrlFromManifest;
     }
+
+    // 当页面主源为 Cloudflare/R2 且未确认 GitHub Release 已同步该 tag 时，GitHub 备用链指向 /releases/latest 避免 404
+    const ghBackupUrl = sourceMode === 'github' ? ghPortableUrl : `${ghReleases}/latest`;
 
     setHref('btn-portable', downloadUrl);
     setHref('btn-portable-bottom', downloadUrl);
     setHref('nav-download', downloadUrl);
     setHref('link-sha', shaUrl);
-    setHref('link-gh-portable', ghPortableUrl);
-    setHref('link-modal-gh', ghPortableUrl);
+    setHref('link-gh-portable', ghBackupUrl);
+    setHref('link-modal-gh', ghBackupUrl);
     setHref('link-cf-portable', cfPortableUrl);
     const cfBackupEl = $('link-cf-portable');
     if (cfBackupEl) {
-      cfBackupEl.hidden = downloadUrl === cfPortableUrl;
+      cfBackupEl.hidden = sourceMode !== 'same-origin' || downloadUrl === cfPortableUrl;
     }
 
     if ($('portable-ver-pill')) $('portable-ver-pill').textContent = tag;

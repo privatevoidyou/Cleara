@@ -120,7 +120,11 @@ export function Sidebar() {
     const sc = scrollRef.current;
     const pill = pillRef.current;
     const btn = itemRefs.current[cat];
-    if (!sc || !pill || !btn) return;
+    if (!sc || !pill) return;
+    if (!btn) {
+      pill.style.opacity = '0';
+      return;
+    }
     const scRect = sc.getBoundingClientRect();
     const btnRect = btn.getBoundingClientRect();
     const targetY = btnRect.top - scRect.top + sc.scrollTop;

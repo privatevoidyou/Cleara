@@ -98,6 +98,8 @@ export function BoosterView({
   >(null);
   const reqSeqRef = useRef(0);
   const boostingRef = useRef(false);
+  const trimmingRef = useRef(false);
+  const snapRef = useRef<BoosterSnapshot | null>(null);
   const noticeTimerRef = useRef<number | undefined>(undefined);
   const doneTimerRef = useRef<number | undefined>(undefined);
   const deltaTimerRef = useRef<number | undefined>(undefined);
@@ -106,6 +108,18 @@ export function BoosterView({
   const unmountedRef = useRef(false);
   const listRef = useRef<HTMLDivElement>(null);
   boostingRef.current = boosting;
+  trimmingRef.current = trimmingKey !== null;
+  snapRef.current = snap;
+
+  const scheduleDeltaReset = useCallback((ms = 4800) => {
+    window.clearTimeout(deltaTimerRef.current);
+    deltaTimerRef.current = window.setTimeout(() => {
+      if (unmountedRef.current) return;
+      setRowDeltas({});
+      setGhostPct(null);
+      setMeterDeltaText(null);
+    }, ms);
+  }, []);
 
   const notify = useCallback(
     (msg: string) => {
@@ -153,7 +167,7 @@ export function BoosterView({
         if (targetKey && g.key !== targetKey) continue;
         const prev = beforeMap.get(g.key);
         if (prev === undefined) continue;
-        const nextBytes = g.workingSetBytes > 0 ? g.workingSetBytes : g.privateBytes;
+        const nextBytes = g.workingSetBytes;
         const saved = prev - nextBytes;
         if (saved >= minDeltaBytes) {
           items.push({ key: g.key, cur: prev, target: nextBytes, vel: 0, saved });
@@ -165,7 +179,6 @@ export function BoosterView({
         cancelAnimationFrame(rowAnimRafRef.current);
         rowAnimRafRef.current = null;
       }
-      window.clearTimeout(deltaTimerRef.current);
 
       if (prefersReducedMotion()) {
         const settled: Record<string, { savedBytes: number; curBytes: number }> = {};
@@ -209,14 +222,9 @@ export function BoosterView({
         rowAnimRafRef.current = requestAnimationFrame(step);
       }
 
-      deltaTimerRef.current = window.setTimeout(() => {
-        if (unmountedRef.current) return;
-        setRowDeltas({});
-        setGhostPct(null);
-        setMeterDeltaText(null);
-      }, 4800);
+      scheduleDeltaReset(4800);
     },
-    [],
+    [scheduleDeltaReset],
   );
 
   const animateDisplayPct = useCallback((from: number, to: number, durationMs: number): Promise<void> => {
@@ -253,14 +261,17 @@ export function BoosterView({
   }, []);
 
   const reload = useCallback(
-    async (silent = false): Promise<BoosterSnapshot | null> => {
+    async (silent = false, commit = true): Promise<BoosterSnapshot | null> => {
       const seq = ++reqSeqRef.current;
       if (!silent) setLoading(true);
       try {
         const next = await api.boosterScan();
         if (seq !== reqSeqRef.current) return null;
-        setSnap(next);
-        useStore.setState({ mem: next.memory });
+        if (commit) {
+          setSnap(next);
+          useStore.setState({ mem: next.memory });
+          setGhostPct((prev) => (prev !== null && next.memory.percent >= prev ? null : prev));
+        }
         return next;
       } catch (e) {
         if (seq === reqSeqRef.current) {
@@ -278,7 +289,7 @@ export function BoosterView({
     let disposed = false;
     void reload();
     const timer = window.setInterval(() => {
-      if (document.hidden || boostingRef.current) return;
+      if (document.hidden || boostingRef.current || trimmingRef.current) return;
       if (isPopup && !document.hasFocus()) return;
       void reload(true);
     }, 6000);
@@ -291,21 +302,20 @@ export function BoosterView({
     };
     sub(
       api.onBoosterChanged(() => {
-        if (!disposed && !boostingRef.current) void reload(true);
+        if (!disposed && !boostingRef.current && !trimmingRef.current) void reload(true);
       }),
     );
     sub(
       api.onBoosterConfigChanged((cfg) => {
         if (disposed) return;
         const checkedSet = new Set(cfg.checked.map((k) => k.replace(/\//g, '\\').toLowerCase()));
+        const prevSnap = snapRef.current;
+        const needRescan =
+          !!prevSnap &&
+          (prevSnap.whitelist.join('\n') !== cfg.whitelist.join('\n') ||
+            prevSnap.config.killTree !== cfg.killTree);
         setSnap((cur) => {
           if (!cur) return cur;
-          const prevWl = cur.whitelist.join('\n');
-          const nextWl = cfg.whitelist.join('\n');
-          const killTreeChanged = cur.config.killTree !== cfg.killTree;
-          if (prevWl !== nextWl || killTreeChanged) {
-            if (!boostingRef.current) void reload(true);
-          }
           return {
             ...cur,
             config: cfg,
@@ -316,6 +326,9 @@ export function BoosterView({
             })),
           };
         });
+        if (needRescan && !boostingRef.current && !trimmingRef.current) {
+          void reload(true);
+        }
       }),
     );
     if (isPopup) {
@@ -387,20 +400,22 @@ export function BoosterView({
     if (!snap || boosting) return;
     const checkedGroups = snap.groups.filter((g) => g.checked);
     if (checkedGroups.length === 0) return;
+    const nextCfg = { ...snap.config, checked: [] };
     setSnap((cur) =>
       cur
         ? {
             ...cur,
+            config: nextCfg,
             groups: cur.groups.map((item) => (item.checked ? { ...item, checked: false } : item)),
           }
         : cur,
     );
-    for (const g of checkedGroups) {
-      try {
-        await api.boosterSetChecked(g.key, false);
-      } catch {
-        /* ignore */
-      }
+    try {
+      const saved = await api.boosterSaveConfig(nextCfg);
+      setSnap((cur) => (cur ? { ...cur, config: saved } : cur));
+    } catch (e) {
+      notify(`清空勾选失败：${String(e)}`);
+      void reload(true);
     }
   };
 
@@ -442,7 +457,7 @@ export function BoosterView({
     const beforePct = snap.memory.percent;
     const beforeGroupMap = new Map<string, number>();
     for (const g of snap.groups) {
-      beforeGroupMap.set(g.key, g.workingSetBytes > 0 ? g.workingSetBytes : g.privateBytes);
+      beforeGroupMap.set(g.key, g.workingSetBytes);
     }
     window.clearTimeout(doneTimerRef.current);
     window.clearTimeout(deltaTimerRef.current);
@@ -462,15 +477,26 @@ export function BoosterView({
         const rep = await workPromise;
         if (unmountedRef.current) return;
         setReport(rep);
-        const nextSnap = await reload(true);
+        const nextSnap = await reload(true, false);
         if (unmountedRef.current) return;
+        if (nextSnap) {
+          setSnap(nextSnap);
+          useStore.setState({ mem: nextSnap.memory });
+        }
         triggerRowDeltaSprings(beforeGroupMap, nextSnap, 4 * 1024 * 1024);
-        if (beforePct > rep.afterPercent) setGhostPct(beforePct);
+        let hasBadge = false;
+        if (beforePct > rep.afterPercent) {
+          setGhostPct(beforePct);
+          hasBadge = true;
+        }
         if (rep.realAvailGain >= 4 * 1024 * 1024) {
           setMeterDeltaText(`可用 +${fmtBytes(rep.realAvailGain)}`);
+          hasBadge = true;
         } else if (rep.trimmedBytes >= 8 * 1024 * 1024) {
-          setMeterDeltaText(`已瘦身 ${fmtBytes(rep.trimmedBytes)}`);
+          setMeterDeltaText(`归还缓存 ${fmtBytes(rep.trimmedBytes)}`);
+          hasBadge = true;
         }
+        if (hasBadge) scheduleDeltaReset(4800);
         void refreshMem();
         setBoostPhase('idle');
         return;
@@ -487,7 +513,7 @@ export function BoosterView({
       const [rep] = await Promise.all([workPromise, sleepMs(360)]);
       if (unmountedRef.current) return;
 
-      // 阶段 3：拿到真实结果后同步退潮（保留淡绿退潮残影 + 单行 -MB 弹簧滚落）
+      // 阶段 3：拿到真实结果后同步退潮（先静默取回新快照，与动画同步原子提交，杜绝数字跳变后再滚第二次）
       setBoostPhase('settling');
       if (beforePct > rep.afterPercent) {
         setGhostPct(beforePct);
@@ -495,23 +521,21 @@ export function BoosterView({
       if (rep.realAvailGain >= 4 * 1024 * 1024) {
         setMeterDeltaText(`可用 +${fmtBytes(rep.realAvailGain)}`);
       } else if (rep.trimmedBytes >= 8 * 1024 * 1024) {
-        setMeterDeltaText(`已瘦身 ${fmtBytes(rep.trimmedBytes)}`);
+        setMeterDeltaText(`归还缓存 ${fmtBytes(rep.trimmedBytes)}`);
       }
       const settleAnim =
         rep.afterPercent !== beforePct
           ? animateDisplayPct(beforePct, rep.afterPercent, 460)
           : Promise.resolve();
-      const [, nextSnap] = await Promise.all([settleAnim, reload(true)]);
+      const [, nextSnap] = await Promise.all([settleAnim, reload(true, false)]);
       if (unmountedRef.current) return;
+      if (nextSnap) {
+        setSnap(nextSnap);
+        useStore.setState({ mem: nextSnap.memory });
+      }
       triggerRowDeltaSprings(beforeGroupMap, nextSnap, 4 * 1024 * 1024);
       if (beforePct > rep.afterPercent || rep.realAvailGain >= 4 * 1024 * 1024 || rep.trimmedBytes >= 8 * 1024 * 1024) {
-        window.clearTimeout(deltaTimerRef.current);
-        deltaTimerRef.current = window.setTimeout(() => {
-          if (unmountedRef.current) return;
-          setRowDeltas({});
-          setGhostPct(null);
-          setMeterDeltaText(null);
-        }, 4800);
+        scheduleDeltaReset(4800);
       }
       void refreshMem();
 
@@ -572,7 +596,8 @@ export function BoosterView({
     if (boosting || trimmingKey) return;
     const beforePct = snap?.memory.percent ?? 0;
     const beforeGroupMap = new Map<string, number>();
-    beforeGroupMap.set(g.key, g.workingSetBytes > 0 ? g.workingSetBytes : g.privateBytes);
+    beforeGroupMap.set(g.key, g.workingSetBytes);
+    trimmingRef.current = true;
     setTrimmingKey(g.key);
     try {
       const [msg] = await Promise.all([
@@ -581,17 +606,23 @@ export function BoosterView({
       ]);
       if (unmountedRef.current) return;
       notify(msg);
-      const nextSnap = await reload(true);
+      const nextSnap = await reload(true, false);
       if (unmountedRef.current) return;
+      if (nextSnap) {
+        setSnap(nextSnap);
+        useStore.setState({ mem: nextSnap.memory });
+      }
       triggerRowDeltaSprings(beforeGroupMap, nextSnap, 1024 * 1024, g.key);
       if (nextSnap && beforePct > nextSnap.memory.percent) {
         setGhostPct(beforePct);
         setMeterDeltaText(`内存 ${beforePct}% → ${nextSnap.memory.percent}%`);
+        scheduleDeltaReset(4800);
       }
       void refreshMem();
     } catch (e) {
       notify(String(e));
     } finally {
+      trimmingRef.current = false;
       if (!unmountedRef.current) setTrimmingKey(null);
     }
   };
@@ -1046,7 +1077,7 @@ export function BoosterView({
                   {showSysPorts
                     ? sysPorts.map((p, idx) => (
                         <div
-                          key={`sys:${p.pid}:${p.port}`}
+                          key={`sys:${p.protocol}:${p.localAddr}:${p.port}:${p.pid}:${p.created100ns}`}
                           className="boost-port-row sys"
                           onContextMenu={(e) => {
                             e.preventDefault();
@@ -1091,7 +1122,9 @@ export function BoosterView({
           currentGroups.map((g, idx) => {
             const tileBg = palette[idx % palette.length];
             const showWinTitle =
-              g.windowTitle && g.windowTitle.trim().toLowerCase() !== g.name.trim().toLowerCase();
+              g.kind === 'foreground' &&
+              g.windowTitle &&
+              g.windowTitle.trim().toLowerCase() !== g.name.trim().toLowerCase();
             const calmSub = showWinTitle
               ? g.windowTitle
               : g.kind === 'foreground'
@@ -1116,6 +1149,7 @@ export function BoosterView({
                 className={`boost-row ${g.checked ? 'on' : ''} ${isRowSweeping ? 'is-trimming' : ''} ${rowDelta ? 'has-delta' : ''}`}
                 onClick={() => toggleGroup(g)}
                 onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget) return;
                   if (e.key === ' ' || e.key === 'Enter') {
                     e.preventDefault();
                     void toggleGroup(g);
@@ -1162,6 +1196,9 @@ export function BoosterView({
                       e.stopPropagation();
                       void trimSingleGroup(g);
                     }}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                    }}
                   >
                     {isTrimmingThis ? '瘦身中…' : '仅瘦身'}
                   </button>
@@ -1170,7 +1207,7 @@ export function BoosterView({
                   className={`boost-size ${rowDelta ? 'dropped' : ''}`}
                   title={
                     g.privateBytes > 0
-                      ? `物理内存工作集 ${g.sizeText} · 虚拟提交 ${fmtBytes(g.privateBytes)}`
+                      ? `专用物理内存（与任务管理器一致）${g.sizeText} · 虚拟提交 ${fmtBytes(g.privateBytes)}`
                       : undefined
                   }
                 >
@@ -1244,7 +1281,7 @@ export function BoosterView({
                 {meterDeltaText ? (
                   <span className="boost-meter-delta">{meterDeltaText}</span>
                 ) : null}
-                <b className={boostPhase === 'done' || ghostPct !== null ? 'ok' : ''}>{pct}%</b>
+                <b className={boostPhase === 'done' || (ghostPct !== null && ghostPct > pct) ? 'ok' : ''}>{pct}%</b>
               </span>
             </div>
             <div
@@ -1261,7 +1298,7 @@ export function BoosterView({
               ) : null}
               <i
                 className={
-                  boostPhase === 'done' || ghostPct !== null
+                  boostPhase === 'done' || (ghostPct !== null && ghostPct > pct)
                     ? 'ok'
                     : memTone === 'bad' || memTone === 'warn'
                       ? 'warn'

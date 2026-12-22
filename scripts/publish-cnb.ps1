@@ -107,11 +107,22 @@ if (-not $SkipGitPush) {
       git remote add cnb "https://cnb.cool/$Repo.git"
     }
     $basic = [Convert]::ToBase64String([System.Text.Encoding]::ASCII.GetBytes("cnb:$Token"))
-    $extraHeader = "http.https://cnb.cool/.extraHeader=Authorization: Basic $basic"
-    git -c $extraHeader push cnb main
-    if ($LASTEXITCODE -ne 0) { throw 'git push cnb main 失败，请检查令牌是否包含 repo-code:rw 权限。' }
-    git -c $extraHeader push cnb "refs/tags/$Tag"
-    if ($LASTEXITCODE -ne 0) { throw "git push cnb $Tag 失败，请确认本地存在标签 $Tag。" }
+    $prevCount = $env:GIT_CONFIG_COUNT
+    $prevKey0 = $env:GIT_CONFIG_KEY_0
+    $prevVal0 = $env:GIT_CONFIG_VALUE_0
+    try {
+      $env:GIT_CONFIG_COUNT = '1'
+      $env:GIT_CONFIG_KEY_0 = 'http.https://cnb.cool/.extraHeader'
+      $env:GIT_CONFIG_VALUE_0 = "Authorization: Basic $basic"
+      git push cnb main
+      if ($LASTEXITCODE -ne 0) { throw 'git push cnb main 失败，请检查令牌是否包含 repo-code:rw 权限。' }
+      git push cnb "refs/tags/$Tag"
+      if ($LASTEXITCODE -ne 0) { throw "git push cnb $Tag 失败，请确认本地存在标签 $Tag。" }
+    } finally {
+      $env:GIT_CONFIG_COUNT = $prevCount
+      $env:GIT_CONFIG_KEY_0 = $prevKey0
+      $env:GIT_CONFIG_VALUE_0 = $prevVal0
+    }
   } finally {
     Pop-Location
   }
@@ -186,29 +197,13 @@ function Upload-CnbAsset {
   Write-Host "      OK: $name" -ForegroundColor Green
 }
 
-Write-Host '[3/4] 上传 Release 附件到腾讯 CNB ...' -ForegroundColor Cyan
+Write-Host '[3/4] 上传 Release 便携包与校验文件到腾讯 CNB ...' -ForegroundColor Cyan
 $cnbDownloadUrl = "https://cnb.cool/$Repo/-/releases/download/$Tag/$portableName"
-
-# 若需要写入 cnbUrl 到 latest.json，在上传 latest.json 前更新
-if ($UpdateWebsiteConfig) {
-  $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
-  $latestObj = Get-Content -LiteralPath $latestFile -Raw -Encoding UTF8 | ConvertFrom-Json
-  if ($latestObj.portable) {
-    $latestObj.portable | Add-Member -NotePropertyName 'cnbUrl' -NotePropertyValue $cnbDownloadUrl -Force
-  }
-  $newJson = ($latestObj | ConvertTo-Json -Depth 6) + "`n"
-  [System.IO.File]::WriteAllText($latestFile, $newJson, $utf8NoBom)
-  $webLatest = Join-Path $repoRoot 'website\releases\latest\latest.json'
-  if (Test-Path -LiteralPath (Split-Path $webLatest -Parent)) {
-    [System.IO.File]::WriteAllText($webLatest, $newJson, $utf8NoBom)
-  }
-}
 
 Upload-CnbAsset -ReleaseId $releaseId -FilePath $portableFile
 Upload-CnbAsset -ReleaseId $releaseId -FilePath $shaFile
-Upload-CnbAsset -ReleaseId $releaseId -FilePath $latestFile
 
-# 4. 匿名直链探测（确认免登录可下、校验 302 重定向目标与真实 PE 头 MZ）
+# 4. 匿名直链探测（先确认免登录可下且 PE 头 MZ 有效，再落盘 website 配置并上传 latest.json）
 Write-Host "[4/4] 匿名校验国内下载直链：$cnbDownloadUrl" -ForegroundColor Cyan
 $req = [System.Net.HttpWebRequest]::Create($cnbDownloadUrl)
 $req.Method = 'GET'
@@ -237,7 +232,7 @@ if ($loc) {
 }
 
 if ($code -notin @(200, 301, 302, 307, 308)) {
-  throw "匿名下载校验未通过 (HTTP $code)，请确认 CNB 仓库 $Repo 为公开仓库且附件已生效。"
+  throw "匿名下载校验未通过 (HTTP $code)，请确认 CNB 仓库 $Repo 为公开仓库且附件已生效（未修改 website/ 配置文件）。"
 }
 
 $verifyTarget = if ($loc) { $loc } else { $cnbDownloadUrl }
@@ -252,9 +247,25 @@ $readN = $st2.Read($magic, 0, 2)
 $st2.Close()
 $resp2.Close()
 if ($readN -lt 2 -or $magic[0] -ne 0x4D -or $magic[1] -ne 0x5A) {
-  throw "匿名下载返回内容非有效 Windows 可执行文件（缺少 MZ 头），请检查 CNB 仓库是否公开。"
+  throw "匿名下载返回内容非有效 Windows 可执行文件（缺少 MZ 头），请检查 CNB 仓库是否公开（未修改 website/ 配置文件）。"
 }
 Write-Host '      PE 文件头 (MZ) 校验通过，确认免登录可直下！' -ForegroundColor Green
+
+if ($UpdateWebsiteConfig) {
+  $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+  $latestObj = Get-Content -LiteralPath $latestFile -Raw -Encoding UTF8 | ConvertFrom-Json
+  if ($latestObj.portable) {
+    $latestObj.portable | Add-Member -NotePropertyName 'cnbUrl' -NotePropertyValue $cnbDownloadUrl -Force
+  }
+  $newJson = ($latestObj | ConvertTo-Json -Depth 6) + "`n"
+  [System.IO.File]::WriteAllText($latestFile, $newJson, $utf8NoBom)
+  $webLatest = Join-Path $repoRoot 'website\releases\latest\latest.json'
+  if (Test-Path -LiteralPath (Split-Path $webLatest -Parent)) {
+    [System.IO.File]::WriteAllText($webLatest, $newJson, $utf8NoBom)
+  }
+}
+
+Upload-CnbAsset -ReleaseId $releaseId -FilePath $latestFile
 
 if ($UpdateWebsiteConfig) {
   $cfgPath = Join-Path $repoRoot 'website\download-config.js'
@@ -262,7 +273,7 @@ if ($UpdateWebsiteConfig) {
   $cfgUpdated = $cfgRaw -replace 'preferCnbDownload\s*:\s*false', 'preferCnbDownload: true'
   $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
   [System.IO.File]::WriteAllText($cfgPath, $cfgUpdated, $utf8NoBom)
-  Write-Host '已启用 website/download-config.js 的 preferCnbDownload: true。' -ForegroundColor Green
+  Write-Host '已更新 latest.json (cnbUrl) 并启用 website/download-config.js 的 preferCnbDownload: true。' -ForegroundColor Green
   Write-Host '下一步请运行以下命令刷新 Cloudflare Pages 官网：' -ForegroundColor Cyan
   Write-Host '  npx.cmd wrangler pages deploy website --project-name cleara-app --branch main --commit-dirty=true'
 }

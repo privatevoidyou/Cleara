@@ -60,6 +60,12 @@ pub fn validate_custom_pattern(raw: &str) -> Result<String, String> {
             return Err(format!("路径「{}」仅支持整段目录通配符 *", trimmed));
         }
     }
+    if let Some(star_idx) = parts.iter().position(|&p| p == "*") {
+        let before_star = parts[..star_idx].join("\\");
+        if star_idx + 1 == parts.len() && is_protected_root_or_library(&before_star, false) {
+            return Err(format!("路径「{}」的通配符直接作用于受保护根目录（可能波及桌面/文档/AppData），已拒绝", trimmed));
+        }
+    }
     let probe = norm.replace('*', "placeholder");
     let clean = validate_local_abs_path(&probe)?;
     if let Some(reason) = exec::forbidden_reason(&clean) {
@@ -129,6 +135,17 @@ pub fn discover_electron_updater_dirs() -> Vec<String> {
     out
 }
 
+fn is_chromium_electron_app_dir(app_dir: &Path) -> bool {
+    app_dir.join("Cache").join("Cache_Data").is_dir()
+        || app_dir.join("Code Cache").is_dir()
+        || app_dir.join("GPUCache").is_dir()
+        || app_dir.join("DawnWebGPUCache").is_dir()
+        || app_dir.join("DawnGraphiteCache").is_dir()
+        || app_dir.join("Partitions").is_dir()
+        || app_dir.join("Local State").is_file()
+        || app_dir.join("Preferences").is_file()
+}
+
 /// 快速发现 AppData\Roaming / Local 中规则列表未覆盖的其余 Electron / Chromium 桌面软件纯界面缓存目录（用于一键清理补盲）
 fn discover_extra_electron_cache_dirs(covered_prefixes: &[String]) -> Vec<String> {
     const SKIP_VENDORS: &[&str] = &[
@@ -144,19 +161,21 @@ fn discover_extra_electron_cache_dirs(covered_prefixes: &[String]) -> Vec<String
         "thunder network", "antigravity", "roxybrowser", "orca", "unity", "pnpm-cache",
         "pnpm",
     ];
-    const SUBS: &[&str] = &[
-        "Cache",
+    const STRICT_CHROMIUM_SUBS: &[&str] = &[
         "Code Cache",
         "GPUCache",
         "DawnWebGPUCache",
         "DawnGraphiteCache",
-        "Crashpad",
     ];
+    const VERIFIED_EXTRA_SUBS: &[&str] = &["Cache", "Crashpad"];
     let mut out = Vec::new();
     let mut seen: HashSet<String> = covered_prefixes
         .iter()
-        .map(|s| s.to_ascii_lowercase())
+        .map(|s| s.trim_end_matches('\\').to_ascii_lowercase())
         .collect();
+    let is_covered = |k: &str, cov: &HashSet<String>| -> bool {
+        cov.contains(k) || cov.iter().any(|p| crate::util::path_has_component_prefix(k, p) || crate::util::path_has_component_prefix(p, k))
+    };
     for env_key in ["APPDATA", "LOCALAPPDATA"] {
         let Ok(v) = std::env::var(env_key) else { continue };
         let base = PathBuf::from(&v);
@@ -173,12 +192,17 @@ fn discover_extra_electron_cache_dirs(covered_prefixes: &[String]) -> Vec<String
             if low.starts_with('.') || low.ends_with("-updater") || SKIP_VENDORS.contains(&low.as_str()) {
                 continue;
             }
-            for sub in SUBS {
+            let verified_chromium = is_chromium_electron_app_dir(&app_dir);
+            let subs_iter = STRICT_CHROMIUM_SUBS
+                .iter()
+                .chain(if verified_chromium { VERIFIED_EXTRA_SUBS.iter() } else { [].iter() });
+            for sub in subs_iter {
                 let cand = app_dir.join(sub);
                 if cand.is_dir() && !crate::util::is_reparse_point(&cand) {
                     if let Some(s) = strict_path_string(&cand) {
-                        let k = s.to_ascii_lowercase();
-                        if exec::forbidden_reason(&s).is_none() && seen.insert(k) {
+                        let k = s.trim_end_matches('\\').to_ascii_lowercase();
+                        if exec::forbidden_reason(&s).is_none() && !is_covered(&k, &seen) {
+                            seen.insert(k);
                             out.push(s);
                         }
                     }
@@ -197,8 +221,9 @@ fn discover_extra_electron_cache_dirs(covered_prefixes: &[String]) -> Vec<String
                             let cand = pp.join(sub);
                             if cand.is_dir() && !crate::util::is_reparse_point(&cand) {
                                 if let Some(s) = strict_path_string(&cand) {
-                                    let k = s.to_ascii_lowercase();
-                                    if exec::forbidden_reason(&s).is_none() && seen.insert(k) {
+                                    let k = s.trim_end_matches('\\').to_ascii_lowercase();
+                                    if exec::forbidden_reason(&s).is_none() && !is_covered(&k, &seen) {
+                                        seen.insert(k);
                                         out.push(s);
                                     }
                                 }
@@ -631,12 +656,11 @@ pub fn rules_with_custom(custom: &[CustomRule]) -> Vec<Rule> {
         r_builtin(
             "app_pip_uv",
             "app",
-            "Python pip / uv / Unity 缓存",
+            "Python pip / Unity 缓存",
             "suggest",
-            "Python 安装包缓存与 Unity 渲染/资产本地缓存，不影响当前项目与环境，需要时自动重建",
+            "Python pip 下载缓存与 Unity 本地资产缓存（已排除 uv 硬链接仓，避免删后未释放真实空间），需要时自动重建",
             vec![
                 r"%LOCALAPPDATA%\pip\cache".into(),
-                r"%LOCALAPPDATA%\uv\cache".into(),
                 r"%LOCALAPPDATA%\Unity\cache".into(),
                 r"%USERPROFILE%\AppData\LocalLow\Unity\Caches".into(),
             ],
@@ -656,21 +680,6 @@ pub fn rules_with_custom(custom: &[CustomRule]) -> Vec<Rule> {
             updater_dirs,
             Filter::All,
             4,
-            true,
-        ));
-    }
-
-    let extra_electron = discover_extra_electron_cache_dirs(&[]);
-    if !extra_electron.is_empty() {
-        list.push(r_builtin(
-            "app_generic_electron",
-            "app",
-            "其他桌面软件界面与着色器缓存",
-            "suggest",
-            "自动识别的第三方桌面应用网页/GPU 渲染缓存（Cache / Code Cache / GPUCache），不影响登录态与数据",
-            extra_electron,
-            Filter::All,
-            8,
             true,
         ));
     }
@@ -767,6 +776,28 @@ pub fn rules_with_custom(custom: &[CustomRule]) -> Vec<Rule> {
         });
     }
 
+    // 汇总内置与自定义规则已覆盖目录，避免通用 Electron 嗅探吞并用户手动维护的自定义规则或重复统计
+    let covered_prefixes: Vec<String> = list
+        .iter()
+        .flat_map(|r| r.patterns.iter())
+        .flat_map(|pat| expand(pat))
+        .filter_map(|p| strict_path_string(&p))
+        .collect();
+    let extra_electron = discover_extra_electron_cache_dirs(&covered_prefixes);
+    if !extra_electron.is_empty() {
+        list.push(r_builtin(
+            "app_generic_electron",
+            "app",
+            "其他桌面软件界面与着色器缓存",
+            "suggest",
+            "经 Electron/Chromium 结构核验的第三方桌面应用界面缓存（默认不自动勾选，按需清理）",
+            extra_electron,
+            Filter::All,
+            8,
+            false,
+        ));
+    }
+
     list
 }
 
@@ -810,6 +841,9 @@ fn expand_rule_paths(r: &Rule) -> Vec<PathBuf> {
                 continue;
             };
             if exec::forbidden_reason(&s).is_some() {
+                continue;
+            }
+            if is_protected_root_or_library(&s, false) {
                 continue;
             }
             if r.id == "sys_temp" && !is_safe_temp_dir(&p, &s) {
@@ -894,6 +928,13 @@ fn scan_big_files(
         return (hits, false);
     }
     let sync = SyncRootMatcher::current();
+    let installed_roots: Vec<String> = win::installed_apps()
+        .into_iter()
+        .filter_map(|a| {
+            let loc = a.location.trim().replace('/', "\\").trim_end_matches('\\').to_lowercase();
+            if loc.len() >= 4 { Some(loc) } else { None }
+        })
+        .collect();
     let min_bytes = min_mb * 1024 * 1024;
     let walker = walkdir::WalkDir::new(&hp)
         .max_depth(8)
@@ -907,11 +948,21 @@ fn scan_big_files(
             }
             if e.depth() > 0 && e.file_type().is_dir() {
                 let nm = e.file_name().to_string_lossy().to_ascii_lowercase();
+                // 跳过 AppData（内部含 Docker/WSL .vhdx、Programs 本体、浏览器配置、Telegram 密钥与缓存，由「深度清理」分层带锁处理）
+                if e.depth() == 1 && nm == "appdata" {
+                    return false;
+                }
                 if matches!(
                     nm.as_str(),
                     "node_modules" | ".git" | ".cargo" | ".rustup" | "packages" | "cachestorage" | "cleara"
                 ) {
                     return false;
+                }
+                if !installed_roots.is_empty() {
+                    let norm_dir = ep.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase();
+                    if installed_roots.iter().any(|r| crate::util::path_has_component_prefix(&norm_dir, r)) {
+                        return false;
+                    }
                 }
             }
             true
@@ -927,7 +978,10 @@ fn scan_big_files(
             continue;
         }
         let ep = entry.path();
-        if strict_path_string(ep).is_none() {
+        let Some(ep_str) = strict_path_string(ep) else {
+            continue;
+        };
+        if exec::forbidden_reason_clean_fast(&ep_str).is_some() {
             continue;
         }
         let Ok(md) = entry.metadata() else {
@@ -1405,6 +1459,14 @@ mod tests {
                 }
             }
         }
+        assert!(
+            validate_custom_pattern(r"%USERPROFILE%\*").is_err(),
+            "禁止 %USERPROFILE%\\* 展开波及桌面/文档/下载/AppData"
+        );
+        assert!(
+            validate_custom_pattern(r"%USERPROFILE%\AppData\*").is_err(),
+            "禁止 AppData\\* 直接通配整个 AppData"
+        );
     }
 
     #[test]

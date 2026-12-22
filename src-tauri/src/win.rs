@@ -1382,17 +1382,19 @@ pub fn uninstall_leftovers() -> (usize, Vec<String>) {
 
 fn lnk_dirs() -> Vec<PathBuf> {
     let mut v = Vec::new();
+    let elevated = is_elevated();
     if let Some(d) = dirs::desktop_dir() {
         v.push(d);
     } else if let Ok(up) = std::env::var("USERPROFILE") {
         v.push(PathBuf::from(up).join("Desktop"));
     }
-    v.push(PathBuf::from(r"C:\Users\Public\Desktop"));
+    if elevated {
+        v.push(PathBuf::from(r"C:\Users\Public\Desktop"));
+    }
     if let Ok(ad) = std::env::var("APPDATA") {
         v.push(PathBuf::from(ad).join(r"Microsoft\Windows\Start Menu\Programs"));
     }
-    let pd = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
-    v.push(PathBuf::from(pd).join(r"Microsoft\Windows\Start Menu\Programs"));
+    // 注意：C:\ProgramData\Microsoft\... 在 exec.rs 属于系统级硬保护区，不再扫入无效快捷方式清单避免出现永远清不掉的幽灵项
     v
 }
 
@@ -1462,6 +1464,13 @@ pub fn broken_shortcut_paths() -> Vec<(PathBuf, u64, String)> {
                 .map(|s| s.eq_ignore_ascii_case("lnk"))
                 != Some(true)
             {
+                continue;
+            }
+            if let Some(ps) = crate::util::strict_path_string(p) {
+                if crate::exec::forbidden_reason(&ps).is_some() {
+                    continue;
+                }
+            } else {
                 continue;
             }
             let Some(target) = resolve_lnk_com(p) else {
@@ -1612,11 +1621,16 @@ fn split_uninstall_command(raw: &str) -> Result<(String, String), String> {
     ) {
         return Err("该软件通过脚本方式卸载，为安全起见请前往 Windows「设置 → 应用」中卸载".into());
     }
-    let ep = Path::new(&exe);
+    let clean_exe = crate::util::validate_local_abs_path(&exe)
+        .map_err(|_| "该软件的卸载入口指向非本机路径或含异常跳转段，为安全起见请前往 Windows「设置 → 应用」中卸载".to_string())?;
+    let ep = Path::new(&clean_exe);
     if !ep.is_file() {
-        return Err(format!("找不到官方卸载程序：{}", exe));
+        return Err(format!("找不到官方卸载程序：{}", clean_exe));
     }
-    Ok((exe, args))
+    if has_reparse_ancestor_or_self(ep) {
+        return Err("卸载程序路径包含符号链接或目录联接，为安全起见请前往 Windows「设置 → 应用」中卸载".into());
+    }
+    Ok((clean_exe, args))
 }
 
 fn shell_open_url_or_runas(verb: &str, file: &str, params: &str) -> Result<(), String> {
@@ -1648,7 +1662,7 @@ pub fn launch_uninstaller(app_id: &str) -> Result<String, String> {
     let Some(rest) = app_id.strip_prefix("reg:") else {
         return Err("该软件不支持直接调起卸载，请在其所属平台或系统「设置 → 应用」中卸载".into());
     };
-    let mut found: Option<(String, String)> = None;
+    let mut found: Option<(String, String, bool)> = None;
     enum_uninstall_tagged(&mut |tag, sub, subkey_name| {
         if found.is_some() {
             return;
@@ -1656,12 +1670,12 @@ pub fn launch_uninstaller(app_id: &str) -> Result<String, String> {
         let cur_id = format!("{}:{}", tag, subkey_name);
         if cur_id == rest {
             let name = read_str(sub, "DisplayName").trim().to_string();
-            if let Some((cmd, _)) = resolve_uninstall_command(sub, subkey_name) {
-                found = Some((name, cmd));
+            if let Some((cmd, is_quiet)) = resolve_uninstall_command(sub, subkey_name) {
+                found = Some((name, cmd, is_quiet));
             }
         }
     });
-    let Some((name, raw_cmd)) = found else {
+    let Some((name, raw_cmd, is_quiet)) = found else {
         return Err("未在系统安装列表中找到该软件（可能已经卸载），请点击刷新".into());
     };
     let (exe, args) = split_uninstall_command(&raw_cmd)?;
@@ -1671,10 +1685,18 @@ pub fn launch_uninstaller(app_id: &str) -> Result<String, String> {
         cmd.raw_arg(&args);
     }
     match cmd.spawn() {
-        Ok(_) => Ok(format!("已启动「{}」的官方卸载向导，卸载完成后点击「刷新」更新列表。", name)),
+        Ok(_) => Ok(if is_quiet {
+            format!("已启动「{}」的静默官方卸载程序（可能无弹窗界面，请稍候点击「刷新」更新列表）。", name)
+        } else {
+            format!("已启动「{}」的官方卸载向导，卸载完成后点击「刷新」更新列表。", name)
+        }),
         Err(e) if e.raw_os_error() == Some(740) => {
             shell_open_url_or_runas("runas", &exe, &args)?;
-            Ok(format!("已通过管理员权限启动「{}」的官方卸载向导，完成后点击「刷新」。", name))
+            Ok(if is_quiet {
+                format!("已通过管理员权限启动「{}」的静默官方卸载程序（可能无弹窗界面，请稍候点击「刷新」）。", name)
+            } else {
+                format!("已通过管理员权限启动「{}」的官方卸载向导，完成后点击「刷新」。", name)
+            })
         }
         Err(e) => Err(format!("无法启动卸载程序：{e}")),
     }

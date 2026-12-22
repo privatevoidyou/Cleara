@@ -351,10 +351,12 @@ fn query_memory_commit_mb() -> (u64, u64, u64) {
 pub fn get_virtual_memory_info() -> VirtualMemoryInfo {
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
     let mut configured_entries: Vec<String> = Vec::new();
+    let mut paging_files_explicitly_set = false;
     let mut active_entries: Vec<String> = Vec::new();
     let mut pagefile_on_os_volume = false;
     if let Ok(mm) = hklm.open_subkey(MEM_MGMT_KEY) {
         if let Ok(list) = mm.get_value::<Vec<String>, _>("PagingFiles") {
+            paging_files_explicitly_set = true;
             configured_entries = list
                 .into_iter()
                 .map(|s| s.trim().to_string())
@@ -377,7 +379,8 @@ pub fn get_virtual_memory_info() -> VirtualMemoryInfo {
         .map(|v| v != 0)
         .unwrap_or(false);
 
-    let auto_managed = configured_entries.is_empty()
+    // 区分“未配置（系统默认自动）”与“已显式写入空列表（手动禁用分页文件）”，避免把禁用的虚拟内存误报成系统自动管理
+    let auto_managed = (!paging_files_explicitly_set && configured_entries.is_empty())
         || configured_entries
             .iter()
             .any(|s| s.to_ascii_lowercase().starts_with("?:\\"));
@@ -415,8 +418,11 @@ pub fn get_virtual_memory_info() -> VirtualMemoryInfo {
         }
     }
 
+    let has_non_c_active = active_entries
+        .iter()
+        .any(|s| !s.to_ascii_lowercase().starts_with("c:\\"));
     let pending_reboot = if auto_managed {
-        c_pagefile_bytes == 0 && !active_entries.is_empty()
+        (c_pagefile_bytes == 0 && !active_entries.is_empty()) || has_non_c_active
     } else {
         let mut cfg_drives: HashSet<String> = HashSet::new();
         let mut c_cfg_max_mb: Option<u64> = None;
@@ -526,8 +532,8 @@ pub fn configure_virtual_memory(mode: &str, target_drive: Option<&str>) -> Resul
             let entries = vec![r"?:\pagefile.sys".to_string()];
             key.set_value("PagingFiles", &entries)
                 .map_err(|e| format!("恢复自动管理失败：{e}"))?;
-            key.set_value("PagefileOnOsVolume", &1u32)
-                .map_err(|e| format!("恢复 PagefileOnOsVolume 失败：{e}"))?;
+            // 仅移除强制策略键（若不存在则忽略），避免在未开 BitLocker 的电脑上强制锁定 PagefileOnOsVolume=1
+            let _ = key.delete_value("PagefileOnOsVolume");
             crate::logger::info("virtual_memory restored to automatic management");
         }
         _ => return Err("不支持的虚拟内存配置模式".into()),

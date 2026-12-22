@@ -254,6 +254,7 @@ export function StartupView() {
                 ? parts.slice(Math.max(0, parts.length - 3), parts.length - 1).join(' / ')
                 : '';
             const catMeta = STARTUP_CAT_LABEL[it.category || 'app'] ?? STARTUP_CAT_LABEL.app;
+            const hasLocalPath = /^[a-zA-Z]:[\\/]/.test(exePath.trim());
             const friendlySummary = !it.targetExists
               ? `程序文件已不存在（${exeBase}），可放心关闭`
               : it.protected && it.protectedReason
@@ -298,7 +299,7 @@ export function StartupView() {
                   <div className="app-row-why">{friendlySummary}</div>
                 </div>
                 <div className="app-row-right horizontal">
-                  {exePath && it.targetExists ? (
+                  {hasLocalPath && it.targetExists ? (
                     <button
                       type="button"
                       className="mini-glass"
@@ -349,7 +350,7 @@ export function StartupView() {
           style={{ left: ctxMenu.left, top: ctxMenu.top }}
           onClick={(e) => e.stopPropagation()}
         >
-          {ctxMenu.item.exePath && ctxMenu.item.targetExists ? (
+          {/^[a-zA-Z]:[\\/]/.test((ctxMenu.item.exePath || '').trim()) && ctxMenu.item.targetExists ? (
             <button
               type="button"
               role="menuitem"

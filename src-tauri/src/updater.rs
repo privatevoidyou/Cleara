@@ -24,6 +24,7 @@ fn meta_client() -> Result<&'static reqwest::Client, String> {
                 .user_agent(format!("Cleara/{}", env!("CARGO_PKG_VERSION")))
                 .connect_timeout(Duration::from_secs(5))
                 .timeout(Duration::from_secs(9))
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .map_err(|e| format!("初始化更新检查客户端失败：{e}"))
         })
@@ -70,6 +71,23 @@ pub(crate) fn cleanup_old_executable_for_path(exe: &Path) {
     if let Ok(meta) = std::fs::symlink_metadata(&old) {
         if meta.file_type().is_file() {
             let _ = std::fs::remove_file(&old);
+        }
+    }
+    if let Some(dir) = exe.parent() {
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for ent in rd.flatten() {
+                let name = ent.file_name().to_string_lossy().to_ascii_lowercase();
+                if (name.starts_with(".cleara-upd-") && name.ends_with(".downloading"))
+                    || (name.starts_with(".cleara-probe-") && name.ends_with(".tmp"))
+                {
+                    let p = ent.path();
+                    if let Ok(md) = std::fs::symlink_metadata(&p) {
+                        if md.file_type().is_file() {
+                            let _ = std::fs::remove_file(&p);
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -199,13 +217,14 @@ fn is_allowed_download_url(url: &str, mirror_base: &str) -> bool {
     let Some(host) = u.host_str().map(|h| h.to_ascii_lowercase()) else {
         return false;
     };
-    if host == "github.com"
+    let path_low = u.path().to_ascii_lowercase();
+    if (host == "github.com" && path_low.starts_with("/privatevoidyou/cleara/"))
         || host == "objects.githubusercontent.com"
         || host == "release-assets.githubusercontent.com"
         || host == "github-releases.githubusercontent.com"
         || host.ends_with(".githubusercontent.com")
         || host == "asset.cnb.cool"
-        || (host == "cnb.cool" && u.path().to_ascii_lowercase().starts_with("/mitumao/cleara/"))
+        || (host == "cnb.cool" && path_low.starts_with("/mitumao/cleara/"))
     {
         return true;
     }
@@ -215,6 +234,75 @@ fn is_allowed_download_url(url: &str, mirror_base: &str) -> bool {
         }
     }
     false
+}
+
+fn is_allowed_meta_url(url: &str, mirror_base: &str) -> bool {
+    let Ok(u) = reqwest::Url::parse(url.trim()) else {
+        return false;
+    };
+    if u.scheme() != "https" || !u.username().is_empty() || u.password().is_some() {
+        return false;
+    }
+    let Some(host) = u.host_str().map(|h| h.to_ascii_lowercase()) else {
+        return false;
+    };
+    let path_low = u.path().to_ascii_lowercase();
+    if host == "api.github.com" && path_low.starts_with("/repos/privatevoidyou/cleara/") {
+        return true;
+    }
+    if host == "github.com" && path_low.starts_with("/privatevoidyou/cleara/") {
+        return true;
+    }
+    if let (Some(u_orig), Some(m_orig)) = (origin_of(url), origin_of(mirror_base)) {
+        if u_orig == m_orig {
+            return true;
+        }
+    }
+    false
+}
+
+async fn send_meta_get_checked(
+    client: &reqwest::Client,
+    initial_url: &str,
+    mirror_base: &str,
+    extra_header: Option<(&str, &str)>,
+) -> Result<reqwest::Response, String> {
+    const MAX_HOPS: usize = 3;
+    if !is_allowed_meta_url(initial_url, mirror_base) {
+        return Err("更新清单地址不在官方白名单内，已拦截".into());
+    }
+    let mut cur = reqwest::Url::parse(initial_url.trim())
+        .map_err(|_| "更新清单地址格式无效".to_string())?;
+    for hop in 0..=MAX_HOPS {
+        let mut req = client.get(cur.clone());
+        if let Some((hk, hv)) = extra_header {
+            req = req.header(hk, hv);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("连接更新服务器失败：{e}"))?;
+        if resp.status().is_redirection() {
+            if hop == MAX_HOPS {
+                return Err("更新清单重定向次数过多，已中止".into());
+            }
+            let loc = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| "更新服务器返回重定向但缺少目标地址".to_string())?;
+            let next = cur
+                .join(loc.trim())
+                .map_err(|_| "更新服务器返回了无效的重定向地址，已拦截".to_string())?;
+            if !is_allowed_meta_url(next.as_str(), mirror_base) {
+                return Err("更新清单发生不安全跳转（非 HTTPS 或跳离可信源），已自动拦截".into());
+            }
+            cur = next;
+            continue;
+        }
+        return Ok(resp);
+    }
+    Err("更新清单重定向次数过多，已中止".into())
 }
 
 /// 零依赖纯 Rust RFC 6234 SHA-256（供离线编译与下载包完整性强制校验）
@@ -642,27 +730,36 @@ async fn send_get_checked_redirects(
 async fn check_github(install_kind: &str) -> Result<UpdateCheckResult, String> {
     let client = meta_client()?;
     let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
-    let resp = client
-        .get(&url)
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-        .map_err(|e| format!("无法连接 GitHub：{e}"))?;
+    let resp = send_meta_get_checked(
+        client,
+        &url,
+        "",
+        Some(("Accept", "application/vnd.github+json")),
+    )
+    .await
+    .map_err(|e| format!("无法连接 GitHub：{e}"))?;
     if !resp.status().is_success() {
         return Err(format!("GitHub API 返回 HTTP {}", resp.status().as_u16()));
     }
     let bytes = read_bytes_capped(resp, MAX_META_BYTES).await?;
     let v: Value = serde_json::from_slice(&bytes).map_err(|e| format!("解析 GitHub Release 失败：{e}"))?;
     let (mut res, sha_url) = parse_github_release_json(&v, install_kind)?;
-    if let Some(su) = sha_url {
-        let dl = download_client()?;
-        let sr = send_get_checked_redirects(dl, &su, "").await?;
-        if !sr.status().is_success() {
-            return Err(format!("获取官方校验文件 SHA256SUMS.txt 失败（HTTP {}）", sr.status().as_u16()));
+    if res.has_update {
+        if let Some(su) = sha_url {
+            let dl = download_client()?;
+            let sr = tokio::time::timeout(
+                Duration::from_secs(10),
+                send_get_checked_redirects(dl, &su, ""),
+            )
+            .await
+            .map_err(|_| "获取官方校验文件 SHA256SUMS.txt 超时".to_string())??;
+            if !sr.status().is_success() {
+                return Err(format!("获取官方校验文件 SHA256SUMS.txt 失败（HTTP {}）", sr.status().as_u16()));
+            }
+            let sb = read_bytes_capped(sr, 64 * 1024).await?;
+            let txt = String::from_utf8_lossy(&sb);
+            res.sha256 = parse_sha256sums(&txt, &res.file_name);
         }
-        let sb = read_bytes_capped(sr, 64 * 1024).await?;
-        let txt = String::from_utf8_lossy(&sb);
-        res.sha256 = parse_sha256sums(&txt, &res.file_name);
     }
     if res.has_update && res.sha256.len() != 64 {
         return Err("检测到新版本，但未找到对应的官方 SHA-256 校验码，为确保安全已暂缓更新".into());
@@ -681,12 +778,14 @@ async fn check_cloudflare(
     }
     let client = meta_client()?;
     let url = format!("{clean}/releases/latest/latest.json");
-    let resp = client
-        .get(&url)
-        .header("Cache-Control", "no-cache")
-        .send()
-        .await
-        .map_err(|e| format!("无法连接加速镜像：{e}"))?;
+    let resp = send_meta_get_checked(
+        client,
+        &url,
+        &clean,
+        Some(("Cache-Control", "no-cache")),
+    )
+    .await
+    .map_err(|e| format!("无法连接加速镜像：{e}"))?;
     if !resp.status().is_success() {
         return Err(format!("加速镜像返回 HTTP {}", resp.status().as_u16()));
     }
@@ -806,15 +905,17 @@ fn sanitize_exe_filename(raw: &str, fallback: &str) -> String {
     }
 }
 
-/// 延迟约 1 秒拉起 NSIS 安装包，确保主程序与 WebView2 先平稳释放文件锁，避免弹出系统占用提示
+/// 延迟约 1 秒拉起 NSIS 安装包，使用完整 System32\cmd.exe 与 `start` 兼容 UAC 提权，避免主程序未释放文件锁
 fn spawn_setup_deferred(final_path: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let cmd_exe = PathBuf::from(&sys_root).join(r"System32\cmd.exe");
     let path_str = final_path.to_string_lossy();
-    if !path_str.contains('%') && !path_str.contains('"') {
-        let launched = std::process::Command::new("cmd.exe")
+    if cmd_exe.is_file() && !path_str.contains('%') && !path_str.contains('"') {
+        let launched = std::process::Command::new(&cmd_exe)
             .env("CLEARA_SETUP_EXE", final_path.as_os_str())
-            .args(["/d", "/c", "ping 127.0.0.1 -n 2 >nul & \"%CLEARA_SETUP_EXE%\""])
+            .args(["/d", "/c", "timeout /t 1 /nobreak >nul & start \"\" \"%CLEARA_SETUP_EXE%\""])
             .creation_flags(CREATE_NO_WINDOW)
             .spawn();
         if launched.is_ok() {
@@ -884,11 +985,10 @@ where
             .unwrap_or_else(std::env::temp_dir)
     };
 
-    let tmp_path = if in_place_target.is_some() {
-        dest_dir.join(format!(".cleara-upd-{}.downloading", crate::util::random_token_hex()))
-    } else {
-        dest_dir.join(format!("{safe_name}.downloading"))
-    };
+    if crate::util::has_reparse_ancestor_or_self(&dest_dir) {
+        return Err("更新目标目录包含重解析点，已中止下载".into());
+    }
+    let tmp_path = dest_dir.join(format!(".cleara-upd-{}.downloading", crate::util::random_token_hex()));
     let final_path = dest_dir.join(&safe_name);
 
     on_progress(UpdateProgress {
@@ -948,7 +1048,11 @@ where
         return Err("更新包体积异常（超过 64 MB 安全上限），已中止下载".into());
     }
 
-    let mut file = std::fs::File::create(&tmp_path).map_err(|e| format!("创建更新临时文件失败：{e}"))?;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)
+        .map_err(|e| format!("创建更新临时文件失败：{e}"))?;
     let mut hasher = Sha256::new();
     let mut downloaded: u64 = 0;
     let mut last_pct: u32 = 0;
@@ -1015,27 +1119,34 @@ where
 
     if let Some(ref cur_exe) = in_place_target {
         if swap_executable_in_place(cur_exe, &tmp_path).is_ok() {
-            on_progress(UpdateProgress {
-                phase: "ready".into(),
-                downloaded_bytes: downloaded,
-                total_bytes: total.max(downloaded),
-                percent: 100,
-            });
             let saved_str = cur_exe.to_string_lossy().to_string();
-            let relaunched = std::process::Command::new(cur_exe)
-                .arg("--updated")
-                .spawn()
-                .is_ok();
-            return Ok(UpdateApplyResult {
-                launched: relaunched,
-                should_exit: relaunched,
-                saved_path: saved_str,
-                message: if relaunched {
-                    "新版已通过 SHA-256 校验并完成原地升级，Cleara 正在自动重启…".into()
-                } else {
-                    "新版已通过 SHA-256 校验并原地替换成功，关闭后重新打开即为最新版。".into()
-                },
-            });
+            match std::process::Command::new(cur_exe).arg("--updated").spawn() {
+                Ok(_) => {
+                    on_progress(UpdateProgress {
+                        phase: "ready".into(),
+                        downloaded_bytes: downloaded,
+                        total_bytes: total.max(downloaded),
+                        percent: 100,
+                    });
+                    return Ok(UpdateApplyResult {
+                        launched: true,
+                        should_exit: true,
+                        saved_path: saved_str,
+                        message: "新版已通过 SHA-256 校验并完成原地升级，Cleara 正在自动重启…".into(),
+                    });
+                }
+                Err(spawn_err) => {
+                    // 新版无法拉起（例如被杀软拦截），立即把旧版备份回滚归位，绝不留下坏掉的 Cleara.exe
+                    let old_bak = old_backup_path(cur_exe);
+                    let failed_new = cur_exe.with_extension(format!("failed-{}.tmp", crate::util::random_token_hex()));
+                    let _ = std::fs::rename(cur_exe, &failed_new);
+                    if std::fs::rename(&old_bak, cur_exe).is_ok() {
+                        let _ = std::fs::remove_file(&failed_new);
+                        return Err(format!("新版程序未能启动（可能被杀软短暂拦截），已自动安全回滚到原版本：{spawn_err}"));
+                    }
+                    return Err(format!("新版程序未能启动且回滚受阻（备份位于 {}）：{spawn_err}", old_bak.display()));
+                }
+            }
         }
         // 若原地重命名受阻（如杀软占用），平滑回退到用户下载目录保存
         let fallback_dir = dirs::download_dir().unwrap_or_else(std::env::temp_dir);
@@ -1242,6 +1353,22 @@ mod tests {
             DEFAULT_CLOUDFLARE_MIRROR
         )
         .is_err());
+        assert!(!is_allowed_download_url(
+            "https://github.com/other-user/evil-repo/releases/download/v1.0.0/bad.exe",
+            DEFAULT_CLOUDFLARE_MIRROR
+        ));
+        assert!(is_allowed_meta_url(
+            "https://api.github.com/repos/privatevoidyou/Cleara/releases/latest",
+            DEFAULT_CLOUDFLARE_MIRROR
+        ));
+        assert!(!is_allowed_meta_url(
+            "http://cleara-app.pages.dev/releases/latest/latest.json",
+            DEFAULT_CLOUDFLARE_MIRROR
+        ));
+        assert!(!is_allowed_meta_url(
+            "https://evil.example/latest.json",
+            DEFAULT_CLOUDFLARE_MIRROR
+        ));
 
         let tmp = std::env::temp_dir().join(format!(
             "cleara-kind-test-{}",

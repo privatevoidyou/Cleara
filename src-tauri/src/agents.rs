@@ -753,6 +753,7 @@ pub fn parse_agy_models_output(stdout: &str) -> AgyCatalog {
 
 fn run_cli_capture_timeout(bin: &Path, args: &[&str], timeout: Duration) -> Option<String> {
     use std::io::Read;
+    use std::os::windows::io::AsRawHandle;
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -760,14 +761,19 @@ fn run_cli_capture_timeout(bin: &Path, args: &[&str], timeout: Duration) -> Opti
     if !is_safe_cli_path(bin) {
         return None;
     }
+    let work_dir = crate::util::private_run_dir().unwrap_or_else(|_| std::env::temp_dir());
     let mut child = Command::new(bin)
         .args(args)
+        .current_dir(&work_dir)
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .ok()?;
+    let job = crate::chat::KillOnCloseJob::create_and_assign(child.as_raw_handle() as *mut std::ffi::c_void);
     let out_handle = child.stdout.take().map(|mut r| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
@@ -791,6 +797,9 @@ fn run_cli_capture_timeout(bin: &Path, args: &[&str], timeout: Duration) -> Opti
             Ok(Some(st)) => break Some(st),
             Ok(None) => {
                 if Instant::now() >= deadline {
+                    if let Some(ref j) = job {
+                        j.terminate_all();
+                    }
                     let _ = child.kill();
                     let _ = child.wait();
                     break None;
@@ -798,12 +807,18 @@ fn run_cli_capture_timeout(bin: &Path, args: &[&str], timeout: Duration) -> Opti
                 std::thread::sleep(Duration::from_millis(40));
             }
             Err(_) => {
+                if let Some(ref j) = job {
+                    j.terminate_all();
+                }
                 let _ = child.kill();
                 let _ = child.wait();
                 break None;
             }
         }
     }?;
+    if let Some(ref j) = job {
+        j.terminate_all();
+    }
 
     let raw = out_handle
         .and_then(|h| h.join().ok())
@@ -811,7 +826,7 @@ fn run_cli_capture_timeout(bin: &Path, args: &[&str], timeout: Duration) -> Opti
     if !status.success() && raw.is_empty() {
         return None;
     }
-    Some(String::from_utf8_lossy(&raw).to_string())
+    Some(crate::util::decode_windows_bytes(&raw))
 }
 
 pub fn get_agy_catalog(bin: &Path, force_refresh: bool) -> AgyCatalog {

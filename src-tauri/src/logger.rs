@@ -24,36 +24,130 @@ pub fn log_dir_string() -> String {
     log_dir().to_string_lossy().to_string()
 }
 
+fn is_secret_token_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'+' | b'/' | b'=')
+}
+
 fn scrub_secrets(raw: &str) -> String {
-    let mut s: String = raw
+    let s: String = raw
         .chars()
         .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
         .take(MAX_LINE_CHARS)
         .collect();
-    // 屏蔽常见 Bearer Token / sk- 密钥，绝不写入本地日志
+    // 屏蔽 Bearer Token / sk- 密钥 / api_key / apikey / x-api-key（兼容 JSON 引号、URL 查询串与请求头）
     let low = s.to_ascii_lowercase();
-    if low.contains("bearer ") || low.contains("sk-") || low.contains("api_key") || low.contains("apikey") {
-        let mut words: Vec<String> = Vec::new();
-        let mut hide_next = false;
-        for w in s.split_whitespace() {
-            let wl = w.to_ascii_lowercase();
-            if hide_next {
-                words.push("[REDACTED]".into());
-                hide_next = false;
+    if !low.contains("bearer")
+        && !low.contains("sk-")
+        && !low.contains("api_key")
+        && !low.contains("apikey")
+        && !low.contains("x-api-key")
+        && !low.contains("access_token")
+    {
+        return s;
+    }
+    let bytes = s.as_bytes();
+    let low_bytes = low.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0usize;
+    const KV_KEYS: &[&[u8]] = &[b"api_key", b"apikey", b"x-api-key", b"access_token"];
+
+    while i < len {
+        // 1) Bearer <token>（允许前面带引号或冒号）
+        if i + 7 <= len && &low_bytes[i..i + 6] == b"bearer" && (bytes[i + 6] == b' ' || bytes[i + 6] == b'\t') {
+            let prev_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+            if prev_ok {
+                out.push_str(&s[i..i + 6]);
+                i += 6;
+                while i < len && (bytes[i] == b' ' || bytes[i] == b'\t') {
+                    out.push(bytes[i] as char);
+                    i += 1;
+                }
+                let start_tok = i;
+                while i < len && is_secret_token_char(bytes[i]) {
+                    i += 1;
+                }
+                if i > start_tok {
+                    out.push_str("[REDACTED]");
+                }
                 continue;
             }
-            if wl == "bearer" {
-                words.push(w.to_string());
-                hide_next = true;
-            } else if wl.starts_with("sk-") && w.len() >= 10 {
-                words.push("sk-[REDACTED]".into());
-            } else {
-                words.push(w.to_string());
+        }
+        // 2) sk-<8+ chars>（兼容 JSON 引号、URL 参数等任意边界）
+        if i + 10 <= len && &low_bytes[i..i + 3] == b"sk-" {
+            let prev_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+            if prev_ok {
+                let mut end = i + 3;
+                while end < len && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'-' | b'_')) {
+                    end += 1;
+                }
+                if end - i >= 10 {
+                    out.push_str("sk-[REDACTED]");
+                    i = end;
+                    continue;
+                }
             }
         }
-        s = words.join(" ");
+        // 3) api_key / apikey / x-api-key / access_token 后接 = 或 :（含可选引号与空白）
+        let mut matched_kv = false;
+        for key in KV_KEYS {
+            let kl = key.len();
+            if i + kl < len && &low_bytes[i..i + kl] == *key {
+                let prev_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+                if !prev_ok {
+                    continue;
+                }
+                let mut j = i + kl;
+                // 跳过 JSON 闭合引号及分隔符前的空白
+                while j < len && matches!(bytes[j], b'"' | b'\'' | b' ' | b'\t') {
+                    j += 1;
+                }
+                if j < len && (bytes[j] == b'=' || bytes[j] == b':') {
+                    j += 1;
+                    while j < len && matches!(bytes[j], b' ' | b'\t') {
+                        j += 1;
+                    }
+                    let quote = if j < len && (bytes[j] == b'"' || bytes[j] == b'\'') {
+                        let q = bytes[j];
+                        j += 1;
+                        Some(q)
+                    } else {
+                        None
+                    };
+                    let val_start = j;
+                    if let Some(q) = quote {
+                        while j < len && bytes[j] != q {
+                            j += 1;
+                        }
+                    } else {
+                        while j < len && is_secret_token_char(bytes[j]) {
+                            j += 1;
+                        }
+                    }
+                    if j > val_start {
+                        out.push_str(&s[i..val_start]);
+                        out.push_str("[REDACTED]");
+                        if let Some(q) = quote {
+                            if j < len && bytes[j] == q {
+                                out.push(q as char);
+                                j += 1;
+                            }
+                        }
+                        i = j;
+                        matched_kv = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if matched_kv {
+            continue;
+        }
+        let step = s[i..].chars().next().map_or(1, char::len_utf8);
+        out.push_str(&s[i..i + step]);
+        i += step;
     }
-    s
+    out
 }
 
 fn rotate_if_needed(p: &Path) {
@@ -132,5 +226,11 @@ mod tests {
         assert!(a.contains("[REDACTED]"));
         let b = scrub_secrets("error with sk-1234567890abcdef key");
         assert!(!b.contains("1234567890abcdef"));
+        let c = scrub_secrets(r#"{"Authorization":"Bearer tok_abc_999","api_key":"secret_val_42","key":"sk-abcdef12345678"}"#);
+        assert!(!c.contains("tok_abc_999"), "JSON 引号里的 Bearer 必须脱敏: {c}");
+        assert!(!c.contains("secret_val_42"), "JSON 里的 api_key 必须脱敏: {c}");
+        assert!(!c.contains("abcdef12345678"), "JSON 引号里的 sk- 密钥必须脱敏: {c}");
+        let d = scrub_secrets("https://example.com/v1?apikey=my_secret_token_99&ok=1");
+        assert!(!d.contains("my_secret_token_99"), "URL 查询串里的 apikey 必须脱敏: {d}");
     }
 }

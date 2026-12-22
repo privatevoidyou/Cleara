@@ -129,6 +129,30 @@ function renderMarkdown(text: string) {
       continue;
     }
 
+    // 围栏代码块（支持 ```lang ... ```；流式期间自动隐藏 cleaner-proposals / cleaner-uninstall 原始 JSON 块）
+    if (trimmed.startsWith('```')) {
+      const lang = trimmed.slice(3).trim().toLowerCase();
+      const isHiddenBlock = lang.startsWith('cleaner-proposals') || lang.startsWith('cleaner-uninstall');
+      i++;
+      const codeLines: string[] = [];
+      while (i < lines.length && !lines[i].trim().startsWith('```')) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length && lines[i].trim().startsWith('```')) {
+        i++;
+      }
+      if (!isHiddenBlock && codeLines.length > 0) {
+        nodes.push(
+          <pre className="msg-pre" key={`pre_${i}`}>
+            {lang ? <span className="msg-pre-lang">{lang}</span> : null}
+            <code>{codeLines.join('\n')}</code>
+          </pre>,
+        );
+      }
+      continue;
+    }
+
     if (trimmed.includes('|') && i + 1 < lines.length && isTableDivider(lines[i + 1])) {
       const headers = splitTableRow(trimmed);
       i += 2;
@@ -210,6 +234,7 @@ function renderMarkdown(text: string) {
       const t = lines[i].trim();
       if (
         !t ||
+        t.startsWith('```') ||
         /^#{1,4}\s+/.test(t) ||
         /^[-*•]\s+/.test(t) ||
         /^\d+\.\s+/.test(t) ||
@@ -379,6 +404,8 @@ interface ChatMessageItemProps {
   onExtract: (msgId: string) => void;
   onJumpAgent: () => void;
   onJumpApps: () => void;
+  onCopy: (content: string) => void;
+  onRetry?: () => void;
 }
 
 const ChatMessageItem = memo(function ChatMessageItem({
@@ -398,6 +425,8 @@ const ChatMessageItem = memo(function ChatMessageItem({
   onExtract,
   onJumpAgent,
   onJumpApps,
+  onCopy,
+  onRetry,
 }: ChatMessageItemProps) {
   const uniqueTools = m.tools ? Array.from(new Set(m.tools)) : [];
   const props = m.proposals ?? [];
@@ -544,8 +573,8 @@ const ChatMessageItem = memo(function ChatMessageItem({
           </div>
           <button type="button" className="proposal-link ready" onClick={onJumpAgent}>
             <span>
-              查看左侧「AI 推荐」（本轮推荐 {props.length} 项
-              {propTotalMb > 0 ? ` · ${fmtSize(propTotalMb)}` : ''}）
+              查看「AI 推荐」· {props.length} 项
+              {propTotalMb > 0 ? `（${fmtSize(propTotalMb)}）` : ''}
             </span>
             <Icon name="chev" className="rot-r" />
           </button>
@@ -583,6 +612,28 @@ const ChatMessageItem = memo(function ChatMessageItem({
           ) : null}
         </>
       ) : null}
+      {m.id !== 'welcome' && !m.streaming && m.content.trim() ? (
+        <div className="msg-acts">
+          <button
+            type="button"
+            className="msg-act-btn"
+            onClick={() => onCopy(m.content)}
+            title="复制消息内容"
+          >
+            复制
+          </button>
+          {onRetry && !sending ? (
+            <button
+              type="button"
+              className="msg-act-btn retry"
+              onClick={onRetry}
+              title="使用原提问重新生成"
+            >
+              重试
+            </button>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 });
@@ -606,6 +657,7 @@ export function ChatPanel() {
     setCat,
     showSettings,
     toast_,
+    chatCollapsed,
   } = useStore(
     useShallow((s) => ({
       chat: s.chat,
@@ -625,6 +677,7 @@ export function ChatPanel() {
       setCat: s.setCat,
       showSettings: s.showSettings,
       toast_: s.toast_,
+      chatCollapsed: s.chatCollapsed,
     })),
   );
   const [text, setText] = useState('');
@@ -687,6 +740,22 @@ export function ChatPanel() {
   const fileRef = useRef<HTMLInputElement>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const nearBottomRef = useRef(true);
+  const prevScrollTopRef = useRef(0);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+
+  const onCopyMsg = useCallback(
+    (content: string) => {
+      if (!navigator.clipboard) {
+        toast_('当前环境暂不支持自动复制');
+        return;
+      }
+      navigator.clipboard
+        .writeText(content)
+        .then(() => toast_('已复制到剪贴板'))
+        .catch(() => toast_('复制失败'));
+    },
+    [toast_],
+  );
 
   useEffect(() => {
     if (!previewImg) return;
@@ -749,16 +818,21 @@ export function ChatPanel() {
         document.documentElement.style.setProperty('--chat-w', '0px');
         return;
       }
-      const maxW = Math.min(580, Math.max(280, window.innerWidth - 580));
+      const maxW =
+        window.innerWidth <= 1120
+          ? Math.min(310, Math.max(260, window.innerWidth - 620))
+          : Math.min(580, Math.max(280, window.innerWidth - 580));
+      let preferred = window.innerWidth <= 1120 ? 290 : 376;
       try {
         const saved = Number(window.localStorage.getItem('cleaner.chatWidth'));
-        if (Number.isFinite(saved) && saved >= 280) {
-          const clamped = Math.round(Math.min(maxW, Math.max(280, saved)));
-          document.documentElement.style.setProperty('--chat-w', `${clamped}px`);
+        if (Number.isFinite(saved) && saved >= 260) {
+          preferred = saved;
         }
       } catch {
         /* ignore */
       }
+      const clamped = Math.round(Math.min(maxW, Math.max(260, preferred)));
+      document.documentElement.style.setProperty('--chat-w', `${clamped}px`);
     };
     applyClamped();
     window.addEventListener('resize', applyClamped);
@@ -778,6 +852,7 @@ export function ChatPanel() {
   const startResize = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
     dragCleanupRef.current?.();
+    window.dispatchEvent(new Event('cleara:chat-drag-start'));
     const startX = e.clientX;
     const aside = e.currentTarget.parentElement as HTMLElement | null;
     const startW = aside ? aside.getBoundingClientRect().width : 376;
@@ -786,21 +861,24 @@ export function ChatPanel() {
     const onMove = (ev: PointerEvent) => {
       const maxW = Math.min(580, Math.max(280, window.innerWidth - 580));
       lastRawW = startW + (startX - ev.clientX);
-      if (lastRawW < 220) {
-        // 磁吸折叠过渡区：给用户清晰的即将收起阻尼手感
-        const visualW = Math.round(Math.max(128, lastRawW * 0.85));
+      if (lastRawW < 280) {
+        // 连续阻尼磁吸区（280px 往下平滑压缩，消除 220px 处突跳断层）
+        const visualW = Math.round(Math.max(140, 280 - (280 - lastRawW) * 0.65));
         document.documentElement.style.setProperty('--chat-w', `${visualW}px`);
       } else {
-        const next = Math.round(Math.min(maxW, Math.max(280, lastRawW)));
+        const next = Math.round(Math.min(maxW, lastRawW));
         document.documentElement.style.setProperty('--chat-w', `${next}px`);
       }
     };
-    const finish = () => {
+    const cleanupOnly = () => {
       setDragging(false);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', finish);
       window.removeEventListener('pointercancel', finish);
       dragCleanupRef.current = null;
+    };
+    const finish = () => {
+      cleanupOnly();
       if (lastRawW < 220) {
         useStore.getState().setChatCollapsed(true);
         return;
@@ -814,7 +892,7 @@ export function ChatPanel() {
         /* ignore */
       }
     };
-    dragCleanupRef.current = finish;
+    dragCleanupRef.current = cleanupOnly;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', finish);
     window.addEventListener('pointercancel', finish);
@@ -834,18 +912,42 @@ export function ChatPanel() {
   const handleScroll = () => {
     const el = msgsRef.current;
     if (!el) return;
-    nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    // 用户主动向上滚动时立即解除底部吸附，绝不在流式输出期间抢夺滚轮
+    if (el.scrollTop < prevScrollTopRef.current - 4 && dist > 20) {
+      nearBottomRef.current = false;
+    } else if (dist < 36) {
+      nearBottomRef.current = true;
+    }
+    prevScrollTopRef.current = el.scrollTop;
+    const shouldShow = dist > 110;
+    setShowScrollBottom((prev) => (prev === shouldShow ? prev : shouldShow));
   };
 
-  const lastLen = chat[chat.length - 1]?.content.length ?? 0;
+  const scrollToBottom = useCallback(() => {
+    nearBottomRef.current = true;
+    setShowScrollBottom(false);
+    end.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, []);
+
+  const lastMsg = chat[chat.length - 1];
+  const lastLen = lastMsg?.content.length ?? 0;
+  const lastCardSig = `${lastMsg?.proposals?.length ?? 0}:${lastMsg?.uninstallProposals?.length ?? 0}:${lastMsg?.extractNote ?? ''}`;
   useEffect(() => {
     if (nearBottomRef.current) {
       end.current?.scrollIntoView({ behavior: sending ? 'auto' : 'smooth', block: 'end' });
     }
-  }, [chat.length, lastLen, sending]);
+  }, [chat.length, lastLen, lastCardSig, sending]);
 
   const active = resolveActiveProvider(settings, agents);
   const supportsImages = providerSupportsImages(active);
+
+  useEffect(() => {
+    if (!supportsImages && images.length > 0) {
+      setImages([]);
+      toast_('已切换至不支持识图的 AI 来源，待发送截图已自动移除');
+    }
+  }, [supportsImages, images.length, toast_]);
   const {
     models: pickerModels,
     presets: pickerPresets,
@@ -869,12 +971,18 @@ export function ChatPanel() {
         ? active.label
         : '未连接';
 
-  const canSend = !sending && (text.trim().length > 0 || images.length > 0);
+  const canSend = !sending && active.connected && (text.trim().length > 0 || images.length > 0);
 
   const send = () => {
+    if (!active.connected) {
+      toast_('请先接入本机 AI 工具或配置云端模型');
+      showSettings(true, 'agent');
+      return;
+    }
     const t = text.trim();
     if ((!t && images.length === 0) || sending) return;
     nearBottomRef.current = true;
+    setShowScrollBottom(false);
     const pending = images;
     setText('');
     setImages([]);
@@ -908,7 +1016,12 @@ export function ChatPanel() {
   };
 
   return (
-    <aside className={`chat ${dragging ? 'resizing' : ''}`} aria-label="AI 清理顾问">
+    <aside
+      className={`chat ${dragging ? 'resizing' : ''}`}
+      aria-label="AI 清理顾问"
+      aria-hidden={chatCollapsed}
+      inert={chatCollapsed ? true : undefined}
+    >
       <div
         className="chat-resizer"
         onPointerDown={startResize}
@@ -987,6 +1100,7 @@ export function ChatPanel() {
         ) : null}
       </div>
 
+      <div className="msgs-wrap">
       <div className="msgs" ref={msgsRef} onScroll={handleScroll}>
         {isWelcomeOnly ? (
           <div className="ai-welcome-stage">
@@ -998,17 +1112,33 @@ export function ChatPanel() {
               <p>
                 帮你看懂陌生目录、定位 C 盘暴涨原因或筛查可卸载软件。绝不自动删改任何文件，所有建议由你核对后决定。
               </p>
+              {!active.connected ? (
+                <button
+                  type="button"
+                  className="ai-connect-cta"
+                  onClick={() => showSettings(true, 'agent')}
+                >
+                  <Icon name="spark" />
+                  <span>接入本机 AI 或配置云模型 →</span>
+                </button>
+              ) : null}
             </div>
             <div className="ai-starter-grid">
               {CHIPS.map((c) => (
                 <button
                   key={c.label}
                   type="button"
-                  className="ai-starter-card glow-card"
-                  disabled={sending || !active.connected}
+                  className={`ai-starter-card glow-card ${!active.connected ? 'needs-setup' : ''}`}
+                  disabled={sending}
                   onPointerMove={(e) => applyPointerGlow(e.currentTarget, e.clientX, e.clientY)}
                   onClick={() => {
+                    if (!active.connected) {
+                      toast_('请先接入本机 AI 或配置云端模型');
+                      showSettings(true, 'agent');
+                      return;
+                    }
                     nearBottomRef.current = true;
+                    setShowScrollBottom(false);
                     void sendChat(c.prompt);
                   }}
                 >
@@ -1017,36 +1147,66 @@ export function ChatPanel() {
                   </span>
                   <div className="ai-starter-copy">
                     <b>{c.label}</b>
-                    <span>{c.sub}</span>
+                    <span>{active.connected ? c.sub : '点击去配置 AI 后即可使用'}</span>
                   </div>
                 </button>
               ))}
             </div>
           </div>
         ) : (
-          chat.map((m) => (
-            <ChatMessageItem
-              key={m.id}
-              m={m}
-              activeTool={m.streaming ? activeTool : null}
-              activeStatus={m.streaming ? activeStatus : null}
-              connected={active.connected}
-              sending={sending}
-              isExtracting={extractingMsgId === m.id}
-              extractDisabled={!!extractingMsgId}
-              confirmUninstKey={confirmUninstKey}
-              busyUninstKey={busyUninstKey}
-              launchedUninst={launchedUninst}
-              onPreviewImg={setPreviewImg}
-              onConfirmUninstKey={setConfirmUninstKey}
-              onLaunchUninstall={launchSuggestedUninstall}
-              onExtract={extractProposalsForMessage}
-              onJumpAgent={onJumpAgent}
-              onJumpApps={onJumpApps}
-            />
-          ))
+          chat.map((m, idx) => {
+            const prevUser =
+              m.role === 'ai' && idx > 0 && chat[idx - 1]?.role === 'me' ? chat[idx - 1] : null;
+            const canRetryMsg =
+              m.role === 'ai' &&
+              !m.streaming &&
+              !!prevUser &&
+              (Boolean(m.error) || m.content.includes('已停止生成'));
+            return (
+              <ChatMessageItem
+                key={m.id}
+                m={m}
+                activeTool={m.streaming ? activeTool : null}
+                activeStatus={m.streaming ? activeStatus : null}
+                connected={active.connected}
+                sending={sending}
+                isExtracting={extractingMsgId === m.id}
+                extractDisabled={!!extractingMsgId}
+                confirmUninstKey={confirmUninstKey}
+                busyUninstKey={busyUninstKey}
+                launchedUninst={launchedUninst}
+                onPreviewImg={setPreviewImg}
+                onConfirmUninstKey={setConfirmUninstKey}
+                onLaunchUninstall={launchSuggestedUninstall}
+                onExtract={extractProposalsForMessage}
+                onJumpAgent={onJumpAgent}
+                onJumpApps={onJumpApps}
+                onCopy={onCopyMsg}
+                onRetry={
+                  canRetryMsg && prevUser
+                    ? () => {
+                        nearBottomRef.current = true;
+                        setShowScrollBottom(false);
+                        void sendChat(prevUser.content, prevUser.images ?? []);
+                      }
+                    : undefined
+                }
+              />
+            );
+          })
         )}
         <div ref={end} />
+      </div>
+      {!isWelcomeOnly && showScrollBottom ? (
+        <button
+          type="button"
+          className="chat-scroll-bottom-btn"
+          onClick={scrollToBottom}
+          title="回到底部最新回复"
+        >
+          回到底部 ↓
+        </button>
+      ) : null}
       </div>
 
       <div className="chat-foot">

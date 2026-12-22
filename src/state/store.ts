@@ -630,6 +630,8 @@ let planSeq = 0;
 let cleanSeq = 0;
 let modelsSeq = 0;
 let themeSeq = 0;
+let modelPrefSeq = 0;
+let effortPrefSeq = 0;
 let chatSeq = 0;
 let extractSeq = 0;
 let cleaningLock = false;
@@ -699,7 +701,7 @@ export const useStore = create<State>((set, get) => ({
   cleanItemStats: {},
   lastClean: null,
   isElevated: false,
-  appVersion: '0.7.2',
+  appVersion: '0.7.3',
   updateInfo: null,
   checkingUpdate: false,
   applyingUpdate: false,
@@ -716,7 +718,7 @@ export const useStore = create<State>((set, get) => ({
         api.getSettings(),
         api.disks().catch(() => [] as DiskInfo[]),
         api.isElevated().catch(() => false),
-        api.getAppMeta().catch(() => ({ version: '0.7.2', justUpdated: false, installKind: 'portable' })),
+        api.getAppMeta().catch(() => ({ version: '0.7.3', justUpdated: false, installKind: 'portable' })),
       ]);
       const theme = normalizeTheme(settings.theme);
       applySkinToRoot(theme);
@@ -732,7 +734,7 @@ export const useStore = create<State>((set, get) => ({
         theme,
         disks,
         isElevated,
-        appVersion: appMeta.version || '0.7.2',
+        appVersion: appMeta.version || '0.7.3',
         lastUpdateCheckAt: settings.lastUpdateCheckAt ?? 0,
       });
       if (appMeta.justUpdated) {
@@ -741,6 +743,28 @@ export const useStore = create<State>((set, get) => ({
     } catch (e) {
       api.log(`init failed: ${String(e)}`);
       applySkinToRoot('frost-light');
+      set({
+        settings: {
+          mode: 'auto',
+          baseUrl: '',
+          apiKey: '',
+          hasApiKey: false,
+          apiKeyHint: '',
+          model: '',
+          reasoningEffort: '',
+          deleteMode: 'permanent',
+          theme: 'frost-light',
+          redactPaths: true,
+          scanBigFiles: true,
+          minimizeToTray: true,
+          updateMirrorUrl: '',
+          autoCheckUpdates: true,
+          lastUpdateCheckAt: 0,
+          whitelist: [],
+          customRules: [],
+        },
+        theme: 'frost-light',
+      });
       get().toast_('初始化配置失败，已使用默认设置');
     }
     api
@@ -887,10 +911,11 @@ export const useStore = create<State>((set, get) => ({
       const finalScan = recalcScanTotals(scan);
       const nowCat = get().cat;
       const nextCat: NavSection = TOOL_CATS.has(nowCat) ? nowCat : 'sys';
+      const curScene = get().scene;
       set({
         scan: finalScan,
         scanning: false,
-        scene: 'result',
+        scene: curScene === 'settings' ? 'settings' : 'result',
         checked: defaultChecked(finalScan),
         open: {},
         cat: nextCat,
@@ -899,7 +924,12 @@ export const useStore = create<State>((set, get) => ({
     } catch (e) {
       if (myScanSeq !== scanSeq) return;
       api.log(`scan failed: ${String(e)}`);
-      set({ scanning: false, error: String(e), scene: get().scan ? 'result' : 'idle' });
+      const curScene = get().scene;
+      set({
+        scanning: false,
+        error: String(e),
+        scene: curScene === 'settings' ? 'settings' : get().scan ? 'result' : 'idle',
+      });
     }
   },
 
@@ -1322,15 +1352,22 @@ export const useStore = create<State>((set, get) => ({
     const cur = get().plan;
     if (!cur || !cur.planId || get().planning || get().cleaning) return;
     if (cur.deleteMode === mode) return;
+    const mySeq = ++planSeq;
+    set({ planning: true, error: null });
     try {
       const updated = await api.setPlanDeleteMode(cur.planId, mode);
-      set({ plan: updated });
+      if (mySeq !== planSeq || !get().sheet) {
+        if (mySeq === planSeq) set({ planning: false });
+        return;
+      }
+      set({ plan: updated, planning: false });
       get().toast_(
         mode === 'recycle'
-          ? '已切换为「移入回收站」（删除后可随时还原）'
-          : '已切换为「彻底删除」（立即释放磁盘空间）',
+          ? '已切为「移入回收站」（仅本次生效，删后可随时还原）'
+          : '已切为「彻底删除」（仅本次生效，立即释放磁盘空间）',
       );
     } catch (e) {
+      if (mySeq === planSeq) set({ planning: false });
       get().toast_(`切换清理方式失败：${String(e)}`);
     }
   },
@@ -1912,7 +1949,7 @@ export const useStore = create<State>((set, get) => ({
         let nextCat = st.cat;
         let nextLastClean = st.lastClean;
 
-        if (r.updatedScan) {
+        if (r.updatedScan && !st.scanning && !st.cleaning) {
           const prevAgentCat = st.scan?.categories.find((c) => c.id === 'agent');
           const fresh: ScanResult = { ...r.updatedScan, categories: [...r.updatedScan.categories] };
           if (prevAgentCat && prevAgentCat.items.length > 0) {
@@ -1934,7 +1971,7 @@ export const useStore = create<State>((set, get) => ({
           }
           nextChecked = freshChecked;
           nextLastClean = null;
-          if (nextScene === 'idle' || nextScene === 'scan') nextScene = 'result';
+          if (nextScene === 'idle') nextScene = 'result';
           if (!TOOL_CATS.has(nextCat) && nextCat !== 'agent') {
             nextCat = 'sys';
           }
@@ -1950,9 +1987,25 @@ export const useStore = create<State>((set, get) => ({
           unread = nextCat === 'agent' ? 0 : unread + merged.addedCount;
         }
 
+        const nextDeepScan =
+          !st.deepScanning && !st.cleaning && r.updatedDeepScan ? r.updatedDeepScan : st.deepScan;
+        let nextDeepChecked = st.deepChecked;
+        let nextDeepUnlocked = st.deepUnlocked;
+        if (nextDeepScan !== st.deepScan && nextDeepScan) {
+          const validIds = new Set(nextDeepScan.items.map((it) => it.id));
+          nextDeepChecked = Object.fromEntries(
+            Object.entries(st.deepChecked).filter(([k]) => validIds.has(k)),
+          );
+          nextDeepUnlocked = Object.fromEntries(
+            Object.entries(st.deepUnlocked).filter(([k]) => validIds.has(k)),
+          );
+        }
+
         return {
           scan: nextScan,
-          deepScan: r.updatedDeepScan ?? st.deepScan,
+          deepScan: nextDeepScan,
+          deepChecked: nextDeepChecked,
+          deepUnlocked: nextDeepUnlocked,
           checked: nextChecked,
           scene: nextScene,
           cat: nextCat,
@@ -2001,7 +2054,9 @@ export const useStore = create<State>((set, get) => ({
                   ? m.content
                     ? `${m.content}\n\n（已停止生成）`
                     : '已停止生成。'
-                  : `出错了：${errText}`,
+                  : m.content
+                    ? `${m.content}\n\n（生成中断：${errText}）`
+                    : `出错了：${errText}`,
                 error: !cancelled,
                 streaming: false,
               }
@@ -2139,13 +2194,13 @@ export const useStore = create<State>((set, get) => ({
     const s = get().settings;
     if (s) {
       set({ settings: { ...s, theme: t } });
-      api
-        .patchUiPrefs({ theme: t })
-        .then((fresh) => {
-          if (mySeq !== themeSeq) return;
-          set({ settings: { ...fresh, theme: normalizeTheme(fresh.theme) } });
-        })
-        .catch(() => {});
+      try {
+        const fresh = await api.patchUiPrefs({ theme: t });
+        if (mySeq !== themeSeq) return;
+        set({ settings: { ...fresh, theme: normalizeTheme(fresh.theme) } });
+      } catch {
+        /* ignore */
+      }
     }
   },
 
@@ -2195,6 +2250,8 @@ export const useStore = create<State>((set, get) => ({
   async setModel(id) {
     const s = get().settings;
     if (!s) return;
+    const mySeq = ++modelPrefSeq;
+    const prevSettings = s;
     const active = resolveActiveProvider(s, get().agents);
     const resolved = resolveProviderModelControls(active, get().agents, get().models, id);
     const cleanId = id ? resolved.canonicalModelId || id : '';
@@ -2207,20 +2264,56 @@ export const useStore = create<State>((set, get) => ({
         reasoningEffort: effortChanged ? nextEffort : s.reasoningEffort,
       },
     });
-    const fresh = await api.patchUiPrefs(
-      effortChanged ? { model: cleanId, reasoningEffort: nextEffort } : { model: cleanId },
-    );
-    set({ settings: { ...fresh, theme: normalizeTheme(fresh.theme) } });
-    const m = resolved.models.find((x) => x.id === cleanId);
-    get().toast_(`已切换模型：${m ? m.label : cleanId || '自动选择'}`);
+    try {
+      const fresh = await api.patchUiPrefs(
+        effortChanged ? { model: cleanId, reasoningEffort: nextEffort } : { model: cleanId },
+      );
+      if (mySeq !== modelPrefSeq) return;
+      set({ settings: { ...fresh, theme: normalizeTheme(fresh.theme) } });
+      const m = resolved.models.find((x) => x.id === cleanId);
+      get().toast_(`已切换模型：${m ? m.label : cleanId || '自动选择'}`);
+    } catch (e) {
+      if (mySeq === modelPrefSeq) {
+        set({ settings: prevSettings });
+        get().toast_(`切换模型失败：${String(e)}`);
+      }
+    }
   },
 
   async setEffort(eff) {
     const s = get().settings;
     if (!s) return;
-    set({ settings: { ...s, reasoningEffort: eff } });
-    const fresh = await api.patchUiPrefs({ reasoningEffort: eff });
-    set({ settings: { ...fresh, theme: normalizeTheme(fresh.theme) } });
+    const mySeq = ++effortPrefSeq;
+    const prevSettings = s;
+    // 若用户点击「恢复默认」且旧模型名自带后缀档位（如 gemini-4-neon-xhigh），同步规范化为干净模型 ID 避免隐式档位立即反弹
+    let normalizedModel = s.model;
+    if (!eff && s.model) {
+      const active = resolveActiveProvider(s, get().agents);
+      const resolved = resolveProviderModelControls(active, get().agents, get().models, s.model);
+      if (resolved.impliedEffort && resolved.canonicalModelId && resolved.canonicalModelId !== s.model) {
+        normalizedModel = resolved.canonicalModelId;
+      }
+    }
+    const modelChanged = normalizedModel !== s.model;
+    set({
+      settings: {
+        ...s,
+        model: normalizedModel,
+        reasoningEffort: eff,
+      },
+    });
+    try {
+      const fresh = await api.patchUiPrefs(
+        modelChanged ? { model: normalizedModel, reasoningEffort: eff } : { reasoningEffort: eff },
+      );
+      if (mySeq !== effortPrefSeq) return;
+      set({ settings: { ...fresh, theme: normalizeTheme(fresh.theme) } });
+    } catch (e) {
+      if (mySeq === effortPrefSeq) {
+        set({ settings: prevSettings });
+        get().toast_(`保存思考深度失败：${String(e)}`);
+      }
+    }
   },
 
   toast_(t) {

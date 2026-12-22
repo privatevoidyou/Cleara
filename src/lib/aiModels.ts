@@ -437,12 +437,13 @@ export function resolveProviderModelControls(
   }
 
   // HTTP 后端（Magpie / CC Switch / Ollama / LM Studio / 国产云模型预设）
+  // 默认模型优先匹配支持工具调用的模型（与后端 chat.rs::pick_model 完全对齐）
   const cloudPreset = active.id === 'custom' ? matchCloudPresetByUrl(active.endpoint) : undefined;
   const mergedHttp = httpModels.length > 0 ? httpModels : liveCatalog;
   const trimmedId = currentModelId.trim();
   const cur = trimmedId
     ? mergedHttp.find((m) => m.id.toLowerCase() === trimmedId.toLowerCase())
-    : (mergedHttp.find((m) => m.reasoning && m.reasoningLevels.length > 0) ?? mergedHttp[0]);
+    : (mergedHttp.find((m) => m.tools) ?? mergedHttp[0]);
   const epLow = active.endpoint.toLowerCase();
   const hostSupportsEffort = !NO_HTTP_EFFORT_HOSTS.some((h) => epLow.includes(h));
   const levels =
@@ -450,7 +451,7 @@ export function resolveProviderModelControls(
       ? cur.reasoningLevels
       : cur && !cur.reasoning
         ? []
-        : active.id === 'custom' && hostSupportsEffort
+        : mergedHttp.length === 0 && active.id === 'custom' && hostSupportsEffort
           ? DEFAULT_HTTP_EFFORT_LEVELS
           : [];
   const defEff = sanitizeEffortForLevels(cur?.defaultReasoningLevel ?? '', levels);

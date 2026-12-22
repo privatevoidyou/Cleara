@@ -155,10 +155,10 @@ const DeepRow = memo(function DeepRow({
           <button
             type="button"
             className="cb-hit"
-            disabled={locked}
+            disabled={emptyForAge}
             aria-label={
               effectivelyReadOnly
-                ? `${item.name} 默认锁定，展开后可按需解锁`
+                ? `${item.name} 默认锁定，点击展开查看解锁选项`
                 : emptyForAge
                   ? `${item.name} 在所选时间范围内无匹配文件`
                   : `勾选 ${item.name}`
@@ -186,8 +186,14 @@ const DeepRow = memo(function DeepRow({
           <div className="hrow-meta">
             <div className="hrow-title">
               {!compactInFolder ? <span className="deep-drive-pill">{item.drive}</span> : null}
-              {!compactInFolder ? <span className="deep-app-pill">{item.appName}</span> : null}
-              <span>{item.name}</span>
+              {!compactInFolder ? (
+                <span className="deep-app-pill" title={item.appName}>
+                  {item.appName}
+                </span>
+              ) : null}
+              <span className="hrow-name" title={item.name}>
+                {item.name}
+              </span>
               {item.kind === 'big_file' ? (
                 <em>{item.acc}</em>
               ) : metrics.files > 0 ? (
@@ -541,6 +547,7 @@ export function DeepCleanView() {
         const hit =
           it.name.toLowerCase().includes(q) ||
           it.appName.toLowerCase().includes(q) ||
+          it.why.toLowerCase().includes(q) ||
           it.path.toLowerCase().includes(q) ||
           it.drive.toLowerCase().includes(q) ||
           (it.parentGroup ?? '').toLowerCase().includes(q);

@@ -184,11 +184,6 @@ export function SettingsPage() {
   );
   const on = scene === 'settings';
   const [tab, setTab] = useState<Tab>(settingsTab);
-  const prevOnRef = useRef(false);
-  if (on && !prevOnRef.current && tab !== settingsTab) {
-    setTab(settingsTab);
-  }
-  prevOnRef.current = on;
   const [form, setForm] = useState<Settings>(settings ?? DEFAULTS);
   const [probe, setProbe] = useState<{ ok: boolean; text: string } | null>(null);
   const [probedModels, setProbedModels] = useState<ModelInfo[] | null>(null);
@@ -385,6 +380,8 @@ export function SettingsPage() {
     }
     showSettings(false);
   }, [flushPendingText, saveErr, saveState, showSettings, toast_]);
+  const handleCloseRef = useRef(handleClose);
+  handleCloseRef.current = handleClose;
 
   useEffect(() => {
     if (!on) {
@@ -423,6 +420,7 @@ export function SettingsPage() {
     });
   }, [on, theme]);
 
+  // 仅在设置弹窗打开或外部显式指定 settingsTab 变更时初始化页签与探测（绝不因自动保存/saveState 变化重置页签或重跑探测）
   useEffect(() => {
     if (!on) return;
     setTab(settingsTab);
@@ -430,10 +428,15 @@ export function SettingsPage() {
     api.settingsPath().then(setCfgPath).catch(() => {});
     api.logDir().then(setLDir).catch(() => {});
     api.getAutostart().then(setAutostart).catch(() => {});
+  }, [on, settingsTab, refreshAgents]);
+
+  // 独立监听 Escape 关闭与弹窗关闭/卸载时清理定时器
+  useEffect(() => {
+    if (!on) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (document.querySelector('.mp-pop, .eff-card')) return;
-      handleClose();
+      handleCloseRef.current();
     };
     document.addEventListener('keydown', onKey);
     return () => {
@@ -442,7 +445,7 @@ export function SettingsPage() {
       window.clearTimeout(savedBadgeTimerRef.current);
       window.clearTimeout(clearLogTimerRef.current);
     };
-  }, [on, settingsTab, refreshAgents, handleClose]);
+  }, [on]);
 
   useEffect(() => {
     if (!on || tab !== 'history') return;
@@ -585,7 +588,8 @@ export function SettingsPage() {
   };
 
   const test = async () => {
-    await flushPendingText();
+    const flushed = await flushPendingText();
+    if (!flushed) return;
     setTesting(true);
     setProbe(null);
     try {
@@ -713,7 +717,8 @@ export function SettingsPage() {
                       type="button"
                       className={tab === t.id ? 'on' : ''}
                       onClick={() => {
-                        flushPendingText();
+                        void flushPendingText();
+                        setSaveErr(null);
                         setTab(t.id);
                       }}
                     >
@@ -951,19 +956,19 @@ export function SettingsPage() {
                   };
 
                   const pickPreset = (preset: CloudPreset) => {
-                    let hostChanged = false;
-                    try {
-                      if (formRef.current.baseUrl.trim()) {
+                    const cur = formRef.current;
+                    let hostChanged = cur.mode !== 'custom' || !cur.baseUrl.trim();
+                    if (!hostChanged) {
+                      try {
                         hostChanged =
-                          new URL(formRef.current.baseUrl.trim()).origin.toLowerCase() !==
+                          new URL(cur.baseUrl.trim()).origin.toLowerCase() !==
                           new URL(preset.baseUrl).origin.toLowerCase();
+                      } catch {
+                        hostChanged = true;
                       }
-                    } catch {
-                      hostChanged = true;
                     }
                     setProbe(null);
                     setProbedModels(null);
-                    const cur = formRef.current;
                     persistNow({
                       ...cur,
                       mode: 'custom',
@@ -1221,7 +1226,9 @@ export function SettingsPage() {
                             </div>
                             {form.mode === 'magpie' || form.mode === 'ccswitch' ? (
                               <div className="field">
-                                <label>访问令牌（可选 · DPAPI 加密保存）</label>
+                                <label title="使用 Windows DPAPI 绑定当前系统账户加密保存，不以明文落盘">
+                                  访问令牌（可选 · 本机账户加密保存）
+                                </label>
                                 <div className="api-key-row">
                                   <input
                                     className="finp"
@@ -1377,7 +1384,9 @@ export function SettingsPage() {
                                 />
                               </div>
                               <div className="field">
-                                <label>API Key（Windows DPAPI 账户加密）</label>
+                                <label title="使用 Windows DPAPI 绑定当前系统账户加密保存，绝不以明文存储">
+                                  API Key（本机账户加密保存）
+                                </label>
                                 <div className="api-key-row">
                                   <input
                                     className="finp"
@@ -1708,7 +1717,7 @@ export function SettingsPage() {
                         </span>
                         <b>逐文件身份冻结校验</b>
                         <p>
-                          删除前冻结每个普通文件唯一身份，跳过重解析点、OneDrive 同步盘与正在被占用的文件。
+                          删除前核验每个普通文件唯一身份，自动跳过快捷链接、OneDrive 同步盘与正在被占用的文件。
                         </p>
                       </div>
                       <div className="safety-card">

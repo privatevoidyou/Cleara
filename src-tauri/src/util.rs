@@ -50,6 +50,11 @@ extern "system" {
     fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
     fn RemoveDirectoryW(path: *const u16) -> i32;
     fn GetDriveTypeW(root: *const u16) -> u32;
+    fn QueryDosDeviceW(
+        device_name: *const u16,
+        target_path: *mut u16,
+        ucch_max: u32,
+    ) -> u32;
     fn GetFullPathNameW(
         filename: *const u16,
         buffer_len: u32,
@@ -61,6 +66,14 @@ extern "system" {
         long_path: *mut u16,
         buffer_len: u32,
     ) -> u32;
+    fn MultiByteToWideChar(
+        code_page: u32,
+        dw_flags: u32,
+        lp_multi_byte_str: *const u8,
+        cb_multi_byte: i32,
+        lp_wide_char_str: *mut u16,
+        cch_wide_char: i32,
+    ) -> i32;
     fn LocalFree(hmem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
 }
 
@@ -223,6 +236,54 @@ pub fn validate_local_abs_path(raw: &str) -> Result<String, String> {
     }
 }
 
+fn decode_with_codepage(codepage: u32, flags: u32, bytes: &[u8]) -> Option<String> {
+    let src_len = bytes.len().min(i32::MAX as usize) as i32;
+    let needed = unsafe {
+        MultiByteToWideChar(codepage, flags, bytes.as_ptr(), src_len, std::ptr::null_mut(), 0)
+    };
+    if needed <= 0 {
+        return None;
+    }
+    let mut wide = vec![0u16; needed as usize];
+    let written = unsafe {
+        MultiByteToWideChar(
+            codepage,
+            flags,
+            bytes.as_ptr(),
+            src_len,
+            wide.as_mut_ptr(),
+            needed,
+        )
+    };
+    if written <= 0 {
+        return None;
+    }
+    String::from_utf16(&wide[..written as usize]).ok()
+}
+
+/// 解码 Windows 命令行子进程输出：优先严格 UTF-8，其次按系统 ANSI/OEM 代码页与 GBK (CP936) 严格解码，避免 cmd/Python 中文报错乱码
+pub(crate) fn decode_windows_bytes(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.to_string();
+    }
+    const CP_ACP: u32 = 0;
+    const CP_OEMCP: u32 = 1;
+    const CP_GBK: u32 = 936;
+    const MB_ERR_INVALID_CHARS: u32 = 0x0000_0008;
+    for cp in [CP_ACP, CP_OEMCP, CP_GBK] {
+        if let Some(s) = decode_with_codepage(cp, MB_ERR_INVALID_CHARS, bytes) {
+            return s;
+        }
+    }
+    if let Some(s) = decode_with_codepage(CP_ACP, 0, bytes) {
+        return s;
+    }
+    String::from_utf8_lossy(bytes).to_string()
+}
+
 /// 确保路径能无损转成 Rust UTF-8（拒绝含孤立代理对的文件名）
 pub fn strict_path_string(p: &Path) -> Option<String> {
     let s = p.to_str()?;
@@ -233,7 +294,24 @@ pub fn strict_path_string(p: &Path) -> Option<String> {
     }
 }
 
+/// 判断盘符是否由 Windows `subst` 虚拟映射（目标以 `\??\` 开头），防止绕过系统盘/白名单/云同步保护
+pub fn is_subst_drive_letter(drive: char) -> bool {
+    let dev = wide_z(&format!("{}:", drive.to_ascii_uppercase()));
+    let mut buf = [0u16; 512];
+    let len = unsafe { QueryDosDeviceW(dev.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+    if len == 0 {
+        return false;
+    }
+    let slice = &buf[..(len as usize).min(buf.len())];
+    let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+    let target = String::from_utf16_lossy(&slice[..end]);
+    target.starts_with(r"\??\")
+}
+
 pub fn is_fixed_drive_letter(drive: char) -> bool {
+    if is_subst_drive_letter(drive) {
+        return false;
+    }
     let root = wide_z(&format!("{}:\\", drive.to_ascii_uppercase()));
     unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_FIXED }
 }
@@ -600,7 +678,16 @@ impl SyncRootMatcher {
         let Some(p) = full_path_norm(path) else {
             return true;
         };
-        self.prefixes.iter().any(|root| path_has_component_prefix(&p, root))
+        if self.prefixes.iter().any(|root| path_has_component_prefix(&p, root)) {
+            return true;
+        }
+        if path.exists() {
+            let canon = canonical_key(path);
+            if !canon.is_empty() && self.prefixes.iter().any(|root| path_has_component_prefix(&canon, root)) {
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -1095,6 +1182,12 @@ fn replace_path_segment_ci(haystack: &str, seg: &str, replacement: &str) -> Stri
     while let Some(rel) = low_h[start..].find(&low_s) {
         let pos = start + rel;
         let end = pos + low_s.len();
+        if !haystack.is_char_boundary(pos) || !haystack.is_char_boundary(end) {
+            let step = haystack[start..].chars().next().map_or(1, char::len_utf8);
+            out.push_str(&haystack[start..start + step]);
+            start += step;
+            continue;
+        }
         let left_sep = pos > 0 && matches!(bytes[pos - 1], b'\\' | b'/');
         let right_ok = end == bytes.len()
             || matches!(
@@ -1106,8 +1199,9 @@ fn replace_path_segment_ci(haystack: &str, seg: &str, replacement: &str) -> Stri
             out.push_str(replacement);
             start = end;
         } else {
-            out.push_str(&haystack[start..pos + 1]);
-            start = pos + 1;
+            let step = haystack[pos..].chars().next().map_or(1, char::len_utf8);
+            out.push_str(&haystack[start..pos + step]);
+            start = pos + step;
         }
     }
     out.push_str(&haystack[start..]);
@@ -1408,6 +1502,7 @@ fn check_protected_norm(p: &str, deny_descendants_of_user_libs: bool) -> bool {
         "\\saved games",
         "\\.codex",
         "\\.claude",
+        "\\.workbuddy",
         "\\.workbuddy-ai",
         "\\.gemini",
         "\\.opencode",
@@ -1439,13 +1534,24 @@ fn check_protected_norm(p: &str, deny_descendants_of_user_libs: bool) -> bool {
         ".azure",
         ".gcloud",
     ];
+    let check_user_rel = |user_rel: &str| -> bool {
+        PROTECTED_USER_SUBS
+            .iter()
+            .any(|sub| path_has_component_prefix(user_rel, sub))
+    };
     if parts.len() >= 4 && parts[1] == "users" {
         let user_rel = parts[3..].join("\\");
-        if PROTECTED_USER_SUBS
-            .iter()
-            .any(|sub| path_has_component_prefix(&user_rel, sub))
-        {
+        if check_user_rel(&user_rel) {
             return true;
+        }
+    }
+    if let Ok(up) = std::env::var("USERPROFILE") {
+        let up_norm = up.trim().trim_end_matches('\\').replace('/', "\\").to_lowercase();
+        if !up_norm.is_empty() && path_has_component_prefix(&p, &up_norm) {
+            let suffix = p[up_norm.len()..].trim_start_matches('\\');
+            if !suffix.is_empty() && check_user_rel(suffix) {
+                return true;
+            }
         }
     }
     if deny_descendants_of_user_libs {
@@ -1582,5 +1688,25 @@ mod tests {
         let matcher = WhitelistMatcher::compile(&[r"%USERPROFILE%\ClearaSecretVault".into()]);
         let target = PathBuf::from(format!(r"{}\ClearaSecretVault\data.bin", up));
         assert!(matcher.matches_fast(&target), "包含环境变量的白名单条目应正确展开并命中");
+    }
+
+    #[test]
+    fn redact_segment_handles_chinese_username_without_utf8_panic() {
+        // 中文用户名在非路径分隔符上下文中不能因 pos + 1 切片触发 UTF-8 越界 panic
+        let out1 = replace_path_segment_ci("帮我看下张三的目录和张三.txt", "张三", "<用户>");
+        assert_eq!(out1, "帮我看下张三的目录和张三.txt");
+        let out2 = replace_path_segment_ci(r"D:\备份\张三\数据 与 D:\张三_old", "张三", "<用户>");
+        assert!(out2.contains(r"D:\备份\<用户>\数据"));
+        assert!(out2.contains(r"D:\张三_old"));
+        assert!(is_protected_root_or_library(r"C:\Users\张三\.workbuddy", false));
+    }
+
+    #[test]
+    fn decode_windows_bytes_handles_utf8_and_non_utf8_bytes() {
+        assert_eq!(decode_windows_bytes("正常 UTF-8 输出".as_bytes()), "正常 UTF-8 输出");
+        // 非 UTF-8 字节序列（GBK "错误" = B4 ED CE F3）不应 panic，在简体中文 Windows (CP936) 下应还原为“错误”
+        let decoded = decode_windows_bytes(&[0xB4, 0xED, 0xCE, 0xF3]);
+        assert!(!decoded.is_empty());
+        assert!(!decoded.contains('\u{FFFD}'));
     }
 }

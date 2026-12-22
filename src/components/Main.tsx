@@ -348,6 +348,17 @@ export function Main() {
   const [showReg, setShowReg] = useState(false);
   const [agentRiskFilter, setAgentRiskFilter] = useState<'all' | 'safe' | 'suggest' | 'caution'>('all');
 
+  useEffect(() => {
+    if (agentRiskFilter === 'all') return;
+    const agentItems = scan?.categories.find((x) => x.id === 'agent')?.items ?? [];
+    const count = agentItems.filter((i) =>
+      agentRiskFilter === 'caution' ? i.risk === 'caution' || i.risk === 'ban' : i.risk === agentRiskFilter,
+    ).length;
+    if (count === 0) {
+      setAgentRiskFilter('all');
+    }
+  }, [agentRiskFilter, scan]);
+
   const renderCleanList = () => {
     if (scene === 'scan' || scanning) {
       return (
@@ -536,12 +547,25 @@ export function Main() {
                 ? i.risk === 'caution' || i.risk === 'ban'
                 : i.risk === agentRiskFilter,
             );
-      const selectedCount = selectable.filter((i) => checked[i.id]).length;
+      const filteredSelectable = filteredItems.filter((i) => !i.pending);
+      const selectedCount = filteredSelectable.filter((i) => checked[i.id]).length;
       const totalMb = selectable.reduce((s, i) => {
         if (!doneSet) return s + i.mb;
         return s + Math.max(0, i.mb - itemCleanedMb(i, doneSet, cleanItemStats[i.id]));
       }, 0);
-      const allOn = selectable.length > 0 && selectedCount === selectable.length;
+      const allOn = filteredSelectable.length > 0 && selectedCount === filteredSelectable.length;
+      const toggleFilteredAgentAll = () => {
+        if (agentRiskFilter === 'all') {
+          toggleAllInCat('agent', !allOn);
+          return;
+        }
+        const nextChecked = { ...useStore.getState().checked };
+        for (const it of filteredSelectable) {
+          if (!allOn) nextChecked[it.id] = true;
+          else delete nextChecked[it.id];
+        }
+        useStore.setState({ checked: nextChecked });
+      };
 
       return (
         <div className="view-pad">
@@ -566,13 +590,13 @@ export function Main() {
                   <span>一键勾选放心/建议项 ({safeSuggestCount})</span>
                 </button>
               ) : null}
-              {selectable.length > 0 && !busy ? (
+              {filteredSelectable.length > 0 && !busy ? (
                 <button
                   type="button"
                   className="link-btn"
-                  onClick={() => toggleAllInCat('agent', !allOn)}
+                  onClick={toggleFilteredAgentAll}
                 >
-                  {allOn ? '取消全选' : `全选 (${selectable.length})`}
+                  {allOn ? '取消全选' : `全选当前 (${filteredSelectable.length})`}
                 </button>
               ) : null}
               {items.length > 0 && !busy ? (

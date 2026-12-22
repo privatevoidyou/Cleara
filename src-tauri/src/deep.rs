@@ -813,10 +813,10 @@ fn build_deep_specs() -> Vec<DeepSpec> {
         &mut specs,
         "deep_global_chat",
         "social",
-        "Discord / Slack / 腾讯会议",
+        "办公与会议",
         "Discord / Slack / 腾讯会议运行缓存",
         "safe",
-        "仅清理客户端网页与 GPU 缓存及日志，不影响账号登录与会议记录（Telegram tdata 已受底层保护绝不触碰）",
+        "覆盖 Discord、Slack、腾讯会议、QQ 频道网页与 GPU 缓存及日志，不影响账号登录与会议记录（Telegram tdata 已受底层保护绝不触碰）",
         vec![
             r"%APPDATA%\discord\Cache".into(),
             r"%APPDATA%\discord\Code Cache".into(),
@@ -914,7 +914,7 @@ fn build_deep_specs() -> Vec<DeepSpec> {
         &mut specs,
         "deep_cn_browsers",
         "browser",
-        "夸克 / 360 / QQ / Roxy / Brave / Opera",
+        "其他浏览器",
         "国产与其他主流浏览器缓存",
         "safe",
         "覆盖夸克、360、QQ 浏览器、RoxyBrowser、Brave、Opera、Vivaldi 等纯缓存目录，不影响账号密码",
@@ -1008,10 +1008,10 @@ fn build_deep_specs() -> Vec<DeepSpec> {
         &mut specs,
         "deep_video_apps",
         "media",
-        "B 站 / 抖音 / 爱奇艺 / 腾讯视频 / 优酷",
+        "视频客户端",
         "视频客户端页面与播放缓冲缓存",
         "safe",
-        "仅清理界面与在线缓冲缓存，绝不删除你主动离线下载缓存的剧集或收藏",
+        "覆盖 B 站、抖音、爱奇艺、腾讯视频、优酷界面与在线缓冲缓存，绝不删除你主动离线下载缓存的剧集或收藏",
         vec![
             r"%APPDATA%\bilibili\Cache".into(),
             r"%APPDATA%\bilibili\Code Cache".into(),
@@ -1031,10 +1031,10 @@ fn build_deep_specs() -> Vec<DeepSpec> {
         &mut specs,
         "deep_music_apps",
         "media",
-        "网易云 / QQ 音乐 / 酷狗 / 汽水音乐",
+        "音乐软件",
         "音乐软件在线试听缓存与日志",
         "suggest",
-        "在线听歌自动缓存的音频碎片与日志，联网播放可自动重新缓冲（不触碰已下载无损音乐库）",
+        "覆盖网易云、QQ 音乐、酷狗、汽水音乐在线听歌自动缓存的音频碎片与日志，联网播放可自动重新缓冲（不触碰已下载无损音乐库）",
         vec![
             r"%LOCALAPPDATA%\NetEase\CloudMusic\Cache".into(),
             r"%LOCALAPPDATA%\NetEase\CloudMusic\Log".into(),
@@ -1120,10 +1120,10 @@ fn build_deep_specs() -> Vec<DeepSpec> {
         &mut specs,
         "deep_game_launchers",
         "game",
-        "Epic / WeGame / 战网 / Riot / EA / 米哈游",
+        "游戏启动器",
         "主流游戏启动器缓存与日志",
         "safe",
-        "启动器商店网页缓存、旧崩溃报告与日志，绝不触碰游戏本体与存档",
+        "覆盖 Epic、WeGame、战网、Riot、EA、Ubisoft、米哈游启动器商店网页缓存、旧崩溃报告与日志，绝不触碰游戏本体与存档",
         vec![
             r"%LOCALAPPDATA%\EpicGamesLauncher\Saved\webcache".into(),
             r"%LOCALAPPDATA%\EpicGamesLauncher\Saved\webcache_4430".into(),
@@ -1146,10 +1146,10 @@ fn build_deep_specs() -> Vec<DeepSpec> {
         &mut specs,
         "deep_gpu_shader",
         "game",
-        "NVIDIA / AMD / Intel / DirectX",
+        "显卡着色器",
         "显卡着色器、渲染缓存与旧驱动安装包",
         "safe",
-        "显卡驱动编译生成的临时着色器缓存及 NVIDIA 旧版本下载安装包，清理后不影响当前驱动与游戏",
+        "覆盖 NVIDIA、AMD、Intel、DirectX 驱动编译生成的临时着色器缓存及 NVIDIA 旧版本下载安装包，清理后不影响当前驱动与游戏",
         vec![
             r"%LOCALAPPDATA%\D3DSCache".into(),
             r"%LOCALAPPDATA%\NVIDIA\DXCache".into(),
@@ -1169,10 +1169,10 @@ fn build_deep_specs() -> Vec<DeepSpec> {
         &mut specs,
         "deep_netdisk",
         "netdisk",
-        "百度 / 夸克 / 阿里云盘 / 迅雷",
+        "网盘与下载器",
         "网盘与下载器界面缓存及日志",
         "safe",
-        "仅清理客户端网页缓存与日志，绝不影响云端数据与本地已下载文件",
+        "覆盖百度网盘、夸克网盘、阿里云盘、迅雷客户端网页缓存与日志，绝不影响云端数据与本地已下载文件",
         vec![
             r"%APPDATA%\baidu\BaiduNetdisk\logs".into(),
             r"%APPDATA%\baidu\BaiduNetdisk\Cache".into(),
@@ -1235,10 +1235,10 @@ fn build_deep_specs() -> Vec<DeepSpec> {
         &mut specs,
         "deep_ai_editors",
         "dev",
-        "VS Code / Cursor / Windsurf / Trae / WorkBuddy / ZCode / Obsidian / Notion",
+        "编辑器与笔记",
         "编辑器、AI 客户端与笔记软件内置缓存",
         "safe",
-        "过期插件安装包、网页与 GPU 缓存及日志，不影响设置、插件、账号与笔记内容",
+        "覆盖 VS Code、Cursor、Windsurf、Trae、WorkBuddy、ZCode、Obsidian、Notion 过期插件安装包、网页与 GPU 缓存及日志，不影响设置、插件、账号与笔记内容",
         vec![
             r"%APPDATA%\Code\Cache".into(),
             r"%APPDATA%\Code\CachedData".into(),
@@ -1399,17 +1399,16 @@ fn build_deep_specs() -> Vec<DeepSpec> {
         &mut specs,
         "deep_pkg_caches",
         "dev",
-        "npm / Yarn / Bun / pip / uv / Go / NuGet / Cargo",
-        "开发包管理器下载缓存（已排除 pnpm 硬链接仓）",
+        "开发包管理器",
+        "开发包管理器下载缓存（已排除 pnpm / uv 硬链接仓）",
         "suggest",
-        "各语言包管理器已下载的压缩包缓存，不影响当前项目依赖，需要时自动重新拉取",
+        "覆盖 npm、Yarn、Bun、pip、Go、NuGet、Cargo 已下载的压缩包缓存（已排除 pnpm / uv 硬链接主仓，避免删后未释放真实磁盘空间），不影响当前项目依赖",
         vec![
             r"%LOCALAPPDATA%\npm-cache".into(),
             r"%LOCALAPPDATA%\Yarn\Cache".into(),
             r"%LOCALAPPDATA%\pnpm-cache".into(),
             r"%USERPROFILE%\.bun\install\cache".into(),
             r"%LOCALAPPDATA%\pip\cache".into(),
-            r"%LOCALAPPDATA%\uv\cache".into(),
             r"%LOCALAPPDATA%\go-build".into(),
             r"%LOCALAPPDATA%\NuGet\v3-cache".into(),
             r"%USERPROFILE%\.cargo\registry\cache".into(),
@@ -2325,31 +2324,74 @@ pub fn run_deep_scan(
             .then_with(|| b.mb.partial_cmp(&a.mb).unwrap_or(std::cmp::Ordering::Equal))
     });
 
-    // 汇总各盘符与各大分类统计
+    let mut res = DeepScanResult {
+        items: all,
+        drives: Vec::new(),
+        groups: Vec::new(),
+        total_cleanable_mb: 0.0,
+        safe_cache_mb: 0.0,
+        chat_media_mb: 0.0,
+        big_files_mb: 0.0,
+        protected_db_mb: 0.0,
+        elapsed_ms: t0.elapsed().as_millis().min(u64::MAX as u128) as u64,
+        truncated: truncated.load(Ordering::Relaxed),
+    };
+    recompute_deep_summaries(&mut res);
+    res
+}
+
+/// 根据当前 items 重新汇总深度清理的全部统计（含各盘符与分类卡片），确保局部清理后快照摘要与明细完全一致
+pub fn recompute_deep_summaries(ds: &mut DeepScanResult) {
     let mut drive_map: HashMap<String, DeepDriveSummary> = HashMap::new();
-    let disk_order: Vec<String> = win::disks()
-        .into_iter()
-        .map(|d| {
-            let key = d.drive.to_ascii_uppercase();
-            drive_map.insert(
-                key.clone(),
-                DeepDriveSummary {
-                    drive: key.clone(),
-                    fs: d.fs,
-                    total_gb: d.total_gb,
-                    free_gb: d.free_gb,
-                    used_gb: d.used_gb,
-                    cleanable_mb: 0.0,
-                    safe_mb: 0.0,
-                    media_mb: 0.0,
-                    big_mb: 0.0,
-                    protected_db_mb: 0.0,
-                    item_count: 0,
-                },
-            );
-            key
-        })
-        .collect();
+    let disk_order: Vec<String> = if !ds.drives.is_empty() {
+        ds.drives
+            .iter()
+            .map(|d| {
+                let key = d.drive.to_ascii_uppercase();
+                drive_map.insert(
+                    key.clone(),
+                    DeepDriveSummary {
+                        drive: key.clone(),
+                        fs: d.fs.clone(),
+                        total_gb: d.total_gb,
+                        free_gb: d.free_gb,
+                        used_gb: d.used_gb,
+                        cleanable_mb: 0.0,
+                        safe_mb: 0.0,
+                        media_mb: 0.0,
+                        big_mb: 0.0,
+                        protected_db_mb: 0.0,
+                        item_count: 0,
+                    },
+                );
+                key
+            })
+            .collect()
+    } else {
+        win::disks()
+            .into_iter()
+            .map(|d| {
+                let key = d.drive.to_ascii_uppercase();
+                drive_map.insert(
+                    key.clone(),
+                    DeepDriveSummary {
+                        drive: key.clone(),
+                        fs: d.fs,
+                        total_gb: d.total_gb,
+                        free_gb: d.free_gb,
+                        used_gb: d.used_gb,
+                        cleanable_mb: 0.0,
+                        safe_mb: 0.0,
+                        media_mb: 0.0,
+                        big_mb: 0.0,
+                        protected_db_mb: 0.0,
+                        item_count: 0,
+                    },
+                );
+                key
+            })
+            .collect()
+    };
 
     let group_defs = [
         ("social", "社交与办公"),
@@ -2383,7 +2425,7 @@ pub fn run_deep_scan(
     let mut big_files_mb = 0.0;
     let mut protected_db_mb = 0.0;
 
-    for it in &all {
+    for it in &ds.items {
         if it.read_only {
             protected_db_mb += it.mb;
         } else {
@@ -2395,17 +2437,17 @@ pub fn run_deep_scan(
                 _ => safe_cache_mb += it.mb,
             }
         }
-        if let Some(ds) = drive_map.get_mut(&it.drive.to_ascii_uppercase()) {
-            ds.item_count += 1;
+        if let Some(dsum) = drive_map.get_mut(&it.drive.to_ascii_uppercase()) {
+            dsum.item_count += 1;
             if it.read_only {
-                ds.protected_db_mb += it.mb;
+                dsum.protected_db_mb += it.mb;
             } else {
-                ds.cleanable_mb += it.mb;
+                dsum.cleanable_mb += it.mb;
                 match it.kind.as_str() {
-                    "cache" => ds.safe_mb += it.mb,
-                    "chat_media" | "chat_db" | "ai_data" | "model_cache" | "web_data" => ds.media_mb += it.mb,
-                    "big_file" | "installer" => ds.big_mb += it.mb,
-                    _ => ds.safe_mb += it.mb,
+                    "cache" => dsum.safe_mb += it.mb,
+                    "chat_media" | "chat_db" | "ai_data" | "model_cache" | "web_data" => dsum.media_mb += it.mb,
+                    "big_file" | "installer" => dsum.big_mb += it.mb,
+                    _ => dsum.safe_mb += it.mb,
                 }
             }
         }
@@ -2419,27 +2461,19 @@ pub fn run_deep_scan(
         }
     }
 
-    let drives: Vec<DeepDriveSummary> = disk_order
+    ds.drives = disk_order
         .into_iter()
         .filter_map(|k| drive_map.remove(&k))
         .collect();
-    let groups: Vec<DeepGroupSummary> = group_defs
+    ds.groups = group_defs
         .iter()
         .filter_map(|(id, _)| group_map.remove(id))
         .collect();
-
-    DeepScanResult {
-        items: all,
-        drives,
-        groups,
-        total_cleanable_mb,
-        safe_cache_mb,
-        chat_media_mb,
-        big_files_mb,
-        protected_db_mb,
-        elapsed_ms: t0.elapsed().as_millis().min(u64::MAX as u128) as u64,
-        truncated: truncated.load(Ordering::Relaxed),
-    }
+    ds.total_cleanable_mb = total_cleanable_mb;
+    ds.safe_cache_mb = safe_cache_mb;
+    ds.chat_media_mb = chat_media_mb;
+    ds.big_files_mb = big_files_mb;
+    ds.protected_db_mb = protected_db_mb;
 }
 
 /// 为经过后端快照核验的 DeepCleanItem 枚举待清理普通文件（支持预编译上下文、时间门槛、后缀过滤与用户手动解锁）

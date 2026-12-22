@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { api } from '../api';
 import { useStore } from '../state/store';
@@ -39,13 +39,18 @@ export function ConfirmSheet() {
   const [blockingApps, setBlockingApps] = useState<BlockingApp[]>([]);
   const [closedNames, setClosedNames] = useState<string[]>([]);
   const [closingId, setClosingId] = useState<string | null>(null);
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (sheet) {
+    const justOpened = sheet && !wasOpenRef.current;
+    wasOpenRef.current = sheet;
+    if (justOpened) {
       setAck(false);
-      setBlockingApps(plan?.blockingApps ?? []);
       setClosedNames([]);
       setClosingId(null);
+    }
+    if (sheet) {
+      setBlockingApps(plan?.blockingApps ?? []);
     }
   }, [sheet, plan?.planId, plan?.blockingApps]);
 
@@ -77,18 +82,17 @@ export function ConfirmSheet() {
       const res = await api.closeBlockingApps(exes);
       const remainSet = new Set(res.remainingExes.map((e) => e.toLowerCase()));
       const newlyClosed: string[] = [];
-      setBlockingApps((prev) =>
-        prev.filter((app) => {
-          const wasTargeted = targets.some((t) => t.id === app.id);
-          if (!wasTargeted) return true;
-          const stillAlive = app.exeNames.some((e) => remainSet.has(e.toLowerCase()));
-          if (!stillAlive) {
-            newlyClosed.push(app.name);
-            return false;
-          }
-          return true;
-        }),
-      );
+      const nextBlocking = blockingApps.filter((app) => {
+        const wasTargeted = targets.some((t) => t.id === app.id);
+        if (!wasTargeted) return true;
+        const stillAlive = app.exeNames.some((e) => remainSet.has(e.toLowerCase()));
+        if (!stillAlive) {
+          newlyClosed.push(app.name);
+          return false;
+        }
+        return true;
+      });
+      setBlockingApps(nextBlocking);
       if (newlyClosed.length > 0) {
         setClosedNames((prev) => Array.from(new Set([...prev, ...newlyClosed])));
         // 程序退出时会落盘刷写缓存/数据库，原地重新冻结文件身份，防止清理时被当成“刚变动”跳过
@@ -149,9 +153,11 @@ export function ConfirmSheet() {
     };
   });
   const rawHasRecycle = targetList.some((it) => it.id === 'sys_recycle');
-  const recycleBlockedByMode =
-    rawHasRecycle && !permanent && targetList.some((it) => it.id !== 'sys_recycle');
+  const hasNonRecycleTargets = targetList.some((it) => it.id !== 'sys_recycle');
+  const recycleBlockedByMode = rawHasRecycle && !permanent && hasNonRecycleTargets;
   const hasRecycleBin = rawHasRecycle && !recycleBlockedByMode;
+  const onlyRecycleBin = hasRecycleBin && !hasNonRecycleTargets;
+  const canSwitchToRecycle = permanent && hasNonRecycleTargets;
   const hasAgentOrCaution = targetList.some(
     (it) => it.cat === 'agent' || it.risk === 'caution' || it.risk === 'ban',
   );
@@ -186,11 +192,13 @@ export function ConfirmSheet() {
           <h3>即将清理 {fmtBytes(plan.bytes)}</h3>
           <div className="sub">
             共 {plan.files.toLocaleString()} 个文件 ·{' '}
-            {hasRecycleBin
+            {onlyRecycleBin
               ? '清空回收站（不可还原）'
-              : permanent
-                ? '彻底删除并立即释放空间'
-                : '移入回收站'}
+              : hasRecycleBin
+                ? '彻底删除所选文件并清空回收站（不可还原）'
+                : permanent
+                  ? '彻底删除并立即释放空间'
+                  : '移入回收站（可还原）'}
           </div>
         </div>
 
@@ -263,7 +271,21 @@ export function ConfirmSheet() {
               <li className="warn">
                 <Icon name="warn" />
                 <span>
-                  本次包含<b>清空系统回收站</b>，将永久移除当前所有磁盘回收站中的全部文件（含刚才新放入的），<b>无法恢复</b>。
+                  本次包含<b>清空系统回收站</b>
+                  {hasNonRecycleTargets ? '与彻底删除所选其他项目' : ''}，将永久移除且<b>无法恢复</b>。
+                  {canSwitchToRecycle ? (
+                    <>
+                      {' '}
+                      <button
+                        type="button"
+                        className="inline-link"
+                        disabled={planning || closingId !== null}
+                        onClick={() => void switchPlanDeleteMode('recycle')}
+                      >
+                        仅本次改用移入回收站（暂不清空回收站）→
+                      </button>
+                    </>
+                  ) : null}
                 </span>
               </li>
             ) : permanent ? (
@@ -274,10 +296,10 @@ export function ConfirmSheet() {
                   <button
                     type="button"
                     className="inline-link"
-                    disabled={planning}
+                    disabled={planning || closingId !== null}
                     onClick={() => void switchPlanDeleteMode('recycle')}
                   >
-                    秒切为移入回收站（可后悔找回）→
+                    仅本次改用移入回收站（可后悔找回）→
                   </button>
                 </span>
               </li>
@@ -292,10 +314,10 @@ export function ConfirmSheet() {
                   <button
                     type="button"
                     className="inline-link"
-                    disabled={planning}
+                    disabled={planning || closingId !== null}
                     onClick={() => void switchPlanDeleteMode('permanent')}
                   >
-                    改用彻底删除（立即释放空间）→
+                    仅本次改用彻底删除（立即释放空间）→
                   </button>
                 </span>
               </li>
@@ -421,7 +443,7 @@ export function ConfirmSheet() {
                 <Icon name="check" />
               </span>
               <span>
-                {hasRecycleBin ? (
+                {onlyRecycleBin ? (
                   <>我确认永久清空系统回收站中的全部文件，且不需要从中恢复任何数据。</>
                 ) : chatDbCount > 0 || aiDataCount > 0 || modelCacheCount > 0 || lockedUnlockCount > 0 ? (
                   <>
@@ -431,6 +453,7 @@ export function ConfirmSheet() {
                       aiDataCount > 0 ? `${aiDataCount} 项 AI 记忆/会话` : '',
                       modelCacheCount > 0 ? `${modelCacheCount} 项大模型缓存` : '',
                       lockedUnlockCount > 0 ? `${lockedUnlockCount} 项游戏包/虚拟盘` : '',
+                      hasRecycleBin ? '及清空系统回收站' : '',
                     ]
                       .filter(Boolean)
                       .join('、')}
@@ -439,13 +462,17 @@ export function ConfirmSheet() {
                 ) : mediaCount > 0 ? (
                   <>
                     我已核对上方 <b>{mediaCount}</b> 项聊天媒体/历史记录
-                    {bigCount > 0 ? `及 ${bigCount} 项大文件/旧安装包` : ''}的用途与影响，确认执行
+                    {bigCount > 0 ? `、${bigCount} 项大文件/旧安装包` : ''}
+                    {hasRecycleBin ? '及清空系统回收站' : ''}的用途与影响，确认执行
                     {permanent ? '彻底删除' : '移入回收站'}。
                   </>
                 ) : bigCount > 0 ? (
                   <>
-                    我确认删除 <b>{bigCount}</b> 个大文件或旧安装包，已核对用途与影响。
+                    我确认删除 <b>{bigCount}</b> 个大文件或旧安装包
+                    {hasRecycleBin ? '并永久清空系统回收站' : ''}，已核对用途与影响。
                   </>
+                ) : hasRecycleBin ? (
+                  <>我确认彻底删除上方所选项目并永久清空系统回收站（均无法恢复）。</>
                 ) : (
                   <>我已看清上方每一项的用途说明与路径，确认自愿执行{permanent ? '彻底删除' : '移入回收站'}。</>
                 )}
@@ -460,23 +487,23 @@ export function ConfirmSheet() {
           <LiquidButton variant="glass" onClick={() => setSheet(false)}>
             取消
           </LiquidButton>
-          {permanent && !hasRecycleBin && needAck ? (
+          {canSwitchToRecycle && needAck ? (
             <LiquidButton
               variant="glass"
-              disabled={planning}
+              disabled={planning || closingId !== null}
               onClick={() => void switchPlanDeleteMode('recycle')}
-              title="改用系统回收站（删除后可随时在回收站找回）"
+              title="仅本次改用系统回收站（不修改全局默认设置，删除后可随时在回收站找回）"
             >
               秒切移入回收站
             </LiquidButton>
           ) : null}
           <LiquidButton
             variant={permanent || hasRecycleBin ? 'danger' : 'primary'}
-            sheen={plan.files > 0 && !!plan.planId && (!needAck || ack)}
+            sheen={!planning && closingId === null && plan.files > 0 && !!plan.planId && (!needAck || ack)}
             onClick={() => startClean(ack)}
-            disabled={plan.files === 0 || !plan.planId || (needAck && !ack)}
+            disabled={planning || closingId !== null || plan.files === 0 || !plan.planId || (needAck && !ack)}
           >
-            {hasRecycleBin ? '确认清空' : permanent ? '开始清理' : '移入回收站'}
+            {planning ? '核对中…' : onlyRecycleBin ? '确认清空' : permanent ? '开始清理' : '移入回收站'}
           </LiquidButton>
         </div>
       </div>

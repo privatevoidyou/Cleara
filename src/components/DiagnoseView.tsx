@@ -564,7 +564,11 @@ export function DiagnoseView() {
                                       size="sm"
                                       disabled={vmBusy}
                                       onClick={() => void applyVmPreset('move_off_c')}
-                                      title="将 C 盘设为无分页文件并自动关闭 PagefileOnOsVolume 强制保底（将不保存蓝屏转储）"
+                                      title={
+                                        vmInfo.pagefileOnOsVolume
+                                          ? '将 C 盘设为无分页文件并关闭系统强制保底（注意：若 C 盘开启了 BitLocker 而目标盘未加密，换出内存页将落在未加密分区，且不保存蓝屏转储）'
+                                          : '将 C 盘设为无分页文件（将不保存蓝屏转储）'
+                                      }
                                     >
                                       彻底迁离 C 盘（仅用 {(vmDrive || vmInfo.altDrives[0][0]).replace(/:$/, '')} 盘）
                                     </LiquidButton>

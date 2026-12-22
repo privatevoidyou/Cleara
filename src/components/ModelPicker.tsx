@@ -82,7 +82,10 @@ export function ModelPicker({ value, models, onChange, defaultLabel, presets, co
       setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        setOpen(false);
+        window.setTimeout(() => trigger.current?.focus(), 0);
+      }
     };
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey);
@@ -94,13 +97,21 @@ export function ModelPicker({ value, models, onChange, defaultLabel, presets, co
     };
   }, [open]);
 
+  const maxActiveIdx = list.length + (showManualOption ? 1 : 0);
+
+  useEffect(() => {
+    if (!open || !pop.current) return;
+    const activeEl = pop.current.querySelector<HTMLElement>('.mp-item.on');
+    activeEl?.scrollIntoView({ block: 'nearest' });
+  }, [active, open]);
+
   const width = compact ? 330 : 400;
   let style: React.CSSProperties = { width };
   if (rect) {
     const below = window.innerHeight - rect.bottom - 12;
     let left = compact ? rect.right - width : rect.left;
     left = Math.min(Math.max(8, left), window.innerWidth - width - 8);
-    if (below >= 260 || below >= rect.top) {
+    if (below >= 340 || below >= rect.top) {
       style = { ...style, top: rect.bottom + 6, left };
     } else {
       style = { ...style, bottom: window.innerHeight - rect.top + 6, left };
@@ -115,9 +126,12 @@ export function ModelPicker({ value, models, onChange, defaultLabel, presets, co
   return (
     <>
       <button
+        type="button"
         ref={trigger}
         className={`mp-trigger ${compact ? 'compact' : ''} ${open ? 'open' : ''}`}
         disabled={disabled}
+        aria-haspopup="listbox"
+        aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
         title="切换模型"
       >
@@ -135,29 +149,38 @@ export function ModelPicker({ value, models, onChange, defaultLabel, presets, co
                   value={q}
                   placeholder="搜索模型，或直接输入模型名 / 豆包接入点 ID（如 ep-...）"
                   onChange={(e) => {
-                    setQ(e.target.value);
-                    setActive(0);
+                    const nextQ = e.target.value;
+                    setQ(nextQ);
+                    setActive(nextQ.trim() ? 1 : 0);
                   }}
                   onKeyDown={(e) => {
                     if (e.key === 'ArrowDown') {
                       e.preventDefault();
-                      setActive((a) => Math.min(a + 1, list.length));
+                      setActive((a) => Math.min(a + 1, maxActiveIdx));
                     } else if (e.key === 'ArrowUp') {
                       e.preventDefault();
                       setActive((a) => Math.max(a - 1, 0));
                     } else if (e.key === 'Enter') {
                       e.preventDefault();
-                      const m = list[active - 1];
-                      if (m) choose(m.id);
-                      else if (showManualOption) choose(trimmedQ);
-                      else choose('');
+                      if (active === 0) {
+                        choose('');
+                      } else if (active >= 1 && active <= list.length) {
+                        choose(list[active - 1].id);
+                      } else if (showManualOption) {
+                        choose(trimmedQ);
+                      } else {
+                        choose('');
+                      }
                     }
                   }}
                 />
               </div>
 
-              <div className="mp-list">
+              <div className="mp-list" role="listbox">
                 <button
+                  type="button"
+                  role="option"
+                  aria-selected={!value}
                   className={`mp-item ${active === 0 ? 'on' : ''} ${!value ? 'sel' : ''}`}
                   onMouseEnter={() => setActive(0)}
                   onClick={() => choose('')}
@@ -171,6 +194,9 @@ export function ModelPicker({ value, models, onChange, defaultLabel, presets, co
 
                 {list.map((m, i) => (
                   <button
+                    type="button"
+                    role="option"
+                    aria-selected={value === m.id}
                     key={m.id}
                     className={`mp-item ${active === i + 1 ? 'on' : ''} ${value === m.id ? 'sel' : ''}`}
                     onMouseEnter={() => setActive(i + 1)}
@@ -196,7 +222,10 @@ export function ModelPicker({ value, models, onChange, defaultLabel, presets, co
                 {showManualOption ? (
                   <button
                     type="button"
-                    className="mp-item on"
+                    role="option"
+                    aria-selected={false}
+                    className={`mp-item ${active === list.length + 1 ? 'on' : ''}`}
+                    onMouseEnter={() => setActive(list.length + 1)}
                     onClick={() => choose(trimmedQ)}
                   >
                     <div className="mp-main">

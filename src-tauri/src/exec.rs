@@ -278,8 +278,24 @@ fn check_clean_forbidden(clean: &str) -> Option<&'static str> {
 
     // 保护 Windows DPAPI 密钥库、用户凭据保险箱、SSH/云密钥与 Cleara 自身配置，以及 AI CLI 登录凭据文件
     let rel_parts: Vec<&str> = rel.split('\\').filter(|s| !s.is_empty()).collect();
-    if rel_parts.len() >= 3 && rel_parts[0] == "users" {
-        let user_rel = rel_parts[2..].join("\\");
+    let user_rel_opt: Option<String> = if rel_parts.len() >= 3 && rel_parts[0] == "users" {
+        Some(rel_parts[2..].join("\\"))
+    } else if let Ok(up) = std::env::var("USERPROFILE") {
+        let up_norm = up.trim().trim_end_matches('\\').replace('/', "\\").to_lowercase();
+        if !up_norm.is_empty() && path_has_component_prefix(&low, &up_norm) {
+            let suffix = low[up_norm.len()..].trim_start_matches('\\');
+            if !suffix.is_empty() {
+                Some(suffix.to_string())
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if let Some(user_rel) = user_rel_opt {
         const USER_CRITICAL: &[&str] = &[
             "appdata\\roaming\\microsoft\\protect",
             "appdata\\roaming\\microsoft\\crypto",
@@ -306,9 +322,10 @@ fn check_clean_forbidden(clean: &str) -> Option<&'static str> {
         {
             return Some("系统凭据/加密密钥/SSH 密钥或软件核心配置目录，严禁删除");
         }
-        // 允许用户按需清理 .codex / .claude / .workbuddy-ai / .gemini / .opencode / .cc-switch / .config\magpie 里的日志与历史，但硬保护登录鉴权、数据库与主配置文件
+        // 允许用户按需清理 .codex / .claude / .workbuddy / .workbuddy-ai / .gemini / .opencode / .cc-switch / .config\magpie 里的日志与历史，但硬保护登录鉴权、数据库与主配置文件
         if path_has_component_prefix(&user_rel, ".codex")
             || path_has_component_prefix(&user_rel, ".claude")
+            || path_has_component_prefix(&user_rel, ".workbuddy")
             || path_has_component_prefix(&user_rel, ".workbuddy-ai")
             || path_has_component_prefix(&user_rel, ".gemini")
             || path_has_component_prefix(&user_rel, ".opencode")

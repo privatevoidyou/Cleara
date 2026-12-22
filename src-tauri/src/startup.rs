@@ -71,26 +71,40 @@ fn extract_startup_exe(cmd: &str) -> String {
     if Path::new(s).is_file() {
         return s.to_string();
     }
-    // 尝试按空格边界寻找真实存在的 .exe / .bat / .cmd / .lnk / .vbs 路径
+    // 尝试按空白边界寻找 .exe / .bat / .cmd / .lnk / .vbs 路径：
+    // 优先命中真实存在的文件；若目标已卸载，则退回首个合法可执行扩展名边界（避免带空格路径截断成 C:\Program）
     let bytes = s.as_bytes();
-    let mut best: Option<&str> = None;
+    let mut best_existing: Option<&str> = None;
+    let mut best_syntax: Option<&str> = None;
+    let is_exec_ext = |low: &str| {
+        low.ends_with(".exe")
+            || low.ends_with(".cmd")
+            || low.ends_with(".bat")
+            || low.ends_with(".lnk")
+            || low.ends_with(".vbs")
+    };
     for (idx, b) in bytes.iter().enumerate() {
-        if *b == b' ' {
+        if b.is_ascii_whitespace() {
             let cand = s[..idx].trim();
             let low = cand.to_ascii_lowercase();
-            if (low.ends_with(".exe")
-                || low.ends_with(".cmd")
-                || low.ends_with(".bat")
-                || low.ends_with(".lnk")
-                || low.ends_with(".vbs"))
-                && Path::new(cand).exists()
-            {
-                best = Some(cand);
+            if is_exec_ext(&low) {
+                if best_syntax.is_none() {
+                    best_syntax = Some(cand);
+                }
+                if Path::new(cand).is_file() {
+                    best_existing = Some(cand);
+                }
             }
         }
     }
-    if let Some(found) = best {
+    if let Some(found) = best_existing {
         return found.to_string();
+    }
+    if let Some(found) = best_syntax {
+        return found.to_string();
+    }
+    if is_exec_ext(&s.to_ascii_lowercase()) {
+        return s.to_string();
     }
     s.split_whitespace().next().unwrap_or("").to_string()
 }
@@ -155,7 +169,7 @@ fn friendly_startup_display_name(raw_name: &str, exe_path: &str) -> String {
     if !exe_path.is_empty() && Path::new(exe_path).is_file() {
         if let Some(pe) = crate::booster::pe_display_name_cached(exe_path) {
             let trimmed = pe.trim();
-            if !trimmed.is_empty() && trimmed.len() <= 64 {
+            if !trimmed.is_empty() && trimmed.chars().count() <= 48 {
                 return trimmed.to_string();
             }
         }
@@ -339,7 +353,8 @@ pub fn list_startup_items() -> Vec<StartupItem> {
                 p_str.clone()
             };
             let target_exists = Path::new(&resolved_exe).exists();
-            let prot = protected_startup_reason(&clean_name, &resolved_exe);
+            let prot = protected_startup_reason(&clean_name, &resolved_exe)
+                .or_else(|| protected_startup_reason(&clean_name, &p_str));
             let display_name = friendly_startup_display_name(&clean_name, &resolved_exe);
             let category = classify_startup_category(
                 &clean_name,
@@ -447,7 +462,9 @@ pub fn set_startup_enabled(id: &str, enabled: bool) -> Result<StartupItem, Strin
         .ok_or_else(|| "找不到对应的开机启动项（可能已被移除）".to_string())?;
 
     if !enabled {
-        if let Some(reason) = protected_startup_reason(&matched.name, &matched.command) {
+        if let Some(reason) = protected_startup_reason(&matched.name, &matched.exe_path)
+            .or_else(|| protected_startup_reason(&matched.name, &matched.command))
+        {
             return Err(format!("安全保护：{}", reason));
         }
     }
@@ -547,6 +564,15 @@ mod tests {
 
         assert_eq!(strip_suffix_ci("MyApp.LNK", ".lnk"), Some("MyApp"));
         assert_eq!(strip_suffix_ci("MyApp.lnk.DISABLED", ".disabled"), Some("MyApp.lnk"));
+
+        // 已卸载目标（磁盘不存在）且无引号含空格命令，也不应截断为 C:\Program
+        let ghost_cmd = r"C:\Program Files\Deleted Vendor App\agent.exe --silent --helper other.exe";
+        assert_eq!(
+            extract_startup_exe(ghost_cmd),
+            r"C:\Program Files\Deleted Vendor App\agent.exe"
+        );
+        let ghost_no_args = r"C:\Program Files\Deleted Vendor App\agent.exe";
+        assert_eq!(extract_startup_exe(ghost_no_args), ghost_no_args);
     }
 
     #[test]

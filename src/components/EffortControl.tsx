@@ -93,7 +93,7 @@ export function EffortControl({ levels, value, defaultLevel = '', modelLabel, on
     : trackIdx >= 0 && n > 1
       ? trackIdx / (n - 1)
       : trackIdx >= 0
-        ? 1
+        ? 0.5
         : 0;
 
   // 严格按各模型真实档位：仅最后一档（以及 ∞ 持久模式）亮起星云炫彩效果，其余档位保持清爽电蓝
@@ -308,8 +308,8 @@ export function EffortControl({ levels, value, defaultLevel = '', modelLabel, on
                     role="slider"
                     tabIndex={0}
                     aria-valuemin={0}
-                    aria-valuemax={Math.max(0, n - 1)}
-                    aria-valuenow={Math.max(0, trackIdx)}
+                    aria-valuemax={Math.max(0, levels.length - 1)}
+                    aria-valuenow={Math.max(0, globalIdx)}
                     aria-valuetext={activeWord}
                     aria-label="推理强度"
                     onPointerDown={(e) => {
@@ -330,7 +330,7 @@ export function EffortControl({ levels, value, defaultLevel = '', modelLabel, on
                       dragRectRef.current = null;
                       const finalIdx = nearestIndex(r, n);
                       const lv = trackLevels[finalIdx];
-                      const snappedRatio = n > 1 ? finalIdx / (n - 1) : 1;
+                      const snappedRatio = n > 1 ? finalIdx / (n - 1) : 0.5;
                       springRef.current.target = snappedRatio;
                       if (prefersReducedMotion()) {
                         springRef.current.pos = snappedRatio;
@@ -358,23 +358,31 @@ export function EffortControl({ levels, value, defaultLevel = '', modelLabel, on
                       setDragIdx(null);
                     }}
                     onWheel={(e) => {
-                      if (draggingRef.current || n <= 1) return;
+                      if (draggingRef.current || levels.length <= 1) return;
+                      e.preventDefault();
                       const dir = e.deltaY < 0 || e.deltaX > 0 ? 1 : -1;
-                      const baseIdx = trackIdx < 0 ? 0 : trackIdx;
-                      const nextIdx = Math.max(0, Math.min(n - 1, baseIdx + dir));
-                      const lv = trackLevels[nextIdx];
+                      const rawIdx = activeKey ? levels.indexOf(activeKey) : 0;
+                      const baseIdx = rawIdx < 0 ? 0 : rawIdx;
+                      const nextIdx = Math.max(0, Math.min(levels.length - 1, baseIdx + dir));
+                      const lv = levels[nextIdx];
                       if (lv && lv !== value) onChange(lv);
                     }}
                     onKeyDown={(e) => {
                       const rawIdx = activeKey ? levels.indexOf(activeKey) : -1;
-                      if (e.key === 'ArrowRight') {
+                      if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
                         e.preventDefault();
                         const nextIdx = rawIdx < 0 ? 0 : Math.min(levels.length - 1, rawIdx + 1);
                         onChange(levels[nextIdx]);
-                      } else if (e.key === 'ArrowLeft') {
+                      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
                         e.preventDefault();
                         const nextIdx = rawIdx < 0 ? 0 : Math.max(0, rawIdx - 1);
                         onChange(levels[nextIdx]);
+                      } else if (e.key === 'Home') {
+                        e.preventDefault();
+                        if (levels[0]) onChange(levels[0]);
+                      } else if (e.key === 'End') {
+                        e.preventDefault();
+                        if (levels.length > 0) onChange(levels[levels.length - 1]);
                       }
                     }}
                   >

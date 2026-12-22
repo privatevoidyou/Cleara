@@ -16,16 +16,20 @@ import { useStore } from './state/store';
 import type { ThemeId } from './types';
 
 function readSavedChatWidth(): number {
-  const maxW = Math.min(580, Math.max(280, window.innerWidth - 580));
+  const maxW =
+    window.innerWidth <= 1120
+      ? Math.min(310, Math.max(260, window.innerWidth - 620))
+      : Math.min(580, Math.max(280, window.innerWidth - 580));
+  const fallback = window.innerWidth <= 1120 ? 290 : 376;
   try {
     const saved = Number(window.localStorage.getItem('cleaner.chatWidth'));
-    if (Number.isFinite(saved) && saved >= 280) {
-      return Math.round(Math.min(maxW, Math.max(280, saved)));
+    if (Number.isFinite(saved) && saved >= 260) {
+      return Math.round(Math.min(maxW, Math.max(260, saved)));
     }
   } catch {
     /* ignore */
   }
-  return Math.round(Math.min(maxW, 376));
+  return Math.round(Math.min(maxW, fallback));
 }
 
 function shouldAllowNativeContextMenu(target: EventTarget | null): boolean {
@@ -131,6 +135,8 @@ function MainApp() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'j') {
+        const st = useStore.getState();
+        if (st.scene === 'settings' || st.sheet) return;
         e.preventDefault();
         toggleChatCollapsed();
       }
@@ -138,6 +144,18 @@ function MainApp() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [toggleChatCollapsed]);
+
+  // 手动拖拽 AI 分割线时立即中止正在进行的展开/收起弹簧动画，避免抢宽度
+  useEffect(() => {
+    const cancelSpring = () => {
+      if (chatSpringRafRef.current !== null) {
+        cancelAnimationFrame(chatSpringRafRef.current);
+        chatSpringRafRef.current = null;
+      }
+    };
+    window.addEventListener('cleara:chat-drag-start', cancelSpring);
+    return () => window.removeEventListener('cleara:chat-drag-start', cancelSpring);
+  }, []);
 
   // 120fps 阻尼弹簧驱动右侧 AI 面板折叠 / 展开宽度
   useEffect(() => {
@@ -264,11 +282,11 @@ function MainApp() {
               tabIndex={chatCollapsed ? 0 : -1}
             >
               <Icon name="spark" />
-              <span>呼出 AI 顾问</span>
+              <span className="chat-reopen-txt">AI 顾问</span>
               {sending ? (
-                <span className="chat-reopen-badge live">分析中…</span>
+                <span className="chat-reopen-badge live">分析中</span>
               ) : unreadProposals > 0 ? (
-                <span className="chat-reopen-badge">+{unreadProposals} 推荐</span>
+                <span className="chat-reopen-badge">+{unreadProposals}</span>
               ) : null}
             </button>
           </div>
