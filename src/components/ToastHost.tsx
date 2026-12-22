@@ -14,8 +14,10 @@ export function ToastHost() {
   const clearToast = useStore((s) => s.clearToast);
 
   if (!toast || typeof document === 'undefined') return null;
-  const clickable = unreadProposals > 0 && toast.includes('AI 推荐');
-  const tone = resolveToastTone(toast);
+  const msg = toast.message;
+  const hasAction = !!toast.action;
+  const clickable = !hasAction && unreadProposals > 0 && msg.includes('AI 推荐');
+  const tone = resolveToastTone(msg);
 
   return createPortal(
     <div className="toast-host" role="status" aria-live="polite">
@@ -30,7 +32,21 @@ export function ToastHost() {
         title={clickable ? '点击跳转到左侧 AI 推荐' : '点击关闭提示'}
       >
         <i className={`toast-dot tone-${tone}`} aria-hidden="true" />
-        <span>{toast}</span>
+        <span>{msg}</span>
+        {toast.action ? (
+          <button
+            type="button"
+            className="toast-act-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              const fn = toast.action?.onClick;
+              clearToast();
+              fn?.();
+            }}
+          >
+            {toast.action.label}
+          </button>
+        ) : null}
       </div>
     </div>,
     document.body,

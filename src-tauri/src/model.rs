@@ -958,3 +958,66 @@ pub struct UpdateApplyResult {
     pub saved_path: String,
     pub message: String,
 }
+
+// ======================= AI 会话持久化 / 白名单 / 累计统计 =======================
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistedChatMsg {
+    pub id: String,
+    /// "me" | "ai"
+    pub role: String,
+    pub content: String,
+    #[serde(default)]
+    pub tools: Vec<String>,
+    #[serde(default)]
+    pub model: String,
+    /// 仅存轻量图片数量，不将大体积 Base64 正文落盘
+    #[serde(default)]
+    pub image_count: usize,
+    #[serde(default)]
+    pub proposals: Vec<Proposal>,
+    #[serde(default)]
+    pub uninstall_proposals: Vec<UninstallProposal>,
+    #[serde(default)]
+    pub error: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AiSessionSnapshot {
+    #[serde(default)]
+    pub version: u32,
+    #[serde(default)]
+    pub updated_at: u64,
+    #[serde(default)]
+    pub messages: Vec<PersistedChatMsg>,
+    #[serde(default)]
+    pub proposals: Vec<Proposal>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanStats {
+    #[serde(default)]
+    pub total_bytes: u64,
+    #[serde(default)]
+    pub total_files: u64,
+    #[serde(default)]
+    pub total_batches: u64,
+    #[serde(default)]
+    pub permanent_bytes: u64,
+    #[serde(default)]
+    pub recycle_bytes: u64,
+    #[serde(default)]
+    pub first_clean_at: u64,
+    #[serde(default)]
+    pub last_clean_at: u64,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct WhitelistUpdateResult {
+    pub settings: Settings,
+    pub added: Vec<String>,
+}

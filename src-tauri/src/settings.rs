@@ -53,7 +53,7 @@ pub fn load() -> Settings {
 fn load_strict_with_preserved_unlocked() -> Result<(Settings, Option<String>), String> {
     let p = path();
     if std::fs::symlink_metadata(&p).is_ok() && crate::util::has_reparse_ancestor_or_self(&p) {
-        return Err("配置文件路径包含重解析点，为防止配置被劫持已中止操作".into());
+        return Err("配置文件路径包含快捷链接或目录映射，为防止配置被劫持已中止操作".into());
     }
     match std::fs::read_to_string(&p) {
         Ok(s) => {
@@ -225,6 +225,90 @@ pub fn record_update_checked_now() -> u64 {
     now
 }
 
+/// 规范化单条白名单路径（去空白、统一反斜杠、去末尾多余斜杠、过滤无效占位文案）
+pub fn normalize_whitelist_entry(raw: &str) -> Option<String> {
+    let mut s = raw.trim().replace('/', "\\");
+    if s.is_empty() || s == "—" || s == "-" || s.contains('\0') {
+        return None;
+    }
+    if let Some((left, _)) = s.split_once('→') {
+        s = left.trim().to_string();
+    }
+    while s.len() > 3 && s.ends_with('\\') {
+        s.pop();
+    }
+    if s.is_empty() {
+        return None;
+    }
+    let looks_env = s.starts_with('%') && s[1..].contains('%');
+    let bytes = s.as_bytes();
+    let looks_drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && bytes[2] == b'\\';
+    if !looks_env && !looks_drive {
+        return None;
+    }
+    Some(s)
+}
+
+fn wl_key(s: &str) -> String {
+    let mut norm = s.trim().replace('/', "\\").to_ascii_lowercase();
+    while norm.len() > 3 && norm.ends_with('\\') {
+        norm.pop();
+    }
+    norm
+}
+
+/// 单锁原子追加白名单路径（保留现有 API Key / DPAPI 密文），返回更新后的脱敏设置与实际新增项
+pub fn add_whitelist_paths(raw_paths: &[String]) -> Result<(Settings, Vec<String>), String> {
+    let mut candidates: Vec<String> = Vec::new();
+    for raw in raw_paths {
+        if let Some(norm) = normalize_whitelist_entry(raw) {
+            let k = wl_key(&norm);
+            if !candidates.iter().any(|x| wl_key(x) == k) {
+                candidates.push(norm);
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return Err("没有可加入白名单的有效目录或文件路径".into());
+    }
+    let _g = SETTINGS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut st, preserved_dpapi) = load_strict_with_preserved_unlocked()?;
+    let mut added = Vec::new();
+    for c in candidates {
+        let k = wl_key(&c);
+        if !st.whitelist.iter().any(|x| wl_key(x) == k) {
+            st.whitelist.push(c.clone());
+            added.push(c);
+        }
+    }
+    if !added.is_empty() {
+        save_unlocked_with_preserved(&st, preserved_dpapi.as_deref())?;
+    }
+    Ok((sanitize_for_ui(st), added))
+}
+
+/// 单锁原子移出白名单路径（用于「不再提示」后点击 Toast 一键撤销）
+pub fn remove_whitelist_paths(raw_paths: &[String]) -> Result<Settings, String> {
+    let remove_keys: Vec<String> = raw_paths
+        .iter()
+        .filter_map(|r| normalize_whitelist_entry(r))
+        .map(|n| wl_key(&n))
+        .collect();
+    let _g = SETTINGS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut st, preserved_dpapi) = load_strict_with_preserved_unlocked()?;
+    if !remove_keys.is_empty() {
+        let before = st.whitelist.len();
+        st.whitelist.retain(|x| !remove_keys.contains(&wl_key(x)));
+        if st.whitelist.len() != before {
+            save_unlocked_with_preserved(&st, preserved_dpapi.as_deref())?;
+        }
+    }
+    Ok(sanitize_for_ui(st))
+}
+
 pub fn config_path() -> String {
     path().to_string_lossy().to_string()
 }
@@ -240,5 +324,24 @@ mod tests {
         assert!(endpoint_origin_changed("https://api.openai.com/v1", ""));
         assert!(!endpoint_origin_changed("https://api.openai.com/v1/models", "https://api.openai.com/v1/chat"));
         assert!(endpoint_origin_changed("https://api.openai.com/v1", "https://api.deepseek.com/v1"));
+    }
+
+    #[test]
+    fn normalize_whitelist_entry_filters_placeholders_and_cleans_slashes() {
+        assert_eq!(
+            normalize_whitelist_entry("  D:/Tools/Cache///  ").as_deref(),
+            Some(r"D:\Tools\Cache")
+        );
+        assert_eq!(
+            normalize_whitelist_entry(r"%APPDATA%\MyApp\").as_deref(),
+            Some(r"%APPDATA%\MyApp")
+        );
+        assert_eq!(
+            normalize_whitelist_entry(r"C:\Users\a\Desktop\foo.lnk → C:\Missing\a.exe").as_deref(),
+            Some(r"C:\Users\a\Desktop\foo.lnk")
+        );
+        assert_eq!(normalize_whitelist_entry("—"), None);
+        assert_eq!(normalize_whitelist_entry("系统回收站（全部磁盘）"), None);
+        assert_eq!(normalize_whitelist_entry("   "), None);
     }
 }

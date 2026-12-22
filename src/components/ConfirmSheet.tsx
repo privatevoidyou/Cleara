@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { api } from '../api';
+import { isHighRiskScanItem } from '../lib/risk';
 import { useStore } from '../state/store';
 import { fmtBytes, type BlockingApp } from '../types';
 import { Icon } from './Icons';
@@ -18,6 +19,7 @@ export function ConfirmSheet() {
     setSheet,
     startClean,
     replanAfterCloseApps,
+    removeItemFromPendingPlan,
     switchPlanDeleteMode,
     toast_,
   } = useStore(
@@ -31,6 +33,7 @@ export function ConfirmSheet() {
       setSheet: s.setSheet,
       startClean: s.startClean,
       replanAfterCloseApps: s.replanAfterCloseApps,
+      removeItemFromPendingPlan: s.removeItemFromPendingPlan,
       switchPlanDeleteMode: s.switchPlanDeleteMode,
       toast_: s.toast_,
     })),
@@ -39,6 +42,9 @@ export function ConfirmSheet() {
   const [blockingApps, setBlockingApps] = useState<BlockingApp[]>([]);
   const [closedNames, setClosedNames] = useState<string[]>([]);
   const [closingId, setClosingId] = useState<string | null>(null);
+  const [expandHigh, setExpandHigh] = useState(false);
+  const [expandOther, setExpandOther] = useState(false);
+  const [expandRegular, setExpandRegular] = useState(false);
   const wasOpenRef = useRef(false);
 
   useEffect(() => {
@@ -48,6 +54,9 @@ export function ConfirmSheet() {
       setAck(false);
       setClosedNames([]);
       setClosingId(null);
+      setExpandHigh(false);
+      setExpandOther(false);
+      setExpandRegular(false);
     }
     if (sheet) {
       setBlockingApps(plan?.blockingApps ?? []);
@@ -106,42 +115,13 @@ export function ConfirmSheet() {
     }
   };
 
-  const isHighRiskPath = (p: string) => {
-    const low = (p || '').replace(/\//g, '\\').toLowerCase();
-    return (
-      low.endsWith('.vhdx') ||
-      low.endsWith('.vhd') ||
-      low.endsWith('.vmdk') ||
-      low.endsWith('.vdi') ||
-      low.endsWith('.qcow2') ||
-      low.includes('\\db_storage') ||
-      low.includes('\\nt_db') ||
-      low.includes('\\micromsg') ||
-      low.includes('\\msg3.0.db') ||
-      low.includes('\\.claude\\') ||
-      low.includes('\\.codex\\') ||
-      low.includes('\\.gemini\\antigravity\\brain') ||
-      low.includes('\\.workbuddy\\') ||
-      low.includes('\\.workbuddy-ai\\') ||
-      low.includes('\\.cache\\') ||
-      low.endsWith('\\.cache') ||
-      low.includes('\\.ollama\\models') ||
-      low.includes('\\.lmstudio\\models')
-    );
-  };
-
   const frozenHighSet = new Set(plan.highRiskItemIds ?? []);
   const targetList = (pendingQueuedItems ?? []).map((it) => {
-    const highRisk =
-      frozenHighSet.has(it.id) ||
-      it.cat === 'deep_chat_db' ||
-      it.cat === 'deep_ai_data' ||
-      it.cat === 'deep_model_cache' ||
-      it.cat === 'deep_locked' ||
-      isHighRiskPath(it.path);
+    const highRisk = isHighRiskScanItem(it, frozenHighSet);
     return {
       id: it.id,
       name: it.name,
+      tot: it.tot,
       path: it.path,
       why: it.why,
       cat: it.cat,
@@ -167,11 +147,21 @@ export function ConfirmSheet() {
   const hasAgentOrCaution = targetList.some(
     (it) => it.cat === 'agent' || it.risk === 'caution' || it.risk === 'ban',
   );
-  const shownTargets = targetList
-    .filter((it) => it.highlight && !(recycleBlockedByMode && it.id === 'sys_recycle'))
+  const activeTargets = targetList.filter((it) => !(recycleBlockedByMode && it.id === 'sys_recycle'));
+  const shownTargets = activeTargets
+    .filter((it) => it.highlight)
     .sort((a, b) => Number(b.highRisk) - Number(a.highRisk));
   const highRiskTargets = shownTargets.filter((it) => it.highRisk);
   const otherTargets = shownTargets.filter((it) => !it.highRisk);
+  const regularTargets = activeTargets.filter((it) => !it.highlight);
+  const hasHighlightedTargets = highRiskTargets.length > 0 || otherTargets.length > 0;
+  const visibleHighTargets = expandHigh ? highRiskTargets : highRiskTargets.slice(0, 8);
+  const visibleOtherTargets = expandOther ? otherTargets : otherTargets.slice(0, 8);
+  const visibleRegularTargets = expandRegular
+    ? regularTargets
+    : hasHighlightedTargets
+      ? []
+      : regularTargets.slice(0, 8);
   const hasHighRisk =
     highRiskTargets.length > 0 ||
     chatDbCount > 0 ||
@@ -229,24 +219,47 @@ export function ConfirmSheet() {
               <div className="confirm-high-tray-head">
                 <Icon name="alert" />
                 <span>
-                  包含 {highRiskTargets.length} 项高影响个人数据，请逐项确认删后后果（选择权完全由你决定）
+                  包含 {highRiskTargets.length} 项高影响个人数据，请逐项确认删后后果（可点右侧 × 临时移出）
                 </span>
               </div>
               <ul>
-                {highRiskTargets.slice(0, 8).map((it) => (
-                  <li key={`hr-${it.id}-${it.path}`}>
-                    <b>
-                      <span className="risk-excl" title="高影响项：请确认删后后果">
-                        <Icon name="alert" />
-                      </span>
-                      {it.name}
-                    </b>
-                    {it.why ? <span className="sheet-target-why">{it.why}</span> : null}
-                    {it.path ? <code title={it.path}>{it.path}</code> : null}
+                {visibleHighTargets.map((it) => (
+                  <li key={`hr-${it.id}-${it.path}`} className="sheet-target-row">
+                    <div className="sheet-target-copy">
+                      <b>
+                        <span className="risk-excl" title="高影响项：请确认删后后果">
+                          <Icon name="alert" />
+                        </span>
+                        <span>{it.name}</span>
+                        {it.tot ? <em className="sheet-target-size">{it.tot}</em> : null}
+                      </b>
+                      {it.why ? <span className="sheet-target-why">{it.why}</span> : null}
+                      {it.path ? <code title={it.path}>{it.path}</code> : null}
+                    </div>
+                    <button
+                      type="button"
+                      className="sheet-remove-btn"
+                      disabled={planning || closingId !== null}
+                      onClick={() => void removeItemFromPendingPlan(it.id)}
+                      title="仅本次移出待清理清单（同步取消勾选）"
+                      aria-label={`从本次清单移出 ${it.name}`}
+                    >
+                      <Icon name="close" />
+                    </button>
                   </li>
                 ))}
                 {highRiskTargets.length > 8 ? (
-                  <li className="more">另有 {highRiskTargets.length - 8} 项高影响条目未展开…</li>
+                  <li className="more">
+                    <button
+                      type="button"
+                      className="sheet-more-btn"
+                      onClick={() => setExpandHigh((v) => !v)}
+                    >
+                      {expandHigh
+                        ? '收起高影响清单'
+                        : `展开全部 ${highRiskTargets.length} 项高影响条目（另有 ${highRiskTargets.length - 8} 项）`}
+                    </button>
+                  </li>
                 ) : null}
               </ul>
             </div>
@@ -255,20 +268,113 @@ export function ConfirmSheet() {
           {otherTargets.length > 0 ? (
             <div className="sheet-targets">
               <div className="sheet-targets-head">
-                其余需核对条目（共 {otherTargets.length} 项）
+                <span>其余需核对条目（共 {otherTargets.length} 项）</span>
+                {otherTargets.length > 8 ? (
+                  <button
+                    type="button"
+                    className="sheet-more-btn"
+                    onClick={() => setExpandOther((v) => !v)}
+                  >
+                    {expandOther ? '收起' : `展开全部 ${otherTargets.length} 项`}
+                  </button>
+                ) : null}
               </div>
               <ul>
-                {otherTargets.slice(0, 8).map((it) => (
-                  <li key={`${it.id}-${it.path}`}>
-                    <b>{it.name}</b>
-                    {it.why ? <span className="sheet-target-why">{it.why}</span> : null}
-                    {it.path ? <code title={it.path}>{it.path}</code> : null}
+                {visibleOtherTargets.map((it) => (
+                  <li key={`${it.id}-${it.path}`} className="sheet-target-row">
+                    <div className="sheet-target-copy">
+                      <b>
+                        <span>{it.name}</span>
+                        {it.tot ? <em className="sheet-target-size">{it.tot}</em> : null}
+                      </b>
+                      {it.why ? <span className="sheet-target-why">{it.why}</span> : null}
+                      {it.path ? <code title={it.path}>{it.path}</code> : null}
+                    </div>
+                    <button
+                      type="button"
+                      className="sheet-remove-btn"
+                      disabled={planning || closingId !== null}
+                      onClick={() => void removeItemFromPendingPlan(it.id)}
+                      title="仅本次移出待清理清单（同步取消勾选）"
+                      aria-label={`从本次清单移出 ${it.name}`}
+                    >
+                      <Icon name="close" />
+                    </button>
                   </li>
                 ))}
-                {otherTargets.length > 8 ? (
-                  <li className="more">另有 {otherTargets.length - 8} 项未展开…</li>
+                {!expandOther && otherTargets.length > 8 ? (
+                  <li className="more">
+                    <button
+                      type="button"
+                      className="sheet-more-btn"
+                      onClick={() => setExpandOther(true)}
+                    >
+                      展开全部 {otherTargets.length} 项（另有 {otherTargets.length - 8} 项未展开）
+                    </button>
+                  </li>
                 ) : null}
               </ul>
+            </div>
+          ) : null}
+
+          {regularTargets.length > 0 ? (
+            <div className="sheet-targets sheet-regular-box">
+              <div className="sheet-targets-head">
+                <span>
+                  {hasHighlightedTargets
+                    ? `常规缓存条目（共 ${regularTargets.length} 项）`
+                    : `本次待清理条目（共 ${regularTargets.length} 项）`}
+                </span>
+                {(hasHighlightedTargets || regularTargets.length > 8) ? (
+                  <button
+                    type="button"
+                    className="sheet-more-btn"
+                    onClick={() => setExpandRegular((v) => !v)}
+                  >
+                    {expandRegular
+                      ? '收起'
+                      : hasHighlightedTargets
+                        ? `展开查看全部 ${regularTargets.length} 项`
+                        : `展开全部 ${regularTargets.length} 项`}
+                  </button>
+                ) : null}
+              </div>
+              {visibleRegularTargets.length > 0 ? (
+                <ul>
+                  {visibleRegularTargets.map((it) => (
+                    <li key={`reg-${it.id}-${it.path}`} className="sheet-target-row">
+                      <div className="sheet-target-copy">
+                        <b>
+                          <span>{it.name}</span>
+                          {it.tot ? <em className="sheet-target-size">{it.tot}</em> : null}
+                        </b>
+                        {it.path ? <code title={it.path}>{it.path}</code> : null}
+                      </div>
+                      <button
+                        type="button"
+                        className="sheet-remove-btn"
+                        disabled={planning || closingId !== null}
+                        onClick={() => void removeItemFromPendingPlan(it.id)}
+                        title="仅本次移出待清理清单（同步取消勾选）"
+                        aria-label={`从本次清单移出 ${it.name}`}
+                      >
+                        <Icon name="close" />
+                      </button>
+                    </li>
+                  ))}
+                  {!expandRegular && !hasHighlightedTargets && regularTargets.length > 8 ? (
+                    <li className="more">
+                      <button
+                        type="button"
+                        className="sheet-more-btn"
+                        onClick={() => setExpandRegular(true)}
+                      >
+                        展开全部 {regularTargets.length} 项（另有 {regularTargets.length - 8} 项未展开）
+                      </button>
+                    </li>
+                  ) : null}
+                </ul>
+              ) : null}
             </div>
           ) : null}
 
@@ -420,7 +526,7 @@ export function ConfirmSheet() {
             ) : null}
             <li>
               <Icon name="check" />
-              <span>已硬封死 C:\Windows、Windows 内置组件与 SSH/DPAPI 凭据；占用文件自动跳过，绝不导致蓝屏。</span>
+              <span>已硬封死 C:\Windows、Windows 内置组件与系统加密凭据/SSH 密钥；占用文件自动跳过，绝不导致蓝屏。</span>
             </li>
             {plan.blocked.length > 0 ? (
               <li className="warn">

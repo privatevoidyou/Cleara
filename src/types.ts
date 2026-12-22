@@ -691,6 +691,70 @@ export interface UpdateApplyResult {
   message: string;
 }
 
+export interface PersistedChatMsg {
+  id: string;
+  role: 'me' | 'ai';
+  content: string;
+  tools?: string[];
+  model?: string;
+  imageCount?: number;
+  proposals?: Proposal[];
+  uninstallProposals?: UninstallProposal[];
+  error?: boolean;
+}
+
+export interface AiSessionSnapshot {
+  version: number;
+  updatedAt: number;
+  messages: PersistedChatMsg[];
+  proposals: Proposal[];
+}
+
+export interface CleanStats {
+  totalBytes: number;
+  totalFiles: number;
+  totalBatches: number;
+  permanentBytes: number;
+  recycleBytes: number;
+  firstCleanAt: number;
+  lastCleanAt: number;
+}
+
+export interface WhitelistUpdateResult {
+  settings: Settings;
+  added: string[];
+}
+
+export interface ChatEntry {
+  id: string;
+  role: 'me' | 'ai';
+  content: string;
+  images?: string[];
+  /** 历史恢复时记录原消息曾附带的图片数量（不将 Base64 落盘） */
+  imageCount?: number;
+  /** 离线/不支持图片的提供商或切换端点前的截图，绝不自动转发给后续新端点 */
+  noForwardImages?: boolean;
+  tools?: string[];
+  model?: string;
+  proposals?: Proposal[];
+  uninstallProposals?: UninstallProposal[];
+  extractNote?: string;
+  extractReasons?: string[];
+  suggestApps?: boolean;
+  streaming?: boolean;
+  error?: boolean;
+}
+
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
+export interface ToastState {
+  message: string;
+  action?: ToastAction;
+}
+
 export const RISK_LABEL: Record<Risk, string> = {
   safe: '安全',
   suggest: '建议清理',

@@ -986,7 +986,7 @@ where
     };
 
     if crate::util::has_reparse_ancestor_or_self(&dest_dir) {
-        return Err("更新目标目录包含重解析点，已中止下载".into());
+        return Err("更新目标目录包含快捷链接或目录映射，已中止下载".into());
     }
     let tmp_path = dest_dir.join(format!(".cleara-upd-{}.downloading", crate::util::random_token_hex()));
     let final_path = dest_dir.join(&safe_name);

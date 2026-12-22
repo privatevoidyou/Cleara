@@ -107,7 +107,7 @@ static SNAPSHOT_LOCK: Mutex<()> = Mutex::new(());
 
 fn load_snapshots(path: &Path) -> Result<Vec<DiskSnapshot>, String> {
     if std::fs::symlink_metadata(path).is_ok() && crate::util::has_reparse_ancestor_or_self(path) {
-        return Err("历史快照路径包含重解析点".into());
+        return Err("历史快照路径包含快捷链接或目录映射".into());
     }
     match std::fs::read_to_string(path) {
         Ok(s) => serde_json::from_str::<Vec<DiskSnapshot>>(s.trim_start_matches('\u{feff}'))

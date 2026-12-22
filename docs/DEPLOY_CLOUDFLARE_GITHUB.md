@@ -12,11 +12,10 @@
 
 ## 1. 日常发版流程（升级新版本时）
 
-1. 同步修改版本号（如 `0.7.1`）：
-   - `package.json` / `package-lock.json`
+1. 同步修改版本号（如 `0.7.5`）：
+   - `package.json` / `package-lock.json`（前端 `store.ts` 已自动从 `package.json` 注入 `__APP_VERSION__`）
    - `src-tauri/Cargo.toml` / `src-tauri/tauri.conf.json`
-   - `src/components/SettingsPage.tsx`
-   - `website/index.html` / `website/download-config.js`
+   - `website/index.html` / `website/download-config.js` / `website/app.js`
 2. 本地验证并打包单文件便携版：
    ```powershell
    npm.cmd run build
@@ -61,9 +60,10 @@
    ```powershell
    npx.cmd wrangler pages deploy website --project-name cleara-app --branch main --commit-dirty=true
    ```
-6. 推送代码与版本标签到 **GitHub**（触发 GitHub Actions 发布 GitHub Release）：
+6. 推送代码与版本标签到 **GitHub**（⚠️ 注意：切勿使用 `git add -A`，避免把未跟踪的 `promo/` 目录或 `.github/workflows/` 提交进历史）：
    ```powershell
-   git add -A
+   git add -u
+   # 如有新建源码文件，显式 git add <路径>
    git commit -m "chore(release): Cleara $tag"
    git push origin main
    git tag $tag

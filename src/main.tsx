@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import App from './App';
 import './styles/tokens.css';
 import './styles/app.css';
+import './styles/v075.css';
 
 const log = (m: string) => {
   try {

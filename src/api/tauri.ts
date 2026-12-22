@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type {
   AgentInfo,
+  AiSessionSnapshot,
   AppInfo,
   AppMeta,
   BoosterConfig,
@@ -11,6 +12,7 @@ import type {
   ChatReply,
   ChatStreamEvent,
   CleanProgress,
+  CleanStats,
   CloseAppsResult,
   DeepScanResult,
   DirMeasure,
@@ -21,6 +23,7 @@ import type {
   JobResult,
   JournalEntry,
   MemStatus,
+  PersistedChatMsg,
   Plan,
   PlanProgress,
   ProbeResult,
@@ -32,6 +35,7 @@ import type {
   UpdateCheckResult,
   UpdateProgress,
   VirtualMemoryInfo,
+  WhitelistUpdateResult,
 } from '../types';
 
 export const isTauriRuntime = () =>
@@ -90,8 +94,16 @@ export const tauriApi = {
       model: patch.model ?? null,
       reasoningEffort: patch.reasoningEffort ?? null,
     }),
+  addWhitelistPaths: (paths: string[]) =>
+    invoke<WhitelistUpdateResult>('add_whitelist_paths', { paths }),
+  removeWhitelistPaths: (paths: string[]) =>
+    invoke<Settings>('remove_whitelist_paths', { paths }),
 
   clearAgentProposals: () => invoke<void>('clear_agent_proposals').catch(() => {}),
+  getAiSession: () => invoke<AiSessionSnapshot>('get_ai_session'),
+  saveAiChatHistory: (messages: PersistedChatMsg[]) =>
+    invoke<void>('save_ai_chat_history', { messages }).catch(() => {}),
+  clearAiChatHistory: () => invoke<void>('clear_ai_chat_history').catch(() => {}),
   chatStream: (requestId: string, messages: ChatMsg[]) =>
     invoke<ChatReply>('chat_send_stream', { requestId, messages }),
   chatCancel: (requestId: string) => invoke<void>('chat_cancel', { requestId }).catch(() => {}),
@@ -111,6 +123,7 @@ export const tauriApi = {
   cancelClean: () => invoke<void>('cancel_clean').catch(() => {}),
 
   listJournal: () => invoke<JournalEntry[]>('list_journal'),
+  getCleanStats: () => invoke<CleanStats>('get_clean_stats'),
   clearJournal: () => invoke<void>('clear_journal'),
   journalPath: () => invoke<string>('journal_path'),
   openRecycleBin: () => invoke<void>('open_recycle_bin'),

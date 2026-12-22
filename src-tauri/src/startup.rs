@@ -498,7 +498,7 @@ pub fn set_startup_enabled(id: &str, enabled: bool) -> Result<StartupItem, Strin
                 _ => return Err("未知启动文件夹".into()),
             };
             if has_reparse_ancestor_or_self(&dir) {
-                return Err("启动文件夹包含重解析点，已拒绝修改".into());
+                return Err("启动文件夹包含快捷链接或目录映射，已拒绝修改".into());
             }
             let current_path = Path::new(&matched.command);
             let Some(cur_fname) = current_path.file_name().and_then(|s| s.to_str()) else {
@@ -515,7 +515,7 @@ pub fn set_startup_enabled(id: &str, enabled: bool) -> Result<StartupItem, Strin
                     let disabled = dir.join(cur_fname);
                     let active = dir.join(base_name);
                     if is_reparse_point(&disabled) {
-                        return Err("目标启动项是重解析点，已拒绝".into());
+                        return Err("目标启动项是快捷链接或目录映射，已拒绝".into());
                     }
                     if std::fs::symlink_metadata(&active).is_ok() {
                         return Err(format!("启用失败：同名文件 {} 已存在", base_name));

@@ -466,6 +466,21 @@ fn is_known_cache_or_temp_path(clean: &str) -> bool {
     CACHE_MARKERS.iter().any(|m| low.contains(m))
 }
 
+/// 规范化 AI 提议条目的风险等级：对聊天库、AI 记忆、大模型缓存、虚拟磁盘、含 .git 仓库与未知非缓存目录强制降级为 caution
+pub(crate) fn sanitize_proposal_risk(path: &str, raw_risk: &str) -> String {
+    if is_user_choice_caution_path(path)
+        || exec::is_chat_db_path_str(path)
+        || !is_known_cache_or_temp_path(path)
+    {
+        return "caution".to_string();
+    }
+    match raw_risk {
+        "safe" => "safe".to_string(),
+        "suggest" => "suggest".to_string(),
+        _ => "caution".to_string(),
+    }
+}
+
 /// Agent 提议路径强守卫（严守 Windows 系统组件、DPAPI/.ssh 凭据、聊天数据库、个人库根目录；
 /// 放开具体子文件/旧安装包/全盘非系统目录/.codex 历史记忆/聊天媒体/ProgramData 第三方缓存，把选择权留给用户）：
 pub fn agent_path_allowed(path: &str) -> bool {
@@ -993,12 +1008,12 @@ fn propose_items_with_roots(
             continue;
         }
         if !agent_path_allowed(&path) {
-            rejected.push(json!({"path": display_path, "why": "命中个人资料库、同步盘、敏感目录、重解析点或层级过浅，禁止建议"}));
+            rejected.push(json!({"path": display_path, "why": "命中个人资料库、同步盘、敏感目录、快捷链接或层级过浅，禁止建议"}));
             continue;
         }
         let p = Path::new(&path);
         if !p.exists() || has_reparse_ancestor_or_self(p) {
-            rejected.push(json!({"path": display_path, "why": "路径不存在或包含重解析点"}));
+            rejected.push(json!({"path": display_path, "why": "路径不存在或包含快捷链接/目录映射"}));
             continue;
         }
         if matcher.matches_strict(p) {
@@ -1084,18 +1099,7 @@ fn propose_items_with_roots(
             rejected.push(json!({"path": item.display_path, "why": "没有可处理的普通文件"}));
             continue;
         }
-        let risk = if is_user_choice_caution_path(&item.path)
-            || exec::is_chat_db_path_str(&item.path)
-            || !is_known_cache_or_temp_path(&item.path)
-        {
-            "caution"
-        } else {
-            match item.risk_raw.as_str() {
-                "safe" => "safe",
-                "suggest" => "suggest",
-                _ => "caution",
-            }
-        };
+        let risk = sanitize_proposal_risk(&item.path, &item.risk_raw);
         added += 1;
         out.push(Proposal {
             id: format!("agent_{}", &random_token_hex()[..12]),
@@ -1104,7 +1108,7 @@ fn propose_items_with_roots(
             tot: fmt_size(bytes),
             mb: to_mb(bytes),
             files: file_count,
-            risk: risk.to_string(),
+            risk,
             why: if item.reason.is_empty() {
                 "AI 推荐 · 请核对路径后按需清理".into()
             } else {

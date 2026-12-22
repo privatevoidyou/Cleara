@@ -1,0 +1,170 @@
+import type { ChatEntry, PersistedChatMsg, Proposal, ScanItem, ScanResult } from '../types';
+
+export const CHAT_COLLAPSED_KEY = 'cleaner.chatCollapsed';
+export const MAX_PERSISTED_CHAT_MESSAGES = 40;
+export const LOCKED_CATS = new Set(['reg']);
+
+export const WELCOME_CHAT: ChatEntry = {
+  id: 'welcome',
+  role: 'ai',
+  content:
+    '你好！我可以帮你看哪些缓存放心删、为什么 C 盘满了，或者哪些不常用的软件可以安全卸载。我只提供建议，不会自动删改你电脑里的文件。',
+};
+
+/** 读取用户显式设置的 AI 侧栏折叠偏好；未手动切换过返回 null（供首次无 AI 自动折叠判定） */
+export function readExplicitChatCollapsedPref(): boolean | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    const raw = window.localStorage.getItem(CHAT_COLLAPSED_KEY);
+    if (raw === '1') return true;
+    if (raw === '0') return false;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeExplicitChatCollapsedPref(collapsed: boolean): void {
+  try {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(CHAT_COLLAPSED_KEY, collapsed ? '1' : '0');
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+/** 仅当用户从未手动展开/折叠过且当前未连接任何本机/云端 AI 时，自动温和折叠右侧 AI 栏 */
+export function shouldAutoCollapseAiPanel(explicitPref: boolean | null, connected: boolean): boolean {
+  return explicitPref === null && !connected;
+}
+
+/** 将前端对话记录转为可落盘的轻量结构（跳过欢迎语与流式占位、不存图片 Base64、上限 40 条） */
+export function toPersistedChatMessages(chat: readonly ChatEntry[]): PersistedChatMsg[] {
+  const out: PersistedChatMsg[] = [];
+  for (const m of chat) {
+    if (m.id === 'welcome' || m.streaming) continue;
+    const content = m.content.trim();
+    const imageCount = m.images?.length ?? m.imageCount ?? 0;
+    const hasCards = (m.proposals?.length ?? 0) > 0 || (m.uninstallProposals?.length ?? 0) > 0;
+    if (!content && imageCount === 0 && !hasCards) continue;
+    out.push({
+      id: m.id,
+      role: m.role,
+      content,
+      tools: m.tools && m.tools.length > 0 ? m.tools.slice(0, 24) : [],
+      model: m.model ?? '',
+      imageCount,
+      proposals: m.proposals && m.proposals.length > 0 ? m.proposals : [],
+      uninstallProposals:
+        m.uninstallProposals && m.uninstallProposals.length > 0 ? m.uninstallProposals : [],
+      error: !!m.error,
+    });
+  }
+  if (out.length > MAX_PERSISTED_CHAT_MESSAGES) {
+    return out.slice(out.length - MAX_PERSISTED_CHAT_MESSAGES);
+  }
+  return out;
+}
+
+/** 将落盘的轻量对话记录还原为前端 ChatEntry 列表（始终保留欢迎语在顶部） */
+export function fromPersistedChatMessages(saved: readonly PersistedChatMsg[]): ChatEntry[] {
+  if (!saved || saved.length === 0) return [WELCOME_CHAT];
+  const entries: ChatEntry[] = [WELCOME_CHAT];
+  for (const m of saved) {
+    if (!m || m.id === 'welcome') continue;
+    const role: 'me' | 'ai' = m.role === 'me' ? 'me' : 'ai';
+    entries.push({
+      id: m.id || `hist_${entries.length}`,
+      role,
+      content: m.content ?? '',
+      imageCount: m.imageCount && m.imageCount > 0 ? m.imageCount : undefined,
+      noForwardImages: (m.imageCount ?? 0) > 0 ? true : undefined,
+      tools: m.tools && m.tools.length > 0 ? m.tools : undefined,
+      model: m.model || undefined,
+      proposals: m.proposals && m.proposals.length > 0 ? m.proposals : undefined,
+      uninstallProposals:
+        m.uninstallProposals && m.uninstallProposals.length > 0 ? m.uninstallProposals : undefined,
+      error: !!m.error,
+    });
+  }
+  return entries;
+}
+
+export function recalcScanTotals(scan: ScanResult): ScanResult {
+  // 一键清理总计仅统计 sys / app / lnk（不包含独立页面「AI 推荐」），避免顶部数字与侧栏错位
+  const junkItems = scan.categories
+    .filter((c) => c.group === 1 && c.id !== 'agent' && !LOCKED_CATS.has(c.id))
+    .flatMap((c) => c.items)
+    .filter((it) => !it.pending);
+  const totalMb = junkItems.reduce((s, it) => s + it.mb, 0);
+  const defaultMb = junkItems.filter((it) => it.defaultOn).reduce((s, it) => s + it.mb, 0);
+  return { ...scan, totalMb, defaultMb };
+}
+
+export function mergeProposalsIntoScan(
+  curScan: ScanResult | null,
+  curChecked: Record<string, boolean>,
+  proposals: Proposal[],
+): { scan: ScanResult; checked: Record<string, boolean>; addedCount: number } {
+  const baseScan: ScanResult = curScan ?? {
+    categories: [],
+    totalMb: 0,
+    defaultMb: 0,
+    elapsedMs: 0,
+    scannedPaths: 0,
+    truncated: false,
+  };
+  const existing = baseScan.categories.find((c) => c.id === 'agent')?.items ?? [];
+  const checked = { ...curChecked };
+  const merged = existing.map((it) => ({ ...it }));
+  const indexByPath = new Map<string, number>();
+  merged.forEach((x, idx) => indexByPath.set(x.path.toLowerCase(), idx));
+  let addedCount = 0;
+
+  for (const p of proposals) {
+    const key = p.path.toLowerCase();
+    const freshItem: ScanItem = {
+      id: p.id,
+      cat: 'agent',
+      name: p.name,
+      tot: p.tot,
+      mb: p.mb,
+      files: p.files,
+      risk: p.risk,
+      path: p.path,
+      acc: '—',
+      lock: '展开后实时检测',
+      why: p.why,
+      defaultOn: false,
+      pending: false,
+      source: 'agent' as const,
+    };
+    const hitIdx = indexByPath.get(key);
+    if (hitIdx !== undefined) {
+      // 后端同路径覆盖了新 ID，前端同步更新为最新 ID 与体积，避免清理时快照 ID 失配报错
+      const oldId = merged[hitIdx].id;
+      if (oldId !== p.id) {
+        delete checked[oldId];
+      }
+      merged[hitIdx] = freshItem;
+    } else {
+      indexByPath.set(key, merged.length);
+      merged.push(freshItem);
+      addedCount += 1;
+    }
+    delete checked[p.id];
+  }
+  const agentCat = {
+    id: 'agent',
+    name: 'AI 推荐',
+    icon: 'spark',
+    group: 1,
+    items: merged,
+  };
+  const rest = baseScan.categories.filter((c) => c.id !== 'agent');
+  const idx = rest.findIndex((c) => c.group === 2);
+  const categories =
+    idx >= 0 ? [...rest.slice(0, idx), agentCat, ...rest.slice(idx)] : [...rest, agentCat];
+  return { scan: recalcScanTotals({ ...baseScan, categories }), checked, addedCount };
+}

@@ -1,13 +1,15 @@
 import { memo, useEffect, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { api } from '../api';
-import { itemCleanedMb, LOCKED_CATS, useStore } from '../state/store';
+import { extractWhitelistTargets, isHighRiskPath } from '../lib/risk';
+import { hasQuickScanResult, itemCleanedMb, LOCKED_CATS, useStore } from '../state/store';
 import { fmtBytes, fmtSize, RISK_LABEL, type ScanItem } from '../types';
 import { AppsView } from './AppsView';
 import { BoosterView } from './BoosterView';
 import { DeepCleanView } from './DeepCleanView';
 import { DiagnoseView } from './DiagnoseView';
 import { Icon } from './Icons';
+import { ItemContextMenu, type ContextMenuState } from './ItemContextMenu';
 import { LiquidButton } from './LiquidKit';
 import { StartupView } from './StartupView';
 import { TopBar } from './TopBar';
@@ -48,6 +50,7 @@ const Row = memo(function Row({
   liveSizeText,
   activeFile,
   busy,
+  onOpenContextMenu,
 }: {
   item: ScanItem;
   rowState: 'normal' | 'queued' | 'active' | 'done';
@@ -55,12 +58,14 @@ const Row = memo(function Row({
   liveSizeText: string;
   activeFile: string;
   busy: boolean;
+  onOpenContextMenu: (menu: ContextMenuState) => void;
 }) {
   const on = useStore((s) => !!s.checked[item.id]);
   const isOpenRaw = useStore((s) => !!s.open[item.id]);
   const toggle = useStore((s) => s.toggle);
   const toggleOpen = useStore((s) => s.toggleOpen);
   const sendChat = useStore((s) => s.sendChat);
+  const whitelistItem = useStore((s) => s.whitelistItem);
   const toast_ = useStore((s) => s.toast_);
 
   const lockedCat = LOCKED_CATS.has(item.cat);
@@ -69,30 +74,12 @@ const Row = memo(function Row({
   const [locks, setLocks] = useState<string[] | null>(null);
   const [loadingLocks, setLoadingLocks] = useState(false);
 
-  const isHighRiskItem = (() => {
-    if (rowState !== 'normal' || lockedCat) return false;
-    const low = (item.path || '').replace(/\//g, '\\').toLowerCase();
-    return (
-      low.endsWith('.vhdx') ||
-      low.endsWith('.vhd') ||
-      low.endsWith('.vmdk') ||
-      low.endsWith('.vdi') ||
-      low.endsWith('.qcow2') ||
-      low.includes('\\db_storage') ||
-      low.includes('\\nt_db') ||
-      low.includes('\\micromsg') ||
-      low.includes('\\msg3.0.db') ||
-      low.includes('\\.claude\\') ||
-      low.includes('\\.codex\\') ||
-      low.includes('\\.gemini\\antigravity\\brain') ||
-      low.includes('\\.workbuddy\\') ||
-      low.includes('\\.workbuddy-ai\\') ||
-      low.includes('\\.cache\\') ||
-      low.endsWith('\\.cache') ||
-      low.includes('\\.ollama\\models') ||
-      low.includes('\\.lmstudio\\models')
-    );
-  })();
+  const isHighRiskItem = rowState === 'normal' && !lockedCat && isHighRiskPath(item.path);
+  const canWhitelist =
+    !busy &&
+    !lockedCat &&
+    item.id !== 'sys_recycle' &&
+    extractWhitelistTargets(item.path).length > 0;
 
   const tag =
     rowState === 'done'
@@ -157,6 +144,59 @@ const Row = memo(function Row({
               return;
             }
             toggleOpen(item.id);
+          }}
+          onContextMenu={(e) => {
+            if (busy) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const actions: ContextMenuState['actions'] = [];
+            if (item.id === 'sys_recycle') {
+              actions.push({
+                id: 'recycle',
+                label: '打开系统回收站',
+                icon: 'folder',
+                onSelect: () => {
+                  api.openRecycleBin().catch((err) => toast_(`打开失败：${String(err)}`));
+                },
+              });
+            } else if (item.cat !== 'reg' && item.path && item.path !== '—') {
+              actions.push({
+                id: 'open',
+                label: '打开所在文件夹',
+                icon: 'folder',
+                onSelect: () => {
+                  const clean = item.path.includes('→') ? item.path.split('→')[0].trim() : item.path;
+                  api.openInExplorer(clean).catch((err) => toast_(`打开失败：${String(err)}`));
+                },
+              });
+            }
+            actions.push({
+              id: 'ask',
+              label: '问问 AI 能不能删',
+              icon: 'spark',
+              onSelect: () => {
+                void sendChat(
+                  `请用大白话精简告诉我「${item.name}」（路径：${item.path}，大小：${item.tot}）能不能放心删、删后会有什么影响？`,
+                );
+              },
+            });
+            if (canWhitelist) {
+              actions.push({
+                id: 'whitelist',
+                label: '不再提示（加入白名单）',
+                icon: 'shield',
+                tone: 'warn',
+                onSelect: () => {
+                  void whitelistItem({ name: item.name, path: item.path, itemId: item.id });
+                },
+              });
+            }
+            onOpenContextMenu({
+              x: e.clientX,
+              y: e.clientY,
+              title: item.name,
+              actions,
+            });
           }}
         >
           <button
@@ -288,6 +328,20 @@ const Row = memo(function Row({
                   >
                     问问 AI
                   </LiquidButton>
+                  {canWhitelist ? (
+                    <LiquidButton
+                      variant="glass"
+                      size="sm"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void whitelistItem({ name: item.name, path: item.path, itemId: item.id });
+                      }}
+                      title="将该目录加入路径白名单，后续扫描与清理均永久跳过"
+                    >
+                      <Icon name="shield" />
+                      不再提示（白名单）
+                    </LiquidButton>
+                  ) : null}
                 </div>
               </div>
             ) : null}
@@ -321,7 +375,10 @@ export function Main() {
     clearAgentProposals,
     setCat,
     sendChat,
+    showSettings,
+    cleanStats,
     disks,
+    toast_,
   } = useStore(
     useShallow((s) => ({
       scan: s.scan,
@@ -345,12 +402,16 @@ export function Main() {
       clearAgentProposals: s.clearAgentProposals,
       setCat: s.setCat,
       sendChat: s.sendChat,
+      showSettings: s.showSettings,
+      cleanStats: s.cleanStats,
       disks: s.disks,
+      toast_: s.toast_,
     })),
   );
 
   const [showReg, setShowReg] = useState(false);
   const [agentRiskFilter, setAgentRiskFilter] = useState<'all' | 'safe' | 'suggest' | 'caution'>('all');
+  const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
 
   useEffect(() => {
     if (agentRiskFilter === 'all') return;
@@ -390,7 +451,8 @@ export function Main() {
       );
     }
 
-    if (!scan) {
+    const hasQuickScan = hasQuickScanResult(scan);
+    if (!scan || (cat !== 'agent' && !hasQuickScan)) {
       if (error) {
         return (
           <div className="view-pad">
@@ -410,6 +472,17 @@ export function Main() {
             <h3>
               扫描范围 <span>点击右上角「开始扫描」后可逐项核对并一键清理</span>
             </h3>
+            {cleanStats && cleanStats.totalBytes > 0 ? (
+              <button
+                type="button"
+                className="idle-stats-pill"
+                onClick={() => showSettings(true, 'history')}
+                title="查看历史清理批次与累计释放记录"
+              >
+                累计已释放 <b>{fmtBytes(cleanStats.totalBytes)}</b>
+                <span>· {cleanStats.totalFiles.toLocaleString()} 个文件</span>
+              </button>
+            ) : null}
           </div>
           <div className="glass-sheet">
             {IDLE_SCOPES.map((s) => (
@@ -468,6 +541,7 @@ export function Main() {
           liveSizeText={liveSizeText}
           activeFile={activeFile}
           busy={busy}
+          onOpenContextMenu={setCtxMenu}
         />
       );
     };
@@ -529,6 +603,20 @@ export function Main() {
                         ? '关闭正在使用这些缓存的软件后可重新扫描清理。'
                         : '当前可安全清理的垃圾已清空，需要时可随时重新扫描。'}
             </p>
+            {lastClean.deleteMode === 'recycle' && lastClean.deletedFiles > 0 ? (
+              <div className="done-recycle-act">
+                <LiquidButton
+                  variant="glass"
+                  size="sm"
+                  onClick={() =>
+                    api.openRecycleBin().catch((err) => toast_(`打开回收站失败：${String(err)}`))
+                  }
+                >
+                  <Icon name="undo" />
+                  打开回收站还原
+                </LiquidButton>
+              </div>
+            ) : null}
           </>
         ) : (
           <>
@@ -809,6 +897,7 @@ export function Main() {
           {renderContent()}
         </div>
       </div>
+      <ItemContextMenu menu={ctxMenu} onClose={() => setCtxMenu(null)} />
     </main>
   );
 }

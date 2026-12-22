@@ -135,6 +135,7 @@ export function SettingsPage() {
     models,
     disks,
     journal,
+    cleanStats,
     isElevated,
     relaunchAdmin,
     saveSettings,
@@ -163,6 +164,7 @@ export function SettingsPage() {
       models: s.models,
       disks: s.disks,
       journal: s.journal,
+      cleanStats: s.cleanStats,
       isElevated: s.isElevated,
       relaunchAdmin: s.relaunchAdmin,
       saveSettings: s.saveSettings,
@@ -1226,7 +1228,7 @@ export function SettingsPage() {
                             </div>
                             {form.mode === 'magpie' || form.mode === 'ccswitch' ? (
                               <div className="field">
-                                <label title="使用 Windows DPAPI 绑定当前系统账户加密保存，不以明文落盘">
+                                <label title="使用 Windows 当前系统账户加密保存，不以明文落盘">
                                   访问令牌（可选 · 本机账户加密保存）
                                 </label>
                                 <div className="api-key-row">
@@ -1384,7 +1386,7 @@ export function SettingsPage() {
                                 />
                               </div>
                               <div className="field">
-                                <label title="使用 Windows DPAPI 绑定当前系统账户加密保存，绝不以明文存储">
+                                <label title="使用 Windows 当前系统账户加密保存，绝不以明文存储">
                                   API Key（本机账户加密保存）
                                 </label>
                                 <div className="api-key-row">
@@ -1774,6 +1776,31 @@ export function SettingsPage() {
                       </LiquidButton>
                     </div>
                   </div>
+                  {cleanStats && cleanStats.totalBytes > 0 ? (
+                    <div className="stats-banner">
+                      <div className="stats-cell">
+                        <span>累计已释放空间</span>
+                        <b>{fmtBytes(cleanStats.totalBytes)}</b>
+                      </div>
+                      <div className="stats-cell">
+                        <span>累计处理文件</span>
+                        <b>{cleanStats.totalFiles.toLocaleString()} 个</b>
+                      </div>
+                      <div className="stats-cell">
+                        <span>累计清理批次</span>
+                        <b>{cleanStats.totalBatches.toLocaleString()} 次</b>
+                      </div>
+                      {cleanStats.recycleBytes > 0 && cleanStats.permanentBytes > 0 ? (
+                        <div className="stats-cell subtle">
+                          <span>方式分布</span>
+                          <b>
+                            彻底 {fmtBytes(cleanStats.permanentBytes)} · 回收站{' '}
+                            {fmtBytes(cleanStats.recycleBytes)}
+                          </b>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
                   {batches.length === 0 ? (
                     <span className="muted-txt">暂无清理记录。</span>
                   ) : (
@@ -1817,6 +1844,23 @@ export function SettingsPage() {
                             </button>
                             {expanded ? (
                               <div className="batch-body">
+                                {b.deleteMode === 'recycle' || b.deleteMode === 'mixed' ? (
+                                  <div className="batch-restore-bar">
+                                    <span>该批次包含移入回收站的文件，清空回收站前均可直接还原</span>
+                                    <LiquidButton
+                                      variant="glass"
+                                      size="sm"
+                                      onClick={() =>
+                                        api
+                                          .openRecycleBin()
+                                          .catch((err) => toast_(`打开回收站失败：${String(err)}`))
+                                      }
+                                    >
+                                      <Icon name="undo" />
+                                      打开回收站还原
+                                    </LiquidButton>
+                                  </div>
+                                ) : null}
                                 {b.entries.map((e, idx) => (
                                   <div className="jitem" key={idx}>
                                     <div className="jt">

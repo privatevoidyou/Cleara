@@ -1,5 +1,6 @@
 import type {
   AgentInfo,
+  AiSessionSnapshot,
   AppInfo,
   AppMeta,
   BoosterConfig,
@@ -9,6 +10,7 @@ import type {
   ChatReply,
   ChatStreamEvent,
   CleanProgress,
+  CleanStats,
   CloseAppsResult,
   DeepScanResult,
   DirMeasure,
@@ -19,6 +21,7 @@ import type {
   JobResult,
   JournalEntry,
   MemStatus,
+  PersistedChatMsg,
   Plan,
   ProbeResult,
   ScanResult,
@@ -28,6 +31,7 @@ import type {
   UpdateCheckResult,
   UpdateProgress,
   VirtualMemoryInfo,
+  WhitelistUpdateResult,
 } from '../types';
 import type { CleanerApi } from './tauri';
 
@@ -51,6 +55,21 @@ let previewSettings: Settings = {
   minimizeToTray: true,
 };
 let previewAutostart = false;
+let previewAiSession: AiSessionSnapshot = {
+  version: 1,
+  updatedAt: 0,
+  messages: [],
+  proposals: [],
+};
+let previewCleanStats: CleanStats = {
+  totalBytes: 0,
+  totalFiles: 0,
+  totalBatches: 0,
+  permanentBytes: 0,
+  recycleBytes: 0,
+  firstCleanAt: 0,
+  lastCleanAt: 0,
+};
 let previewMemPct = 76;
 let previewBoosterCfg: BoosterConfig = {
   checked: [],
@@ -657,8 +676,43 @@ export const mockApi: CleanerApi = {
     previewSettings = { ...previewSettings, ...patch };
     return Promise.resolve({ ...previewSettings });
   },
+  addWhitelistPaths: (paths: string[]): Promise<WhitelistUpdateResult> => {
+    const added: string[] = [];
+    const existing = new Set(previewSettings.whitelist.map((w) => w.toLowerCase()));
+    const next = [...previewSettings.whitelist];
+    for (const p of paths) {
+      const clean = p.trim();
+      if (clean && !existing.has(clean.toLowerCase())) {
+        existing.add(clean.toLowerCase());
+        next.push(clean);
+        added.push(clean);
+      }
+    }
+    previewSettings = { ...previewSettings, whitelist: next };
+    return Promise.resolve({ settings: { ...previewSettings }, added });
+  },
+  removeWhitelistPaths: (paths: string[]): Promise<Settings> => {
+    const rm = new Set(paths.map((p) => p.trim().toLowerCase()));
+    previewSettings = {
+      ...previewSettings,
+      whitelist: previewSettings.whitelist.filter((w) => !rm.has(w.toLowerCase())),
+    };
+    return Promise.resolve({ ...previewSettings });
+  },
 
-  clearAgentProposals: () => Promise.resolve(),
+  clearAgentProposals: () => {
+    previewAiSession = { ...previewAiSession, proposals: [] };
+    return Promise.resolve();
+  },
+  getAiSession: (): Promise<AiSessionSnapshot> => Promise.resolve({ ...previewAiSession }),
+  saveAiChatHistory: (messages: PersistedChatMsg[]) => {
+    previewAiSession = { ...previewAiSession, messages, updatedAt: Math.floor(Date.now() / 1000) };
+    return Promise.resolve();
+  },
+  clearAiChatHistory: () => {
+    previewAiSession = { ...previewAiSession, messages: [] };
+    return Promise.resolve();
+  },
   chatCancel: (requestId: string) => {
     cancelledReqs.add(requestId);
     return Promise.resolve();
@@ -794,6 +848,7 @@ export const mockApi: CleanerApi = {
   },
 
   listJournal: (): Promise<JournalEntry[]> => Promise.resolve([]),
+  getCleanStats: (): Promise<CleanStats> => Promise.resolve({ ...previewCleanStats }),
   clearJournal: () => Promise.resolve(),
   journalPath: () => Promise.resolve('C:\\Users\\User\\AppData\\Roaming\\cleaner\\journal.jsonl'),
   openRecycleBin: () => Promise.resolve(),

@@ -1073,7 +1073,7 @@ pub fn load_config_strict() -> Result<BoosterConfig, String> {
 
 fn load_config_strict_at(path: &Path) -> Result<BoosterConfig, String> {
     if std::fs::symlink_metadata(path).is_ok() && crate::util::has_reparse_ancestor_or_self(path) {
-        return Err("内存加速配置文件路径包含重解析点，为防止白名单保护失效已中止操作".into());
+        return Err("内存加速配置文件路径包含快捷链接或目录映射，为防止白名单保护失效已中止操作".into());
     }
     match std::fs::read_to_string(path) {
         Ok(txt) => serde_json::from_str::<BoosterConfig>(txt.trim_start_matches('\u{feff}'))

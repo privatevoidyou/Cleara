@@ -451,7 +451,7 @@ pub fn dpapi_encrypt_string(plain: &str) -> Result<String, String> {
         )
     };
     if ok == 0 || out_blob.pb_data.is_null() {
-        return Err(format!("DPAPI 加密失败：{}", std::io::Error::last_os_error()));
+        return Err(format!("系统账户加密失败：{}", std::io::Error::last_os_error()));
     }
     let enc = unsafe { std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize).to_vec() };
     unsafe {
@@ -486,7 +486,7 @@ pub fn dpapi_decrypt_string(enc_b64: &str) -> Result<String, String> {
         )
     };
     if ok == 0 || out_blob.pb_data.is_null() {
-        return Err(format!("DPAPI 解密失败：{}", std::io::Error::last_os_error()));
+        return Err(format!("系统账户解密失败：{}", std::io::Error::last_os_error()));
     }
     let plain_bytes =
         unsafe { std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize).to_vec() };
@@ -724,7 +724,7 @@ pub fn atomic_write_bytes(path: &Path, data: &[u8]) -> Result<(), String> {
     let parent = path.parent().ok_or_else(|| "目标缺少父目录".to_string())?;
     std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
     if has_reparse_ancestor_or_self(parent) {
-        return Err("配置父目录包含重解析点，拒绝写入".into());
+        return Err("配置父目录包含快捷链接或目录映射，拒绝写入".into());
     }
     let tmp_name = format!(
         ".{}.tmp-{}",
@@ -767,7 +767,7 @@ pub fn private_run_dir() -> Result<PathBuf, String> {
     let dir = base.join("cleaner").join("run");
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建私有运行目录失败：{e}"))?;
     if has_reparse_ancestor_or_self(&dir) {
-        return Err("私有运行目录包含重解析点，已中止提权".into());
+        return Err("私有运行目录包含快捷链接或目录映射，已中止提权".into());
     }
     Ok(dir)
 }

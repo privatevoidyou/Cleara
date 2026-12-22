@@ -1,6 +1,7 @@
 import { useShallow } from 'zustand/react/shallow';
+import { api } from '../api';
 import { useCountUp } from '../hooks';
-import { itemCleanedMb, LOCKED_CATS, QUICK_CLEAN_CATS, useStore } from '../state/store';
+import { hasQuickScanResult, itemCleanedMb, LOCKED_CATS, QUICK_CLEAN_CATS, useStore } from '../state/store';
 import { fmtBytes, fmtSize } from '../types';
 import { LiquidButton } from './LiquidKit';
 
@@ -25,6 +26,7 @@ export function TopBar() {
     openConfirm,
     cancelPlan,
     cancelClean,
+    toast_,
   } = useStore(
     useShallow((s) => ({
       cat: s.cat,
@@ -46,6 +48,7 @@ export function TopBar() {
       openConfirm: s.openConfirm,
       cancelPlan: s.cancelPlan,
       cancelClean: s.cancelClean,
+      toast_: s.toast_,
     })),
   );
 
@@ -69,7 +72,7 @@ export function TopBar() {
 
   const bigSelCount = checkedItems.filter((i) => i.cat === 'big').length;
   const count = checkedItems.length;
-  const isIdle = !scan && !scanning;
+  const isIdle = isAgentView ? !scan && !scanning : !hasQuickScanResult(scan) && !scanning;
   const isCleanDone = !isIdle && !scanning && !cleaning && !!lastClean && count === 0;
 
   const shownMb = useCountUp(isIdle || scanning ? 0 : rawSelMb, cleaning ? 180 : 300);
@@ -167,28 +170,63 @@ export function TopBar() {
                 </>
               )
             ) : isCleanDone && lastClean && !hasAnyJunk ? (
-              lastClean.deletedFiles > 0
-                ? `${lastClean.deleteMode === 'recycle' ? '刚刚已移入回收站' : '刚刚已释放'} ${fmtBytes(lastClean.freedBytes)}（共处理 ${lastClean.deletedFiles.toLocaleString()} 个文件）${
+              lastClean.deletedFiles > 0 ? (
+                <>
+                  {`${lastClean.deleteMode === 'recycle' ? '刚刚已移入回收站' : '刚刚已释放'} ${fmtBytes(lastClean.freedBytes)}（共处理 ${lastClean.deletedFiles.toLocaleString()} 个文件）${
                     lastClean.deleteMode !== 'recycle' &&
                     lastClean.cFreeBeforeGb !== undefined &&
                     lastClean.cFreeAfterGb !== undefined &&
                     lastClean.cFreeAfterGb - lastClean.cFreeBeforeGb >= 0.05
                       ? ` · C 盘可用 ${lastClean.cFreeBeforeGb} GB → ${lastClean.cFreeAfterGb} GB`
                       : ''
-                  } · 明细可在「设置 → 清理记录」查看`
-                : '可安全清理的垃圾已全部清空'
+                  } · 明细可在「设置 → 清理记录」查看`}
+                  {lastClean.deleteMode === 'recycle' ? (
+                    <>
+                      {' · '}
+                      <button
+                        type="button"
+                        className="inline-link"
+                        onClick={() =>
+                          api.openRecycleBin().catch((err) => toast_(`打开回收站失败：${String(err)}`))
+                        }
+                      >
+                        打开回收站还原 →
+                      </button>
+                    </>
+                  ) : null}
+                </>
+              ) : (
+                '可安全清理的垃圾已全部清空'
+              )
             ) : scan ? (
               <>
-                {lastClean && lastClean.deletedFiles > 0
-                  ? `${lastClean.deleteMode === 'recycle' ? '刚刚已移入回收站' : '刚刚已释放'} ${fmtBytes(lastClean.freedBytes)}${
+                {lastClean && lastClean.deletedFiles > 0 ? (
+                  <>
+                    {`${lastClean.deleteMode === 'recycle' ? '刚刚已移入回收站' : '刚刚已释放'} ${fmtBytes(lastClean.freedBytes)}${
                       lastClean.deleteMode !== 'recycle' &&
                       lastClean.cFreeBeforeGb !== undefined &&
                       lastClean.cFreeAfterGb !== undefined &&
                       lastClean.cFreeAfterGb - lastClean.cFreeBeforeGb >= 0.05
                         ? `（C 盘可用 ${lastClean.cFreeBeforeGb} → ${lastClean.cFreeAfterGb} GB）`
                         : ''
-                    } · `
-                  : ''}
+                    }`}
+                    {lastClean.deleteMode === 'recycle' ? (
+                      <>
+                        {' '}
+                        <button
+                          type="button"
+                          className="inline-link"
+                          onClick={() =>
+                            api.openRecycleBin().catch((err) => toast_(`打开回收站失败：${String(err)}`))
+                          }
+                        >
+                          打开回收站还原
+                        </button>
+                      </>
+                    ) : null}
+                    {' · '}
+                  </>
+                ) : null}
                 {count > 0
                   ? `已勾选 ${count} 项（本页共 ${allEditable.length} 项 · ${fmtSize(scopeTotalMb)}）`
                   : hasAnyJunk

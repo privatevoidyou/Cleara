@@ -470,6 +470,11 @@ const ChatMessageItem = memo(function ChatMessageItem({
             </button>
           ))}
         </div>
+      ) : m.imageCount && m.imageCount > 0 ? (
+        <div className="msg-img-meta">
+          <Icon name="image" />
+          <span>曾附带 {m.imageCount} 张截图（仅保留文字记录）</span>
+        </div>
       ) : null}
       <div className="msg-body">
         {m.streaming && !m.content ? (

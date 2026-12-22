@@ -1,4 +1,5 @@
 mod agents;
+mod ai_session;
 mod booster;
 mod chat;
 mod deep;
@@ -17,11 +18,12 @@ mod util;
 mod win;
 
 use model::{
-    AgentInfo, AppInfo, AppMeta, BoostReport, BoosterConfig, BoosterSnapshot, ChatMsg, ChatReply,
-    ChatStreamEvent, CloseAppsResult, DeepScanResult, DirMeasure, DiskDiagnoseResult, DiskInfo,
-    ExtractProposalsResult, FrozenJob, JobItem, JobResult, JournalEntry, MemStatus, Plan,
-    ProbeResult, Proposal, ScanProgress, ScanResult, Settings, StartupItem, UpdateApplyResult,
-    UpdateCheckResult, VirtualMemoryInfo,
+    AgentInfo, AiSessionSnapshot, AppInfo, AppMeta, BoostReport, BoosterConfig, BoosterSnapshot,
+    ChatMsg, ChatReply, ChatStreamEvent, CleanStats, CloseAppsResult, DeepScanResult, DirMeasure,
+    DiskDiagnoseResult, DiskInfo, ExtractProposalsResult, FrozenJob, JobItem, JobResult,
+    JournalEntry, MemStatus, PersistedChatMsg, Plan, ProbeResult, Proposal, ScanProgress,
+    ScanResult, Settings, StartupItem, UpdateApplyResult, UpdateCheckResult, VirtualMemoryInfo,
+    WhitelistUpdateResult,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -322,7 +324,7 @@ fn open_log_dir() -> Result<(), String> {
         return Err("无法创建或访问日志目录".into());
     }
     if util::has_reparse_ancestor_or_self(&dir) {
-        return Err("日志目录路径包含重解析点，已拒绝打开".into());
+        return Err("日志目录路径包含快捷链接或目录映射，已拒绝打开".into());
     }
     win::open_in_explorer(&dir.to_string_lossy())
 }
@@ -487,7 +489,7 @@ async fn measure_dir(path: String) -> Result<DirMeasure, String> {
         let clean = util::validate_local_abs_path(path.trim())?;
         let p = Path::new(&clean);
         if !p.is_dir() || util::has_reparse_ancestor_or_self(p) {
-            return Err(format!("目录不存在或为重解析点：{}", clean));
+            return Err(format!("目录不存在或为快捷链接/目录映射：{}", clean));
         }
         let (bytes, files) = util::exact_dir_size(p);
         Ok(DirMeasure {
@@ -629,6 +631,81 @@ fn patch_ui_prefs(
 fn clear_agent_proposals(state: tauri::State<'_, AppState>) {
     lock_or_recover(&state.proposals).clear();
     lock_or_recover(&state.frozen_plans).clear();
+    let _ = ai_session::save_proposals(&[]);
+}
+
+#[tauri::command]
+fn get_ai_session(state: tauri::State<'_, AppState>) -> AiSessionSnapshot {
+    let wl = settings::load().whitelist;
+    let mut snap = ai_session::load_sanitized(&wl);
+    let mut live = lock_or_recover(&state.proposals);
+    if live.is_empty() && !snap.proposals.is_empty() {
+        *live = snap.proposals.clone();
+    } else if !live.is_empty() {
+        snap.proposals = live.clone();
+    }
+    snap
+}
+
+#[tauri::command]
+fn save_ai_chat_history(messages: Vec<PersistedChatMsg>) -> Result<(), String> {
+    ai_session::save_messages(messages)
+}
+
+#[tauri::command]
+fn clear_ai_chat_history() -> Result<(), String> {
+    ai_session::clear_messages()
+}
+
+#[tauri::command]
+fn add_whitelist_paths(
+    state: tauri::State<'_, AppState>,
+    paths: Vec<String>,
+) -> Result<WhitelistUpdateResult, String> {
+    let (saved, added) = settings::add_whitelist_paths(&paths)?;
+    lock_or_recover(&state.frozen_plans).clear();
+    let matcher = util::WhitelistMatcher::compile(&saved.whitelist);
+    // 同步剔除后端缓存的 AI 推荐、一键扫描与深度扫描中已命中的条目
+    {
+        let mut props = lock_or_recover(&state.proposals);
+        let before = props.len();
+        props.retain(|p| !matcher.matches_strict(Path::new(&p.path)));
+        if props.len() != before {
+            let _ = ai_session::save_proposals(&props);
+        }
+    }
+    if let Some(sc) = lock_or_recover(&state.scan).as_mut() {
+        for c in &mut sc.categories {
+            if c.id == "reg" {
+                continue;
+            }
+            c.items.retain(|it| !matcher.matches_strict(Path::new(&it.path)));
+        }
+    }
+    if let Some(ds) = lock_or_recover(&state.deep_scan).as_mut() {
+        ds.items.retain(|it| {
+            let roots: Vec<&str> = if it.roots.is_empty() {
+                vec![it.path.as_str()]
+            } else {
+                it.roots.iter().map(String::as_str).collect()
+            };
+            !roots.iter().all(|r| matcher.matches_strict(Path::new(r)))
+        });
+    }
+    Ok(WhitelistUpdateResult {
+        settings: saved,
+        added,
+    })
+}
+
+#[tauri::command]
+fn remove_whitelist_paths(
+    state: tauri::State<'_, AppState>,
+    paths: Vec<String>,
+) -> Result<Settings, String> {
+    let saved = settings::remove_whitelist_paths(&paths)?;
+    lock_or_recover(&state.frozen_plans).clear();
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -845,22 +922,27 @@ async fn run_cleanup(
         if !cleaned_agent_ids.is_empty() {
             let entry_map: HashMap<&str, &JournalEntry> =
                 res.entries.iter().map(|e| (e.item_id.as_str(), e)).collect();
-            lock_or_recover(&state.proposals).retain(|p| {
-                if !cleaned_agent_ids.contains(&p.id) {
-                    return true;
-                }
-                if let Some(e) = entry_map.get(p.id.as_str()) {
-                    let freed_mb = (e.bytes as f64) / 1_048_576.0;
-                    let rem_mb = (p.mb - freed_mb).max(0.0);
-                    let rem_files = p.files.saturating_sub(e.files);
-                    // 若存在被占用跳过、失败或中途取消仍有残余文件，保留提案以便继续清理
-                    !(e.failed == 0
-                        && (!res.cancelled || rem_files == 0)
-                        && (e.skipped == 0 || rem_mb < 1.0 || rem_files == 0))
-                } else {
-                    true
-                }
-            });
+            let updated_props = {
+                let mut props = lock_or_recover(&state.proposals);
+                props.retain(|p| {
+                    if !cleaned_agent_ids.contains(&p.id) {
+                        return true;
+                    }
+                    if let Some(e) = entry_map.get(p.id.as_str()) {
+                        let freed_mb = (e.bytes as f64) / 1_048_576.0;
+                        let rem_mb = (p.mb - freed_mb).max(0.0);
+                        let rem_files = p.files.saturating_sub(e.files);
+                        // 若存在被占用跳过、失败或中途取消仍有残余文件，保留提案以便继续清理
+                        !(e.failed == 0
+                            && (!res.cancelled || rem_files == 0)
+                            && (e.skipped == 0 || rem_mb < 1.0 || rem_files == 0))
+                    } else {
+                        true
+                    }
+                });
+                props.clone()
+            };
+            let _ = ai_session::save_proposals(&updated_props);
         }
         sync_cached_scans_after_cleanup(&state, &res);
     }
@@ -877,6 +959,11 @@ async fn run_cleanup(
 #[tauri::command]
 fn list_journal() -> Vec<JournalEntry> {
     journal::list()
+}
+
+#[tauri::command]
+fn get_clean_stats() -> CleanStats {
+    journal::get_stats()
 }
 
 #[tauri::command]
@@ -979,14 +1066,18 @@ async fn chat_send_stream(
         *lock_or_recover(&state.deep_scan) = Some(ds.clone());
     }
     if !reply.proposals.is_empty() {
-        let mut store = lock_or_recover(&state.proposals);
-        for p in &reply.proposals {
-            if let Some(existing) = store.iter_mut().find(|x| x.path.eq_ignore_ascii_case(&p.path)) {
-                *existing = p.clone();
-            } else {
-                store.push(p.clone());
+        let snap_props = {
+            let mut store = lock_or_recover(&state.proposals);
+            for p in &reply.proposals {
+                if let Some(existing) = store.iter_mut().find(|x| x.path.eq_ignore_ascii_case(&p.path)) {
+                    *existing = p.clone();
+                } else {
+                    store.push(p.clone());
+                }
             }
-        }
+            store.clone()
+        };
+        let _ = ai_session::save_proposals(&snap_props);
     }
     Ok(reply)
 }
@@ -999,14 +1090,18 @@ async fn extract_chat_proposals(
     let st = settings::load_strict()?;
     let res = chat::extract_proposals_from_text(&reply_text, &st).await?;
     if !res.proposals.is_empty() {
-        let mut store = lock_or_recover(&state.proposals);
-        for p in &res.proposals {
-            if let Some(existing) = store.iter_mut().find(|x| x.path.eq_ignore_ascii_case(&p.path)) {
-                *existing = p.clone();
-            } else {
-                store.push(p.clone());
+        let snap_props = {
+            let mut store = lock_or_recover(&state.proposals);
+            for p in &res.proposals {
+                if let Some(existing) = store.iter_mut().find(|x| x.path.eq_ignore_ascii_case(&p.path)) {
+                    *existing = p.clone();
+                } else {
+                    store.push(p.clone());
+                }
             }
-        }
+            store.clone()
+        };
+        let _ = ai_session::save_proposals(&snap_props);
     }
     Ok(res)
 }
@@ -1502,11 +1597,12 @@ pub fn run() {
     let stop_event_raw = instance_guard.stop_event as usize;
     let wake_thread_slot = Arc::clone(&instance_guard.wake_thread);
     log_line(&format!("app start (start_in_tray={})", start_in_tray));
+    let initial_proposals = ai_session::load_sanitized(&settings::load().whitelist).proposals;
     let builder = tauri::Builder::default()
         .manage(AppState {
             scan: Mutex::new(None),
             deep_scan: Mutex::new(None),
-            proposals: Mutex::new(Vec::new()),
+            proposals: Mutex::new(initial_proposals),
             frozen_plans: Mutex::new(HashMap::new()),
             plan_cancel: Mutex::new(None),
             clean_cancel: Mutex::new(None),
@@ -1674,6 +1770,29 @@ pub fn run() {
                     if tb.build(app).is_ok() {
                         TRAY_READY.store(true, Ordering::Relaxed);
                         log_line("tray icon installed");
+                        // 轻量后台定时刷新托盘悬停内存占比（仅占比变化时更新，避免托盘提示永远停在开机瞬间）
+                        let tray_app = app.handle().clone();
+                        let initial_pct = mem.percent;
+                        tauri::async_runtime::spawn(async move {
+                            let mut last_pct = initial_pct;
+                            let mut ticker =
+                                tokio::time::interval(std::time::Duration::from_secs(15));
+                            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                            ticker.tick().await;
+                            loop {
+                                ticker.tick().await;
+                                let cur = booster::mem_status().percent;
+                                if cur != last_pct {
+                                    last_pct = cur;
+                                    if let Some(tray) = tray_app.tray_by_id("cleaner-tray") {
+                                        let _ = tray.set_tooltip(Some(format!(
+                                            "Cleara · 内存 {}%（左键打开加速，右键菜单）",
+                                            cur
+                                        )));
+                                    }
+                                }
+                            }
+                        });
                     }
                 }
             }
@@ -1704,7 +1823,12 @@ pub fn run() {
             settings_path,
             save_settings,
             patch_ui_prefs,
+            add_whitelist_paths,
+            remove_whitelist_paths,
             clear_agent_proposals,
+            get_ai_session,
+            save_ai_chat_history,
+            clear_ai_chat_history,
             chat_send_stream,
             chat_cancel,
             extract_chat_proposals,
@@ -1714,6 +1838,7 @@ pub fn run() {
             run_cleanup,
             cancel_clean,
             list_journal,
+            get_clean_stats,
             clear_journal,
             journal_path,
             open_recycle_bin,

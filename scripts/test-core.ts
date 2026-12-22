@@ -1,0 +1,186 @@
+import assert from 'node:assert/strict';
+import {
+  fromPersistedChatMessages,
+  MAX_PERSISTED_CHAT_MESSAGES,
+  mergeProposalsIntoScan,
+  shouldAutoCollapseAiPanel,
+  toPersistedChatMessages,
+  WELCOME_CHAT,
+} from '../src/lib/aiSession.ts';
+import { providerSupportsImages, resolveActiveProvider } from '../src/lib/provider.ts';
+import {
+  extractWhitelistTargets,
+  isHighRiskPath,
+  isPathCoveredByWhitelist,
+} from '../src/lib/risk.ts';
+import type { AgentInfo, ChatEntry, Proposal, ScanResult } from '../src/types.ts';
+
+function run(name: string, fn: () => void) {
+  fn();
+  console.log(`ok - ${name}`);
+}
+
+run('isHighRiskPath detects virtual disks, chat DBs, AI memory, and model caches', () => {
+  assert.equal(isHighRiskPath('D:\\VMs\\wsl\\ext4.vhdx'), true);
+  assert.equal(isHighRiskPath('C:\\Users\\demo\\Documents\\WeChat Files\\wxid_1\\Msg\\MicroMsg.db'), true);
+  assert.equal(isHighRiskPath('C:\\Users\\demo\\.claude\\projects\\foo'), true);
+  assert.equal(isHighRiskPath('C:\\Users\\demo\\.codex\\sessions\\2026'), true);
+  assert.equal(isHighRiskPath('C:\\Users\\demo\\.cache\\huggingface\\hub'), true);
+  assert.equal(isHighRiskPath('C:\\Users\\demo\\.ollama\\models\\blobs'), true);
+  assert.equal(isHighRiskPath('C:\\Users\\demo\\AppData\\Local\\Temp\\foo.tmp'), false);
+  assert.equal(isHighRiskPath('C:\\Users\\demo\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Cache'), false);
+});
+
+run('extractWhitelistTargets cleans paths and rejects placeholders', () => {
+  assert.deepEqual(
+    extractWhitelistTargets('D:/Tools/Cache///'),
+    ['D:\\Tools\\Cache'],
+  );
+  assert.deepEqual(
+    extractWhitelistTargets('C:\\Users\\a\\Desktop\\old.lnk → D:\\Gone\\app.exe'),
+    ['C:\\Users\\a\\Desktop\\old.lnk'],
+  );
+  assert.deepEqual(
+    extractWhitelistTargets('多路径占位', ['D:\\A\\Cache\\', 'd:/a/cache', 'E:\\B\\Temp']),
+    ['D:\\A\\Cache', 'E:\\B\\Temp'],
+  );
+  assert.deepEqual(extractWhitelistTargets('系统回收站（全部磁盘）'), []);
+  assert.deepEqual(extractWhitelistTargets('—'), []);
+});
+
+run('isPathCoveredByWhitelist enforces path component boundary', () => {
+  const wl = ['D:\\Work\\App', 'C:\\Users\\demo\\Logs\\'];
+  assert.equal(isPathCoveredByWhitelist('D:\\Work\\App', wl), true);
+  assert.equal(isPathCoveredByWhitelist('d:/work/app/cache/1.tmp', wl), true);
+  assert.equal(isPathCoveredByWhitelist('D:\\Work\\App2\\cache', wl), false);
+  assert.equal(isPathCoveredByWhitelist('C:\\Users\\demo\\Logs\\today.log', wl), true);
+});
+
+run('shouldAutoCollapseAiPanel only auto-collapses on unset preference when disconnected', () => {
+  assert.equal(shouldAutoCollapseAiPanel(null, false), true);
+  assert.equal(shouldAutoCollapseAiPanel(null, true), false);
+  assert.equal(shouldAutoCollapseAiPanel(false, false), false);
+  assert.equal(shouldAutoCollapseAiPanel(true, true), false);
+});
+
+run('chat persistence strips welcome/streaming/base64 and caps at 40 messages', () => {
+  const raw: ChatEntry[] = [WELCOME_CHAT];
+  for (let i = 0; i < 48; i += 1) {
+    raw.push({
+      id: `m_${i}`,
+      role: i % 2 === 0 ? 'me' : 'ai',
+      content: `消息 ${i}`,
+      images: i === 47 ? ['data:image/png;base64,AAA', 'data:image/png;base64,BBB'] : undefined,
+    });
+  }
+  raw.push({ id: 'stream_1', role: 'ai', content: '半截', streaming: true });
+
+  const persisted = toPersistedChatMessages(raw);
+  assert.equal(persisted.length, MAX_PERSISTED_CHAT_MESSAGES);
+  assert.equal(persisted[0].id, 'm_8');
+  assert.equal(persisted[persisted.length - 1].id, 'm_47');
+  assert.equal(persisted[persisted.length - 1].imageCount, 2);
+  assert.equal('images' in persisted[persisted.length - 1], false);
+
+  const restored = fromPersistedChatMessages(persisted);
+  assert.equal(restored[0].id, 'welcome');
+  assert.equal(restored.length, MAX_PERSISTED_CHAT_MESSAGES + 1);
+  assert.equal(restored[restored.length - 1].imageCount, 2);
+  assert.equal(restored[restored.length - 1].noForwardImages, true);
+});
+
+run('mergeProposalsIntoScan updates same-path proposal IDs and leaves items unchecked', () => {
+  const baseScan: ScanResult = {
+    categories: [
+      {
+        id: 'sys',
+        name: '系统垃圾',
+        icon: 'sys',
+        group: 1,
+        items: [
+          {
+            id: 'sys_temp',
+            cat: 'sys',
+            name: '临时文件',
+            tot: '100 MB',
+            mb: 100,
+            files: 10,
+            risk: 'safe',
+            path: 'C:\\Temp',
+            acc: '今天',
+            lock: '无',
+            why: '临时缓存',
+            defaultOn: true,
+            pending: false,
+          },
+        ],
+      },
+    ],
+    totalMb: 100,
+    defaultMb: 100,
+    elapsedMs: 10,
+    scannedPaths: 1,
+    truncated: false,
+  };
+  const p1: Proposal = {
+    id: 'agent_1',
+    name: '测试缓存',
+    path: 'D:\\App\\Cache',
+    tot: '250 MB',
+    mb: 250,
+    files: 20,
+    risk: 'suggest',
+    why: 'AI 推荐',
+  };
+  const first = mergeProposalsIntoScan(baseScan, { sys_temp: true }, [p1]);
+  assert.equal(first.addedCount, 1);
+  assert.equal(first.scan.totalMb, 100);
+  assert.equal(first.checked.agent_1, undefined);
+
+  const p2: Proposal = { ...p1, id: 'agent_2', mb: 300, tot: '300 MB' };
+  const second = mergeProposalsIntoScan(first.scan, { ...first.checked, agent_1: true }, [p2]);
+  assert.equal(second.addedCount, 0);
+  assert.equal(second.checked.agent_1, undefined);
+  assert.equal(second.checked.agent_2, undefined);
+  const agentItems = second.scan.categories.find((c) => c.id === 'agent')?.items ?? [];
+  assert.equal(agentItems.length, 1);
+  assert.equal(agentItems[0].id, 'agent_2');
+});
+
+run('resolveActiveProvider follows local CLI priority and custom key check', () => {
+  const mkAgent = (id: string, found: boolean): AgentInfo => ({
+    id,
+    name: id,
+    kind: 'cli',
+    found,
+    detail: '',
+    endpoint: '',
+    models: [],
+  });
+  const none = resolveActiveProvider({ mode: 'auto', baseUrl: '' }, [mkAgent('codex', false)]);
+  assert.equal(none.connected, false);
+  assert.equal(none.id, 'none');
+
+  const codex = resolveActiveProvider({ mode: 'auto', baseUrl: '' }, [
+    mkAgent('claude', true),
+    mkAgent('codex', true),
+  ]);
+  assert.equal(codex.id, 'codex');
+  assert.equal(codex.connected, true);
+  assert.equal(providerSupportsImages(codex), true);
+
+  const customNoKey = resolveActiveProvider(
+    { mode: 'custom', baseUrl: 'https://api.deepseek.com/v1', apiKey: '', hasApiKey: false },
+    [],
+  );
+  assert.equal(customNoKey.connected, false);
+  assert.equal(customNoKey.label, 'DeepSeek');
+
+  const customWithSavedKey = resolveActiveProvider(
+    { mode: 'custom', baseUrl: 'https://api.deepseek.com/v1', apiKey: '', hasApiKey: true },
+    [],
+  );
+  assert.equal(customWithSavedKey.connected, true);
+});
+
+console.log('All core frontend tests passed.');

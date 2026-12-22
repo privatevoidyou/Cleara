@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { api } from '../api';
+import { extractWhitelistTargets } from '../lib/risk';
 import { deepItemMetrics, useStore } from '../state/store';
 import {
   fmtBytes,
@@ -9,6 +10,7 @@ import {
   type DeepCleanItem,
 } from '../types';
 import { Icon } from './Icons';
+import { ItemContextMenu, type ContextMenuState } from './ItemContextMenu';
 import { HoloFoilCard, LiquidButton, LiquidSegmented } from './LiquidKit';
 
 const GROUP_LABELS: Record<string, string> = {
@@ -49,11 +51,13 @@ const DeepRow = memo(function DeepRow({
   ageDays,
   busy,
   compactInFolder = false,
+  onOpenContextMenu,
 }: {
   item: DeepCleanItem;
   ageDays: DeepAgeFilter;
   busy: boolean;
   compactInFolder?: boolean;
+  onOpenContextMenu: (menu: ContextMenuState) => void;
 }) {
   const checked = useStore((s) => !!s.deepChecked[item.id]);
   const unlocked = useStore((s) => !!s.deepUnlocked[item.id]);
@@ -62,11 +66,13 @@ const DeepRow = memo(function DeepRow({
   const toggleDeepUnlock = useStore((s) => s.toggleDeepUnlock);
   const setCat = useStore((s) => s.setCat);
   const sendChat = useStore((s) => s.sendChat);
+  const whitelistItem = useStore((s) => s.whitelistItem);
   const toast_ = useStore((s) => s.toast_);
 
   const [open, setOpen] = useState(false);
   const [locks, setLocks] = useState<string[] | null>(null);
   const [loadingLocks, setLoadingLocks] = useState(false);
+  const canWhitelist = !busy && extractWhitelistTargets(item.path, item.roots).length > 0;
 
   const supportsAge = item.kind === 'chat_media' || item.kind === 'ai_data';
   const metrics = deepItemMetrics(item, ageDays);
@@ -150,6 +156,53 @@ const DeepRow = memo(function DeepRow({
               return;
             }
             setOpen((v) => !v);
+          }}
+          onContextMenu={(e) => {
+            if (busy) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const actions: ContextMenuState['actions'] = [
+              {
+                id: 'open',
+                label: '打开所在文件夹',
+                icon: 'folder',
+                onSelect: () => {
+                  api.openInExplorer(item.path).catch((err) => toast_(`打开失败：${String(err)}`));
+                },
+              },
+              {
+                id: 'ask',
+                label: '问问 AI 能不能删',
+                icon: 'spark',
+                onSelect: () => {
+                  void sendChat(
+                    `深度清理发现了「${item.name}」（应用：${item.appName}，盘符：${item.drive}，路径：${item.path}，体积：${metrics.sizeText}），请用大白话告诉我能不能删、删掉会有什么影响？`,
+                  );
+                },
+              },
+            ];
+            if (canWhitelist) {
+              actions.push({
+                id: 'whitelist',
+                label: '不再提示（加入白名单）',
+                icon: 'shield',
+                tone: 'warn',
+                onSelect: () => {
+                  void whitelistItem({
+                    name: item.name,
+                    path: item.path,
+                    roots: item.roots,
+                    itemId: item.id,
+                  });
+                },
+              });
+            }
+            onOpenContextMenu({
+              x: e.clientX,
+              y: e.clientY,
+              title: item.name,
+              actions,
+            });
           }}
         >
           <button
@@ -366,6 +419,25 @@ const DeepRow = memo(function DeepRow({
               >
                 问问 AI
               </LiquidButton>
+              {canWhitelist ? (
+                <LiquidButton
+                  variant="glass"
+                  size="sm"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void whitelistItem({
+                      name: item.name,
+                      path: item.path,
+                      roots: item.roots,
+                      itemId: item.id,
+                    });
+                  }}
+                  title="将该目录加入路径白名单，后续扫描与清理均永久跳过"
+                >
+                  <Icon name="shield" />
+                  不再提示（白名单）
+                </LiquidButton>
+              ) : null}
             </div>
           </div>
         ) : null}
@@ -388,11 +460,13 @@ function BigFolderCard({
   ageDays,
   busy,
   defaultOpen,
+  onOpenContextMenu,
 }: {
   group: BigFolderGroup;
   ageDays: DeepAgeFilter;
   busy: boolean;
   defaultOpen: boolean;
+  onOpenContextMenu: (menu: ContextMenuState) => void;
 }) {
   const deepChecked = useStore((s) => s.deepChecked);
   const toggleAllDeepVisible = useStore((s) => s.toggleAllDeepVisible);
@@ -463,7 +537,14 @@ function BigFolderCard({
       {open ? (
         <div className="deep-folder-children">
           {group.items.map((it) => (
-            <DeepRow key={it.id} item={it} ageDays={ageDays} busy={busy} compactInFolder />
+            <DeepRow
+              key={it.id}
+              item={it}
+              ageDays={ageDays}
+              busy={busy}
+              compactInFolder
+              onOpenContextMenu={onOpenContextMenu}
+            />
           ))}
         </div>
       ) : null}
@@ -496,6 +577,7 @@ export function DeepCleanView() {
     openDeepConfirm,
     cancelPlan,
     cancelClean,
+    toast_,
   } = useStore(
     useShallow((s) => ({
       deepScan: s.deepScan,
@@ -521,6 +603,7 @@ export function DeepCleanView() {
       openDeepConfirm: s.openDeepConfirm,
       cancelPlan: s.cancelPlan,
       cancelClean: s.cancelClean,
+      toast_: s.toast_,
     })),
   );
 
@@ -528,6 +611,7 @@ export function DeepCleanView() {
   const [groupFilter, setGroupFilter] = useState<string>('all');
   const [query, setQuery] = useState('');
   const [showProtected, setShowProtected] = useState(false);
+  const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
   const [collapsedTiers, setCollapsedTiers] = useState<{
     cache: boolean;
     media: boolean;
@@ -897,6 +981,19 @@ export function DeepCleanView() {
                 ? ` · 自动跳过 ${lastClean.skippedCount} 个受占或变动文件`
                 : ''}
           </span>
+          {lastClean.deleteMode === 'recycle' && lastClean.deletedFiles > 0 ? (
+            <LiquidButton
+              variant="glass"
+              size="sm"
+              className="done-recycle-btn"
+              onClick={() =>
+                api.openRecycleBin().catch((err) => toast_(`打开回收站失败：${String(err)}`))
+              }
+            >
+              <Icon name="undo" />
+              打开回收站还原
+            </LiquidButton>
+          ) : null}
         </div>
       ) : null}
 
@@ -1206,7 +1303,13 @@ export function DeepCleanView() {
                   {isCacheOpen ? (
                     <div className="glass-sheet">
                       {cacheItems.map((it) => (
-                        <DeepRow key={it.id} item={it} ageDays={deepAgeDays} busy={busy} />
+                        <DeepRow
+                          key={it.id}
+                          item={it}
+                          ageDays={deepAgeDays}
+                          busy={busy}
+                          onOpenContextMenu={setCtxMenu}
+                        />
                       ))}
                     </div>
                   ) : null}
@@ -1276,7 +1379,13 @@ export function DeepCleanView() {
                   {isMediaOpen ? (
                     <div className="glass-sheet">
                       {mediaItems.map((it) => (
-                        <DeepRow key={it.id} item={it} ageDays={deepAgeDays} busy={busy} />
+                        <DeepRow
+                          key={it.id}
+                          item={it}
+                          ageDays={deepAgeDays}
+                          busy={busy}
+                          onOpenContextMenu={setCtxMenu}
+                        />
                       ))}
                     </div>
                   ) : null}
@@ -1338,6 +1447,7 @@ export function DeepCleanView() {
                             item={grp.items[0]}
                             ageDays={deepAgeDays}
                             busy={busy}
+                            onOpenContextMenu={setCtxMenu}
                           />
                         ) : (
                           <BigFolderCard
@@ -1346,6 +1456,7 @@ export function DeepCleanView() {
                             ageDays={deepAgeDays}
                             busy={busy}
                             defaultOpen={hasSearch || bigFolderGroups.length <= 3}
+                            onOpenContextMenu={setCtxMenu}
                           />
                         ),
                       )}
@@ -1372,7 +1483,13 @@ export function DeepCleanView() {
                   {showProtected || hasSearch ? (
                     <div className="glass-sheet">
                       {protectedItems.map((it) => (
-                        <DeepRow key={it.id} item={it} ageDays={deepAgeDays} busy={busy} />
+                        <DeepRow
+                          key={it.id}
+                          item={it}
+                          ageDays={deepAgeDays}
+                          busy={busy}
+                          onOpenContextMenu={setCtxMenu}
+                        />
                       ))}
                     </div>
                   ) : null}
@@ -1386,6 +1503,7 @@ export function DeepCleanView() {
           </div>
         </>
       )}
+      <ItemContextMenu menu={ctxMenu} onClose={() => setCtxMenu(null)} />
     </div>
   );
 }

@@ -115,6 +115,8 @@ fn classify_verify_reason(raw: &str, why: String) -> DeleteIssue {
         || why.contains("云同步")
         || why.contains("云端占位")
         || why.contains("重解析点")
+        || why.contains("快捷链接")
+        || why.contains("目录映射")
         || why.contains("符号链接")
     {
         return DeleteIssue::Changed(why);
@@ -585,7 +587,7 @@ impl DeleteVerifyContext {
             return Err("目标不是普通文件（拒绝递归删除目录）".into());
         }
         if (id.attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-            return Err("目标为重解析点，已跳过".into());
+            return Err("目标为快捷链接/目录映射，已跳过".into());
         }
         if is_cloud_attr(id.attributes) {
             return Err("目标为云端占位文件，已保守跳过".into());
@@ -638,7 +640,7 @@ pub fn verify_regular_file_for_delete(
         return Err("目标不是普通文件（拒绝递归删除目录）".into());
     }
     if (md.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-        return Err("目标为重解析点，已跳过".into());
+        return Err("目标为快捷链接/目录映射，已跳过".into());
     }
     if is_cloud_attr(md.file_attributes()) {
         return Err("目标为云端占位文件，已保守跳过".into());
@@ -882,7 +884,7 @@ fn unlink_verified_by_handle(path: &Path, expected: Option<FileIdentity>) -> Res
         return Err(DeleteIssue::Error("目标为目录，已拒绝删除".into()));
     }
     if (cur.attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-        return Err(DeleteIssue::Changed("目标为快捷链接/重解析点，已自动跳过".into()));
+        return Err(DeleteIssue::Changed("目标为快捷链接/目录映射，已自动跳过".into()));
     }
     if is_cloud_attr(cur.attributes) {
         return Err(DeleteIssue::Changed("目标为云端占位文件，已自动跳过".into()));
