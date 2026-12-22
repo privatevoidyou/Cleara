@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { api } from '../api';
 import { useI18n } from '../lib/i18n';
-import { locScanItemName, locScanItemWhy } from '../lib/localizeData';
+import { locItemNameForConfirm, locItemWhyForConfirm } from '../lib/localizeData';
 import { isHighRiskScanItem } from '../lib/risk';
 import { useStore } from '../state/store';
 import { fmtBytes, type BlockingApp } from '../types';
@@ -111,7 +111,13 @@ export function ConfirmSheet() {
         // 程序退出时会落盘刷写缓存/数据库，原地重新冻结文件身份，防止清理时被当成“刚变动”跳过
         await replanAfterCloseApps();
       }
-      toast_(isEn ? `Closed blocking app(s)` : res.message);
+      toast_(
+        isEn
+          ? newlyClosed.length > 0
+            ? `Closed ${newlyClosed.join(', ')}`
+            : 'App stayed open — please close it manually to release locked files'
+          : res.message,
+      );
     } catch (e) {
       toast_(t(`关闭失败：${String(e)}`, `Failed to close: ${String(e)}`));
     } finally {
@@ -124,10 +130,10 @@ export function ConfirmSheet() {
     const highRisk = isHighRiskScanItem(it, frozenHighSet);
     return {
       id: it.id,
-      name: locScanItemName(it, isEn),
+      name: locItemNameForConfirm(it, isEn),
       tot: it.tot,
       path: it.path,
-      why: locScanItemWhy(it, isEn),
+      why: locItemWhyForConfirm(it, isEn),
       cat: it.cat,
       risk: it.risk,
       highRisk,
@@ -410,7 +416,8 @@ export function ConfirmSheet() {
                     ? t('与彻底删除所选其他项目', ' and permanently delete other selected items')
                     : ''}
                   {t('，将永久移除且', ' — files will be permanently removed and ')}
-                  <b>{t('无法恢复', 'cannot be restored')}</b>.
+                  <b>{t('无法恢复', 'cannot be restored')}</b>
+                  {t('。', '.')}
                   {canSwitchToRecycle ? (
                     <>
                       {' '}
@@ -433,7 +440,8 @@ export function ConfirmSheet() {
                   {t('当前为', 'Mode: ')}
                   <b>{t('彻底删除', 'Permanent Delete')}</b>
                   {t('模式，删除后立即释放空间且', ' — frees disk space right away and ')}
-                  <b>{t('无法从回收站还原', 'cannot be restored from Recycle Bin')}</b>.{' '}
+                  <b>{t('无法从回收站还原', 'cannot be restored from Recycle Bin')}</b>
+                  {t('。', '.')}{' '}
                   <button
                     type="button"
                     className="inline-link"

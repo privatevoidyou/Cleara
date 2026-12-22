@@ -3,6 +3,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { api } from '../api';
 import { useI18n } from '../lib/i18n';
 import {
+  locDeepAppName,
   locDeepGroupName,
   locDeepItemGuide,
   locDeepItemName,
@@ -252,8 +253,8 @@ const DeepRow = memo(function DeepRow({
             <div className="hrow-title">
               {!compactInFolder ? <span className="deep-drive-pill">{item.drive}</span> : null}
               {!compactInFolder ? (
-                <span className="deep-app-pill" title={item.appName}>
-                  {item.appName}
+                <span className="deep-app-pill" title={locDeepAppName(item.appName, isEn)}>
+                  {locDeepAppName(item.appName, isEn)}
                 </span>
               ) : null}
               <span className="hrow-name" title={dispName}>
@@ -666,12 +667,16 @@ export function DeepCleanView() {
           it.why.toLowerCase().includes(q) ||
           it.path.toLowerCase().includes(q) ||
           it.drive.toLowerCase().includes(q) ||
-          (it.parentGroup ?? '').toLowerCase().includes(q);
+          (it.parentGroup ?? '').toLowerCase().includes(q) ||
+          (isEn &&
+            (locDeepItemName(it, true).toLowerCase().includes(q) ||
+              locDeepAppName(it.appName, true).toLowerCase().includes(q) ||
+              locDeepItemWhy(it, true).toLowerCase().includes(q)));
         if (!hit) return false;
       }
       return true;
     });
-  }, [deepScan, driveFilter, groupFilter, query]);
+  }, [deepScan, driveFilter, groupFilter, query, isEn]);
 
   // 四层风险清晰分区：安全建议缓存 / 聊天图片视频文件 / 大文件与旧安装包（目录归组） / 受保护数据库与游戏本体
   const {

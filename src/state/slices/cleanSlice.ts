@@ -1,7 +1,7 @@
 import { api } from '../../api';
 import { LOCKED_CATS, recalcScanTotals } from '../../lib/aiSession';
 import { isEnglish, tx } from '../../lib/i18n';
-import { locDeepItemName } from '../../lib/localizeData';
+import { locDeepItemName, locItemNameForConfirm } from '../../lib/localizeData';
 import { extractWhitelistTargets, isPathCoveredByWhitelist } from '../../lib/risk';
 import { normalizeTheme } from '../../lib/skins';
 import {
@@ -307,7 +307,8 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
         deepChecked: nextDeepChecked,
         deepUnlocked: nextDeepUnlocked,
       });
-      get().toast_(tx(`已从本次清单移出「${removed.name}」`, `Removed "${removed.name}" from this batch`));
+      const dispRemoved = locItemNameForConfirm(removed, isEnglish());
+      get().toast_(tx(`已从本次清单移出「${removed.name}」`, `Removed "${dispRemoved}" from this batch`));
       return;
     }
 
@@ -336,7 +337,8 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
         return;
       }
       set({ plan: freshPlan, planning: false });
-      get().toast_(tx(`已从本次清单移出「${removed.name}」`, `Removed "${removed.name}" from this batch`));
+      const dispRemoved = locItemNameForConfirm(removed, isEnglish());
+      get().toast_(tx(`已从本次清单移出「${removed.name}」`, `Removed "${dispRemoved}" from this batch`));
     } catch (e) {
       if (mySeq !== rt.planSeq) return;
       set({ planning: false });
@@ -469,7 +471,9 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
       cleanProgress: {
         phase: 'cleaning',
         itemId: queuedIds[0] ?? '',
-        itemName: queued[0]?.name ?? '准备清理',
+        itemName: queued[0]
+          ? locItemNameForConfirm(queued[0], isEnglish())
+          : tx('准备清理', 'Preparing…'),
         itemDoneFiles: 0,
         itemTotalFiles: queued[0]?.files ?? 0,
         itemFreedBytes: 0,
@@ -564,10 +568,10 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
           phase: 'done',
           itemId: '',
           itemName: wasCancelled
-            ? '已停止清理'
+            ? tx('已停止清理', 'Cleaning stopped')
             : failedCount > 0 || partialRemainMap.size > 0
-              ? '部分清理完成'
-              : '清理完成',
+              ? tx('部分清理完成', 'Partially cleaned')
+              : tx('清理完成', 'Clean complete'),
           itemDoneFiles: 0,
           itemTotalFiles: 0,
           itemFreedBytes: 0,
@@ -612,16 +616,22 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
       let nextScan = curScan;
       const lockRemainHint =
         recycleLimitCount > 0
-          ? '部分大文件超过该盘回收站容量上限，已安全保留（可切彻底删除）'
+          ? tx(
+              '部分大文件超过该盘回收站容量上限，已安全保留（可切彻底删除）',
+              'Some large files exceeded the Recycle Bin limit and were kept safe (switch to Permanent Delete if intended)',
+            )
           : result.skippedInUse > 0
             ? result.lockedBy.length > 0
-              ? `部分文件正被 ${result.lockedBy.slice(0, 3).join('、')} 占用，已跳过`
-              : '部分文件正被程序使用，已跳过'
+              ? tx(
+                  `部分文件正被 ${result.lockedBy.slice(0, 3).join('、')} 占用，已跳过`,
+                  `Some files are in use by ${result.lockedBy.slice(0, 3).join(', ')} (skipped)`,
+                )
+              : tx('部分文件正被程序使用，已跳过', 'Some files are in use by another app (skipped)')
             : result.skippedNoPermission > 0
-              ? '部分文件受系统权限保护，已跳过'
+              ? tx('部分文件受系统权限保护，已跳过', 'Some files are protected by system permissions (skipped)')
               : wasCancelled
-                ? '已中途停止清理，剩余文件保留'
-                : '部分文件在清理前发生变动，已安全跳过';
+                ? tx('已中途停止清理，剩余文件保留', 'Stopped mid-clean — remaining files kept')
+                : tx('部分文件在清理前发生变动，已安全跳过', 'Some files changed before cleanup (safely skipped)');
       if (curScan && !isDeep) {
         const categories = curScan.categories.map((c) => {
           if (LOCKED_CATS.has(c.id)) return c;
@@ -660,36 +670,36 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
             const supportsAge = it.kind === 'chat_media' || it.kind === 'ai_data';
             const part = partialRemainMap.get(it.id);
             if (part) {
+              // 嵌套时间桶不变量：d365 ⊆ d180 ⊆ d90 ⊆ all
               const nextBuckets = it.ageBuckets
-                ? {
-                    ...it.ageBuckets,
-                    allBytes: Math.max(0, it.ageBuckets.allBytes - part.freedBytes),
-                    allFiles: Math.max(0, it.ageBuckets.allFiles - part.freedFiles),
-                    d90Bytes:
-                      supportsAge && ageDays > 0 && ageDays <= 90
-                        ? Math.max(0, it.ageBuckets.d90Bytes - part.freedBytes)
-                        : it.ageBuckets.d90Bytes,
-                    d90Files:
-                      supportsAge && ageDays > 0 && ageDays <= 90
-                        ? Math.max(0, it.ageBuckets.d90Files - part.freedFiles)
-                        : it.ageBuckets.d90Files,
-                    d180Bytes:
-                      supportsAge && ageDays > 0 && ageDays <= 180
-                        ? Math.max(0, it.ageBuckets.d180Bytes - part.freedBytes)
-                        : it.ageBuckets.d180Bytes,
-                    d180Files:
-                      supportsAge && ageDays > 0 && ageDays <= 180
-                        ? Math.max(0, it.ageBuckets.d180Files - part.freedFiles)
-                        : it.ageBuckets.d180Files,
-                    d365Bytes:
-                      supportsAge && ageDays > 0 && ageDays <= 365
-                        ? Math.max(0, it.ageBuckets.d365Bytes - part.freedBytes)
-                        : it.ageBuckets.d365Bytes,
-                    d365Files:
-                      supportsAge && ageDays > 0 && ageDays <= 365
-                        ? Math.max(0, it.ageBuckets.d365Files - part.freedFiles)
-                        : it.ageBuckets.d365Files,
-                  }
+                ? (() => {
+                    const b = { ...it.ageBuckets };
+                    b.allBytes = Math.max(0, b.allBytes - part.freedBytes);
+                    b.allFiles = Math.max(0, b.allFiles - part.freedFiles);
+                    if (supportsAge && ageDays === 90) {
+                      b.d90Bytes = Math.max(0, b.d90Bytes - part.freedBytes);
+                      b.d90Files = Math.max(0, b.d90Files - part.freedFiles);
+                    } else if (supportsAge && ageDays === 180) {
+                      b.d90Bytes = Math.max(0, b.d90Bytes - part.freedBytes);
+                      b.d90Files = Math.max(0, b.d90Files - part.freedFiles);
+                      b.d180Bytes = Math.max(0, b.d180Bytes - part.freedBytes);
+                      b.d180Files = Math.max(0, b.d180Files - part.freedFiles);
+                    } else if (supportsAge && ageDays === 365) {
+                      b.d90Bytes = Math.max(0, b.d90Bytes - part.freedBytes);
+                      b.d90Files = Math.max(0, b.d90Files - part.freedFiles);
+                      b.d180Bytes = Math.max(0, b.d180Bytes - part.freedBytes);
+                      b.d180Files = Math.max(0, b.d180Files - part.freedFiles);
+                      b.d365Bytes = Math.max(0, b.d365Bytes - part.freedBytes);
+                      b.d365Files = Math.max(0, b.d365Files - part.freedFiles);
+                    }
+                    b.d90Bytes = Math.min(b.d90Bytes, b.allBytes);
+                    b.d90Files = Math.min(b.d90Files, b.allFiles);
+                    b.d180Bytes = Math.min(b.d180Bytes, b.d90Bytes);
+                    b.d180Files = Math.min(b.d180Files, b.d90Files);
+                    b.d365Bytes = Math.min(b.d365Bytes, b.d180Bytes);
+                    b.d365Files = Math.min(b.d365Files, b.d180Files);
+                    return b;
+                  })()
                 : it.ageBuckets;
               const remMb = nextBuckets ? nextBuckets.allBytes / 1_048_576 : part.remMb;
               const remFiles = nextBuckets ? nextBuckets.allFiles : part.remFiles;
@@ -709,18 +719,34 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
               const b = { ...it.ageBuckets };
               b.allBytes = Math.max(0, b.allBytes - freedBytes);
               b.allFiles = Math.max(0, b.allFiles - freedFiles);
-              if (ageDays <= 90) {
+              if (ageDays === 90) {
                 b.d90Bytes = 0;
                 b.d90Files = 0;
-              }
-              if (ageDays <= 180) {
                 b.d180Bytes = 0;
                 b.d180Files = 0;
-              }
-              if (ageDays <= 365) {
+                b.d365Bytes = 0;
+                b.d365Files = 0;
+              } else if (ageDays === 180) {
+                b.d90Bytes = Math.max(0, b.d90Bytes - freedBytes);
+                b.d90Files = Math.max(0, b.d90Files - freedFiles);
+                b.d180Bytes = 0;
+                b.d180Files = 0;
+                b.d365Bytes = 0;
+                b.d365Files = 0;
+              } else if (ageDays === 365) {
+                b.d90Bytes = Math.max(0, b.d90Bytes - freedBytes);
+                b.d90Files = Math.max(0, b.d90Files - freedFiles);
+                b.d180Bytes = Math.max(0, b.d180Bytes - freedBytes);
+                b.d180Files = Math.max(0, b.d180Files - freedFiles);
                 b.d365Bytes = 0;
                 b.d365Files = 0;
               }
+              b.d90Bytes = Math.min(b.d90Bytes, b.allBytes);
+              b.d90Files = Math.min(b.d90Files, b.allFiles);
+              b.d180Bytes = Math.min(b.d180Bytes, b.d90Bytes);
+              b.d180Files = Math.min(b.d180Files, b.d90Files);
+              b.d365Bytes = Math.min(b.d365Bytes, b.d180Bytes);
+              b.d365Files = Math.min(b.d365Files, b.d180Files);
               const remMb = b.allBytes / 1_048_576;
               return {
                 ...it,
@@ -921,6 +947,7 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
     const prevDeep = get().deepScan;
     const prevScanSeq = rt.scanSeq;
     const prevDeepSeq = rt.deepScanSeq;
+    const prevCleanSeq = rt.cleanSeq;
     try {
       const res = await api.addWhitelistPaths(targets);
       const saved = res.settings;
@@ -1004,8 +1031,14 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
                         theme: restoredTheme,
                         customRules: restored.customRules ?? [],
                       },
-                      scan: rt.scanSeq === prevScanSeq && prevScan ? prevScan : cur.scan,
-                      deepScan: rt.deepScanSeq === prevDeepSeq && prevDeep ? prevDeep : cur.deepScan,
+                      scan:
+                        rt.scanSeq === prevScanSeq && rt.cleanSeq === prevCleanSeq && prevScan
+                          ? prevScan
+                          : cur.scan,
+                      deepScan:
+                        rt.deepScanSeq === prevDeepSeq && rt.cleanSeq === prevCleanSeq && prevDeep
+                          ? prevDeep
+                          : cur.deepScan,
                     }));
                     get().toast_(tx(`已撤销，移出白名单：${opts.name}`, `Removed from whitelist: ${opts.name}`));
                   })

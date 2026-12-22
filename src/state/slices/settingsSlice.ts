@@ -1,4 +1,5 @@
-import { api } from '../../api';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import { api, isTauriRuntime } from '../../api';
 import {
   fromPersistedChatMessages,
   mergeProposalsIntoScan,
@@ -29,6 +30,8 @@ export type SettingsSliceActions = Pick<
   | 'checkForUpdates'
   | 'applyUpdate'
   | 'maybeAutoCheckUpdates'
+  | 'onMainWindowOpened'
+  | 'dismissUpdateBanner'
   | 'showSettings'
   | 'saveSettings'
   | 'setTheme'
@@ -37,6 +40,22 @@ export type SettingsSliceActions = Pick<
   | 'toast_'
   | 'clearToast'
 >;
+
+const LS_DISMISSED_UPDATE_KEY = 'cleara.dismissedUpdateTag';
+
+async function isMainWindowVisible(): Promise<boolean> {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    return false;
+  }
+  if (isTauriRuntime()) {
+    try {
+      return await getCurrentWindow().isVisible();
+    } catch {
+      return true;
+    }
+  }
+  return true;
+}
 
 export function createSettingsSlice(set: StoreSet, get: StoreGet): SettingsSliceActions {
   return {
@@ -180,18 +199,29 @@ export function createSettingsSlice(set: StoreSet, get: StoreGet): SettingsSlice
         appVersion: res.currentVersion || get().appVersion,
         settings: prevSettings ? { ...prevSettings, lastUpdateCheckAt: nowSec } : prevSettings,
       });
+      rt.checkedUpdateThisSession = true;
       if (res.hasUpdate) {
-        get().toast_(
-          silent
-            ? tx(
-                `发现新版本 ${res.tag}，点击右上角「新版 ${res.tag}」即可一键升级`,
-                `Update ${res.tag} available — click "${res.tag}" at top-right to upgrade`,
-              )
-            : tx(
-                `发现新版本 ${res.tag}（${res.sourceLabel}）`,
-                `Update ${res.tag} available`,
-              ),
-        );
+        const visibleNow = !silent || (await isMainWindowVisible());
+        if (visibleNow) {
+          if (!silent || rt.remindedUpdateTag !== res.tag) {
+            rt.remindedUpdateTag = res.tag;
+            get().toast_(
+              silent
+                ? tx(
+                    `发现 Cleara 新版本 ${res.tag}，点击即可查看并一键升级`,
+                    `Cleara ${res.tag} is available — click to review and upgrade`,
+                  )
+                : tx(
+                    `发现新版本 ${res.tag}（${res.sourceLabel}）`,
+                    `Update ${res.tag} available`,
+                  ),
+              {
+                label: tx('立即升级', 'Upgrade'),
+                onClick: () => get().showSettings(true, 'about'),
+              },
+            );
+          }
+        }
       } else if (!silent) {
         get().toast_(
           tx(`当前已是最新版本 v${res.currentVersion}`, `You are up to date (v${res.currentVersion})`),
@@ -235,18 +265,59 @@ export function createSettingsSlice(set: StoreSet, get: StoreGet): SettingsSlice
     }
   },
 
-  async maybeAutoCheckUpdates() {
+  async maybeAutoCheckUpdates(opts) {
     const st = get();
     if (!st.settings) return;
     if (st.settings.autoCheckUpdates === false) return;
     if (st.checkingUpdate || st.applyingUpdate) return;
+    // 不打扰原则：主界面未打开（例如静默常驻托盘）时不主动检查、不弹任何提醒
+    if (!(await isMainWindowVisible())) return;
     const nowSec = Math.floor(Date.now() / 1000);
     const lastSec = st.lastUpdateCheckAt || st.settings.lastUpdateCheckAt || 0;
-    const INTERVAL_SECS = 24 * 60 * 60;
     const FAIL_COOLDOWN_SECS = 30 * 60;
-    if (lastSec > 0 && nowSec - lastSec < INTERVAL_SECS) return;
     if (rt.lastAutoUpdateFailAt > 0 && nowSec - rt.lastAutoUpdateFailAt < FAIL_COOLDOWN_SECS) return;
+    const minGapSecs = opts?.onOpen
+      ? rt.checkedUpdateThisSession
+        ? 6 * 60 * 60
+        : 10 * 60
+      : 24 * 60 * 60;
+    if (lastSec > 0 && nowSec - lastSec < minGapSecs) return;
     await get().checkForUpdates({ silent: true });
+  },
+
+  async onMainWindowOpened() {
+    if (!(await isMainWindowVisible())) return;
+    const st = get();
+    const upd = st.updateInfo;
+    if (
+      upd?.hasUpdate &&
+      st.updateBannerDismissedTag !== upd.tag &&
+      rt.remindedUpdateTag !== upd.tag
+    ) {
+      rt.remindedUpdateTag = upd.tag;
+      get().toast_(
+        tx(
+          `发现 Cleara 新版本 ${upd.tag}，点击即可查看并一键升级`,
+          `Cleara ${upd.tag} is available — click to review and upgrade`,
+        ),
+        {
+          label: tx('立即升级', 'Upgrade'),
+          onClick: () => get().showSettings(true, 'about'),
+        },
+      );
+    }
+    await get().maybeAutoCheckUpdates({ onOpen: true });
+  },
+
+  dismissUpdateBanner(tag) {
+    set({ updateBannerDismissedTag: tag });
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(LS_DISMISSED_UPDATE_KEY, tag);
+      }
+    } catch {
+      /* ignore */
+    }
   },
 
   showSettings(v, tab) {

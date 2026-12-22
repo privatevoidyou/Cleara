@@ -147,6 +147,11 @@ function MainApp() {
   const toggleChatCollapsed = useStore((s) => s.toggleChatCollapsed);
   const unreadProposals = useStore((s) => s.unreadProposals);
   const sending = useStore((s) => s.sending);
+  const updateInfo = useStore((s) => s.updateInfo);
+  const updateBannerDismissedTag = useStore((s) => s.updateBannerDismissedTag);
+  const dismissUpdateBanner = useStore((s) => s.dismissUpdateBanner);
+  const showSettings = useStore((s) => s.showSettings);
+  const scene = useStore((s) => s.scene);
   const started = useRef(false);
   const chatMountedRef = useRef(false);
   const chatSpringRafRef = useRef<number | null>(null);
@@ -269,29 +274,49 @@ function MainApp() {
     );
     sub(api.onAppBusy((msg) => useStore.getState().toast_(msg)));
     sub(api.onUpdateProgress((p) => useStore.setState({ updateProg: p })));
+    // 不主动骚扰原则：仅在用户打开/唤出主界面时才静默检测新版并在主界面内轻提醒，常驻托盘时完全不打扰
     const initTimer = window.setTimeout(() => {
-      void useStore.getState().maybeAutoCheckUpdates();
-    }, 4500);
-    // 常驻托盘场景下每 30 分钟轮询一次是否满 24 小时，并兼顾电脑休眠唤醒后聚焦窗口时补检
-    const autoCheckTimer = window.setInterval(() => {
-      void useStore.getState().maybeAutoCheckUpdates();
-    }, 30 * 60 * 1000);
-    const onWakeCheck = () => {
+      void useStore.getState().onMainWindowOpened();
+    }, 2600);
+    sub(
+      api.onMainShown(() => {
+        window.setTimeout(() => {
+          void useStore.getState().onMainWindowOpened();
+        }, 350);
+      }),
+    );
+    const onVisChange = () => {
       if (document.visibilityState === 'visible') {
-        void useStore.getState().maybeAutoCheckUpdates();
+        void useStore.getState().onMainWindowOpened();
       }
     };
-    window.addEventListener('focus', onWakeCheck);
-    document.addEventListener('visibilitychange', onWakeCheck);
+    document.addEventListener('visibilitychange', onVisChange);
     return () => {
       disposed = true;
       window.clearTimeout(initTimer);
-      window.clearInterval(autoCheckTimer);
-      window.removeEventListener('focus', onWakeCheck);
-      document.removeEventListener('visibilitychange', onWakeCheck);
+      document.removeEventListener('visibilitychange', onVisChange);
       unsubs.forEach((fn) => fn());
     };
   }, []);
+
+  const showUpdateBanner =
+    !!updateInfo?.hasUpdate &&
+    scene !== 'settings' &&
+    updateBannerDismissedTag !== updateInfo.tag;
+  const updateSummary = (() => {
+    const raw = (updateInfo?.notes || '').trim();
+    if (!raw) {
+      return t(
+        '包含安全加固与体验优化，支持 SHA-256 校验一键原地热更新',
+        'Includes fixes and improvements with SHA-256 verified in-place upgrade',
+      );
+    }
+    const firstLine = raw
+      .split(/\r?\n/)
+      .map((s) => s.replace(/^[•\-*]\s*/, '').trim())
+      .find(Boolean);
+    return firstLine || raw;
+  })();
 
   return (
     <ErrorBoundary scope="main-app">
@@ -299,6 +324,33 @@ function MainApp() {
         <div className="app-backdrop" aria-hidden="true" />
         <div className={`app-window ${hasOverlay ? 'has-overlay' : ''}`}>
           <TitleBar />
+          {showUpdateBanner && updateInfo ? (
+            <div className="update-notice-bar" role="status">
+              <div className="update-notice-copy">
+                <i className="update-notice-dot" aria-hidden="true" />
+                <b>{t(`发现新版本 ${updateInfo.tag}`, `New version ${updateInfo.tag} available`)}</b>
+                <span title={updateSummary}>{updateSummary}</span>
+              </div>
+              <div className="update-notice-acts">
+                <button
+                  type="button"
+                  className="update-notice-btn primary"
+                  onClick={() => showSettings(true, 'about')}
+                >
+                  {t('查看并一键升级', 'Review & Upgrade')}
+                </button>
+                <button
+                  type="button"
+                  className="update-notice-close"
+                  onClick={() => dismissUpdateBanner(updateInfo.tag)}
+                  title={t('暂不提醒此版本', 'Dismiss for this version')}
+                  aria-label={t('暂不提醒此版本', 'Dismiss update notice')}
+                >
+                  <Icon name="close" />
+                </button>
+              </div>
+            </div>
+          ) : null}
           <div className={`app-body ${chatCollapsed ? 'chat-collapsed' : ''}`}>
             <Sidebar />
             <ErrorBoundary scope="main-view">

@@ -237,8 +237,11 @@ export function HistoryTab() {
 
 export function GeneralTab({
   form,
+  setForm,
+  formRef,
+  saveChainRef,
   updateAndSave,
-}: Pick<SettingsFormBridge, 'form' | 'updateAndSave'>) {
+}: Pick<SettingsFormBridge, 'form' | 'setForm' | 'formRef' | 'saveChainRef' | 'updateAndSave'>) {
   const { t, isEn } = useI18n();
   const { isElevated, relaunchAdmin, setLanguage, toast_ } = useStore(
     useShallow((s) => ({
@@ -302,8 +305,12 @@ export function GeneralTab({
               fullWidth
               value={langValue}
               onChange={(nextLang: LanguagePref) => {
-                void setLanguage(nextLang);
-                void updateAndSave('language', nextLang);
+                const next = { ...formRef.current, language: nextLang };
+                formRef.current = next;
+                setForm(next);
+                saveChainRef.current = saveChainRef.current.then(async () => {
+                  await setLanguage(nextLang);
+                });
               }}
               options={[
                 { value: 'auto', label: t('跟随系统', 'Auto') },
@@ -335,7 +342,7 @@ export function GeneralTab({
             <span>
               {t(
                 '无需管理员权限，开机后在右下角静默待命，不弹窗、随时一点就清内存',
-                'Starts silently in the tray without UAC prompts or popup windows',
+                'Starts silently in the tray without admin prompts or popup windows',
               )}
             </span>
           </div>
@@ -388,7 +395,7 @@ export function GeneralTab({
             size="sm"
             onClick={() => api.openLogDir().catch((e) => toast_(String(e)))}
           >
-            {t('打开目录', isEn ? 'Open' : '打开目录')}
+            {t('打开目录', 'Open')}
           </LiquidButton>
         </div>
       </section>
@@ -490,7 +497,7 @@ export function AboutTab({
           <Icon name="shield" />
           <span>
             {t(
-              '双源并发更新：同时探测 GitHub Releases 与 Cloudflare / CNB 国内镜像，自动选用最新版本并强制 64 位 SHA-256 校验。',
+              '双源并发更新：同时探测 GitHub Releases 与 Cloudflare / CNB 国内镜像，自动选用最新版本并强制 SHA-256 完整性校验。',
               'Dual-source updates race GitHub Releases and Cloudflare mirror with mandatory SHA-256 verification.',
             )}
           </span>
@@ -498,16 +505,16 @@ export function AboutTab({
 
         <div className="upd-auto-row">
           <div className="sg-copy">
-            <b>{t('每 24 小时自动检查更新', 'Check for Updates Every 24 Hours')}</b>
+            <b>{t('打开主界面时静默检查更新', 'Check for Updates When Opening Cleara')}</b>
             <span>
               {t(
-                `后台静默检测新版本（上次检查：${formatLastChecked(lastUpdateCheckAt, false)}），仅在发现新版时在顶部轻提示，绝不自动下载或弹窗打扰`,
-                `Quiet background check (last checked: ${formatLastChecked(lastUpdateCheckAt, true)}). Shows a subtle badge only — never auto-downloads.`,
+                `仅在你点开主界面时静默检测新版（上次检查：${formatLastChecked(lastUpdateCheckAt, false)}）；常驻托盘时不打扰，发现新版后在主界面顶部轻提示，绝不弹窗或自动下载`,
+                `Quietly checks only when you open the main window (last checked: ${formatLastChecked(lastUpdateCheckAt, true)}). Never interrupts while in the tray or auto-downloads.`,
               )}
             </span>
           </div>
           <LiquidSwitch
-            label={t('每 24 小时自动检查更新', 'Check for Updates Every 24 Hours')}
+            label={t('打开主界面时静默检查更新', 'Check for Updates When Opening Cleara')}
             checked={form.autoCheckUpdates ?? true}
             onChange={(v) => void updateAndSave('autoCheckUpdates', v)}
           />

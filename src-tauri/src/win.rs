@@ -1349,7 +1349,9 @@ pub fn installed_apps_with_icons(include_icons: bool) -> Vec<AppInfo> {
             .then_with(|| b.can_uninstall.cmp(&a.can_uninstall))
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
-    out.dedup_by(|a, b| a.name == b.name && a.location.eq_ignore_ascii_case(&b.location));
+    // 按 (name, location) 全局去重（保留体积更大、可卸载优先级更高的记录），不依赖相邻位置
+    let mut seen_apps: HashSet<(String, String)> = HashSet::new();
+    out.retain(|a| seen_apps.insert((a.name.to_ascii_lowercase(), a.location.to_ascii_lowercase())));
     out
 }
 

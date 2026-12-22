@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
-import { useI18n } from '../lib/i18n';
+import { tx, useI18n } from '../lib/i18n';
 import { useStore } from '../state/store';
 import type { UninstallLeftover } from '../types';
 import { Icon } from './Icons';
@@ -33,7 +33,7 @@ export function LeftoversPanel({ count }: { count: number }) {
       .catch((e) => {
         if (!alive) return;
         setItems([]);
-        toast_(t(`读取卸载残留失败：${String(e)}`, `Failed to load leftovers: ${String(e)}`));
+        toast_(tx(`读取卸载残留失败：${String(e)}`, `Failed to load leftovers: ${String(e)}`));
       })
       .finally(() => {
         if (alive) setLoading(false);
@@ -41,7 +41,7 @@ export function LeftoversPanel({ count }: { count: number }) {
     return () => {
       alive = false;
     };
-  }, [open, items, syncUninstallLeftovers, toast_, t]);
+  }, [open, items, syncUninstallLeftovers, toast_]);
 
   const handleClean = async (ids: string[], key: string) => {
     if (busyId !== null) return;

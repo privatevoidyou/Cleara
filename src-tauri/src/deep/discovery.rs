@@ -107,6 +107,7 @@ pub(super) fn discover_generic_electron_caches(
     let candidates =
         crate::mass_rules::discover_two_level_app_candidates(&roots_to_probe, SKIP_VENDORS, matcher);
     let mut seen_app: HashSet<String> = HashSet::new();
+    let sync = SyncRootMatcher::current();
     for (raw_name, app_dir) in candidates {
         if start.elapsed() > budget || out.len() >= 48 {
             break;
@@ -139,7 +140,6 @@ pub(super) fn discover_generic_electron_caches(
             prefer_recycle: false,
             collect_age_buckets: false,
         };
-        let sync = SyncRootMatcher::current();
         let st = walk_deep_roots(&cache_dirs, &dummy, matcher, &sync, Duration::from_millis(600));
         if st.bytes < AUTO_CACHE_MIN_BYTES || st.files == 0 {
             continue;

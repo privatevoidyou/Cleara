@@ -69,7 +69,6 @@ pub fn is_sensitive_browser_or_chat_path(low: &str) -> bool {
             || slash.contains("\\db_storage\\")
             || slash.contains("\\nt_db\\")
             || slash.contains("\\nt_data\\")
-            || slash.contains("\\nt_qq\\")
             || slash.contains("\\filerecv\\")
             || slash.contains("\\sdk_storage\\")
             || (trimmed.contains("\\tencent files\\")
@@ -83,27 +82,36 @@ pub fn is_sensitive_browser_or_chat_path(low: &str) -> bool {
             || (trimmed.contains("\\wxwork\\") && (slash.contains("\\cache\\") || slash.contains("\\data\\")))
             || (trimmed.contains("\\dingtalk\\")
                 && (slash.contains("\\image\\") || slash.contains("\\video\\") || slash.contains("\\file\\")));
-        // 同时按祖先路径段匹配已知聊天纯缓存/日志子目录，避免目录本身放行后递归到其下普通文件时因 parts.last() 为文件名而被误拦
-        let allow_cache_seg = parts.iter().any(|&seg| {
-            matches!(
-                seg,
-                "cache"
-                    | "code cache"
-                    | "gpucache"
-                    | "dawnwebgpucache"
-                    | "dawngraphitecache"
-                    | "temp"
-                    | "update"
-                    | "updates"
-                    | "crashpad"
-                    | "logs"
-                    | "log"
-                    | "downloads"
-                    | "msg"
-                    | "db_storage"
-                    | "nt_db"
-            )
-        });
+        // 仅检查命中聊天根目录「之后」的子路径段，彻底防止上层祖先目录名（如 D:\Downloads\WeChat Files\...）绕过聊天保护
+        let marker_end_pos = CHAT_DATA_MARKERS
+            .iter()
+            .filter_map(|m| trimmed.find(m).map(|idx| idx + m.len()))
+            .max()
+            .unwrap_or(trimmed.len());
+        let after_marker = &trimmed[marker_end_pos..];
+        let allow_cache_seg = after_marker
+            .split('\\')
+            .filter(|s| !s.is_empty())
+            .any(|seg| {
+                matches!(
+                    seg,
+                    "cache"
+                        | "code cache"
+                        | "gpucache"
+                        | "dawnwebgpucache"
+                        | "dawngraphitecache"
+                        | "temp"
+                        | "update"
+                        | "updates"
+                        | "crashpad"
+                        | "logs"
+                        | "log"
+                        | "downloads"
+                        | "msg"
+                        | "db_storage"
+                        | "nt_db"
+                )
+            });
         if !allow_chat_sub && !allow_cache_seg {
             return true;
         }

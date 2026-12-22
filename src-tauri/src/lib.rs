@@ -165,7 +165,7 @@ fn acquire_single_instance(wait_previous_exit: bool) -> Option<SingleInstanceGua
     const EVENT_MODIFY_STATE: u32 = 0x0002;
     let mutex_name = wide_z("Local\\Cleaner_SingleInstance_v1");
     let wake_name = wide_z("Local\\Cleaner_WakeMain_v1");
-    let max_tries = if wait_previous_exit { 30 } else { 1 };
+    let max_tries = if wait_previous_exit { 60 } else { 1 };
     for attempt in 0..max_tries {
         let h_mutex = unsafe { CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr()) };
         if h_mutex.is_null() {
@@ -235,6 +235,7 @@ fn show_main(app: &tauri::AppHandle) {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
+        let _ = w.emit("main-shown", ());
     }
 }
 
@@ -286,12 +287,14 @@ fn toggle_booster_at(app: &tauri::AppHandle, anchor: Option<(i32, i32)>) {
 pub struct CachedPlan {
     pub plan: Plan,
     pub job: FrozenJob,
+    pub item_min_age_days: HashMap<String, u64>,
 }
 
 pub struct AppState {
     pub scan: Mutex<Option<ScanResult>>,
     pub deep_scan: Mutex<Option<DeepScanResult>>,
     pub proposals: Mutex<Vec<Proposal>>,
+    pub app_residuals: Mutex<HashSet<String>>,
     pub frozen_plans: Mutex<HashMap<String, CachedPlan>>,
     pub plan_cancel: Mutex<Option<Arc<AtomicBool>>>,
     pub clean_cancel: Mutex<Option<Arc<AtomicBool>>>,
@@ -817,7 +820,7 @@ async fn plan_cleanup(
                     min_age_days: 0,
                     allow_locked: false,
                 }),
-            _ => Some(it.clone()),
+            _ => None,
         };
         match matched {
             Some(v) => verified_items.push(v),
@@ -825,6 +828,11 @@ async fn plan_cleanup(
         }
     }
 
+    let item_min_age_days: HashMap<String, u64> = verified_items
+        .iter()
+        .filter(|it| it.min_age_days > 0)
+        .map(|it| (it.id.clone(), it.min_age_days))
+        .collect();
     let cancel_bg = Arc::clone(&cancel);
     let emit_app = app.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
@@ -868,6 +876,7 @@ async fn plan_cleanup(
             CachedPlan {
                 plan: plan.clone(),
                 job: frozen,
+                item_min_age_days,
             },
         );
     }
@@ -903,6 +912,7 @@ async fn run_cleanup(
             cached.job.whitelist.push(w);
         }
     }
+    let item_min_age_days = cached.item_min_age_days;
     let frozen = cached.job;
     let cleaned_agent_ids: HashSet<String> = frozen
         .files
@@ -956,7 +966,7 @@ async fn run_cleanup(
             };
             let _ = ai_session::save_proposals(&updated_props);
         }
-        sync_cached_scans_after_cleanup(&state, &res);
+        sync_cached_scans_after_cleanup(&state, &res, &item_min_age_days);
     }
     logger::info(&format!(
         "cleanup done: freed={} files={} failed={} cancelled={}",
@@ -1078,9 +1088,14 @@ async fn chat_send_stream(
         *lock_or_recover(&state.deep_scan) = Some(ds.clone());
     }
     if !reply.proposals.is_empty() {
+        let latest_wl = settings::load_strict().map(|s| s.whitelist).unwrap_or(st.whitelist);
+        let matcher = util::WhitelistMatcher::compile(&latest_wl);
         let snap_props = {
             let mut store = lock_or_recover(&state.proposals);
             for p in &reply.proposals {
+                if matcher.matches_strict(Path::new(&p.path)) {
+                    continue;
+                }
                 if let Some(existing) = store.iter_mut().find(|x| x.path.eq_ignore_ascii_case(&p.path)) {
                     *existing = p.clone();
                 } else {
@@ -1198,16 +1213,24 @@ async fn clean_uninstall_leftovers(
 
 #[tauri::command]
 async fn scan_app_residuals(
+    state: tauri::State<'_, AppState>,
     app_name: String,
     publisher: String,
     install_location: String,
 ) -> Result<Vec<AppResidualDir>, String> {
-    let wl = settings::load().whitelist;
-    tauri::async_runtime::spawn_blocking(move || {
+    let wl = settings::load_strict()?.whitelist;
+    let found = tauri::async_runtime::spawn_blocking(move || {
         leftovers::scan_app_residuals(&app_name, &publisher, &install_location, &wl)
     })
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    {
+        let mut slot = lock_or_recover(&state.app_residuals);
+        for d in &found {
+            slot.insert(d.path.trim_end_matches('\\').to_ascii_lowercase());
+        }
+    }
+    Ok(found)
 }
 
 #[tauri::command]
@@ -1218,12 +1241,22 @@ async fn clean_app_residuals(
     app_name: String,
 ) -> Result<CleanAppResidualsResult, String> {
     let _guard = state.mutation_lock.try_lock().map_err(|_| BUSY_ERR.to_string())?;
-    let wl = settings::load().whitelist;
-    tauri::async_runtime::spawn_blocking(move || {
-        leftovers::clean_app_residuals(&paths, &delete_mode, &app_name, &wl)
+    let verified_mode = job::validate_delete_mode(&delete_mode)?;
+    let wl = settings::load_strict()?.whitelist;
+    let allowed = lock_or_recover(&state.app_residuals).clone();
+    let verified_paths: Vec<String> = paths
+        .into_iter()
+        .filter(|p| allowed.contains(&p.trim_end_matches('\\').to_ascii_lowercase()))
+        .collect();
+    if verified_paths.is_empty() {
+        return Err("所选残留目录不在后端扫描确认快照中，请先点击「重新检查」后再清理".into());
+    }
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        leftovers::clean_app_residuals(&verified_paths, &verified_mode, &app_name, &wl)
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+    Ok(res)
 }
 
 #[tauri::command]
@@ -1311,10 +1344,8 @@ async fn booster_run(
     .await
     .map_err(|e| e.to_string())?;
     if let Some(tray) = app.tray_by_id("cleaner-tray") {
-        let _ = tray.set_tooltip(Some(format!(
-            "Cleara · 内存 {}%（左键打开加速，右键菜单）",
-            rep.after_percent
-        )));
+        let is_en_now = util::is_english_ui(&settings::load().language);
+        let _ = tray.set_tooltip(Some(tray_tooltip_text(rep.after_percent, is_en_now)));
     }
     let _ = app.emit("booster-changed", ());
     Ok(rep)
@@ -1384,10 +1415,18 @@ fn build_tray_menu(
 }
 
 fn refresh_tray_locale(app: &tauri::AppHandle, lang: &str) {
+    use tauri::Manager;
+    let is_en = util::is_english_ui(lang);
+    if let Some(bw) = app.get_webview_window("booster") {
+        let _ = bw.set_title(if is_en {
+            "Cleara · Memory Booster"
+        } else {
+            "Cleara · 内存加速"
+        });
+    }
     if !TRAY_READY.load(Ordering::Relaxed) {
         return;
     }
-    let is_en = util::is_english_ui(lang);
     if let Some(tray) = app.tray_by_id("cleaner-tray") {
         if let Some(menu) = build_tray_menu(app, is_en) {
             let _ = tray.set_menu(Some(menu));
@@ -1450,7 +1489,11 @@ fn path_covered_by_any(p: &str, cleaned_roots: &[String]) -> bool {
     })
 }
 
-fn sync_cached_scans_after_cleanup(state: &AppState, res: &JobResult) {
+fn sync_cached_scans_after_cleanup(
+    state: &AppState,
+    res: &JobResult,
+    item_min_age_days: &HashMap<String, u64>,
+) {
     let entry_map: HashMap<&str, &JournalEntry> =
         res.entries.iter().map(|e| (e.item_id.as_str(), e)).collect();
     if entry_map.is_empty() {
@@ -1533,8 +1576,48 @@ fn sync_cached_scans_after_cleanup(state: &AppState, res: &JobResult) {
                 it.files = rem_files.max(1);
                 it.tot = util::fmt_size((rem_mb * 1_048_576.0) as u64);
                 if let Some(ref mut b) = it.age_buckets {
+                    let age_days = item_min_age_days.get(it.id.as_str()).copied().unwrap_or(0);
+                    let full_age_done = e.failed == 0 && e.skipped == 0 && !res.cancelled;
+                    // 嵌套时间桶不变量：d365 ⊆ d180 ⊆ d90 ⊆ all
                     b.all_bytes = b.all_bytes.saturating_sub(e.bytes);
                     b.all_files = b.all_files.saturating_sub(e.files);
+                    if age_days == 90 {
+                        if full_age_done {
+                            b.d90_bytes = 0;
+                            b.d90_files = 0;
+                            b.d180_bytes = 0;
+                            b.d180_files = 0;
+                            b.d365_bytes = 0;
+                            b.d365_files = 0;
+                        } else {
+                            b.d90_bytes = b.d90_bytes.saturating_sub(e.bytes);
+                            b.d90_files = b.d90_files.saturating_sub(e.files);
+                        }
+                    } else if age_days == 180 {
+                        b.d90_bytes = b.d90_bytes.saturating_sub(e.bytes);
+                        b.d90_files = b.d90_files.saturating_sub(e.files);
+                        if full_age_done {
+                            b.d180_bytes = 0;
+                            b.d180_files = 0;
+                            b.d365_bytes = 0;
+                            b.d365_files = 0;
+                        } else {
+                            b.d180_bytes = b.d180_bytes.saturating_sub(e.bytes);
+                            b.d180_files = b.d180_files.saturating_sub(e.files);
+                        }
+                    } else if age_days == 365 {
+                        b.d90_bytes = b.d90_bytes.saturating_sub(e.bytes);
+                        b.d90_files = b.d90_files.saturating_sub(e.files);
+                        b.d180_bytes = b.d180_bytes.saturating_sub(e.bytes);
+                        b.d180_files = b.d180_files.saturating_sub(e.files);
+                        if full_age_done {
+                            b.d365_bytes = 0;
+                            b.d365_files = 0;
+                        } else {
+                            b.d365_bytes = b.d365_bytes.saturating_sub(e.bytes);
+                            b.d365_files = b.d365_files.saturating_sub(e.files);
+                        }
+                    }
                     b.d90_bytes = b.d90_bytes.min(b.all_bytes);
                     b.d90_files = b.d90_files.min(b.all_files);
                     b.d180_bytes = b.d180_bytes.min(b.d90_bytes);
@@ -1597,7 +1680,7 @@ async fn download_and_apply_update(
         .mutation_lock
         .try_lock()
         .map_err(|_| "当前正在执行清理或卸载任务，请等待完成后再更新升级".to_string())?;
-    // 严格核对下载参数与最近一次后端已核验的更新检查快照一致，拒绝被篡改的任意 URL/SHA 参数
+    // 严格核对下载参数与最近一次后端已核验的更新检查快照一致，拒绝被篡改的任意 URL/SHA/install_kind/file_name
     let (verified_url, verified_sha, verified_name, verified_kind) = {
         let cached = lock_or_recover(&state.last_update_check).clone();
         let Some(chk) = cached else {
@@ -1606,20 +1689,12 @@ async fn download_and_apply_update(
         if !chk.has_update
             || chk.download_url.trim() != download_url.trim()
             || !chk.sha256.eq_ignore_ascii_case(expected_sha256.trim())
+            || (!install_kind.trim().is_empty() && !chk.install_kind.eq_ignore_ascii_case(install_kind.trim()))
+            || (!file_name.trim().is_empty() && chk.file_name != file_name.trim())
         {
             return Err("更新包校验参数与最新检查结果不一致，请重新点击「检查更新」后再试".into());
         }
-        let kind = if install_kind.trim().is_empty() {
-            chk.install_kind
-        } else {
-            install_kind
-        };
-        let fname = if file_name.trim().is_empty() {
-            chk.file_name
-        } else {
-            file_name
-        };
-        (chk.download_url, chk.sha256, fname, kind)
+        (chk.download_url, chk.sha256, chk.file_name, chk.install_kind)
     };
     let saved = settings::load();
     let mirror = mirror_override.unwrap_or_default().trim().to_string();
@@ -1759,6 +1834,7 @@ pub fn run() {
             scan: Mutex::new(None),
             deep_scan: Mutex::new(None),
             proposals: Mutex::new(initial_proposals),
+            app_residuals: Mutex::new(HashSet::new()),
             frozen_plans: Mutex::new(HashMap::new()),
             plan_cancel: Mutex::new(None),
             clean_cancel: Mutex::new(None),
@@ -1815,13 +1891,18 @@ pub fn run() {
                 });
             }
 
+            let init_is_en = util::is_english_ui(&settings::load().language);
             // 预创建常驻托盘的「内存加速」磨砂悬浮小窗（初始隐藏，点托盘秒弹）
             if let Ok(bw) = WebviewWindowBuilder::new(
                 app,
                 "booster",
                 WebviewUrl::App("index.html?mode=booster".into()),
             )
-            .title("Cleara · 内存加速")
+            .title(if init_is_en {
+                "Cleara · Memory Booster"
+            } else {
+                "Cleara · 内存加速"
+            })
             .inner_size(372.0, 548.0)
             .decorations(false)
             .resizable(false)
@@ -1854,7 +1935,6 @@ pub fn run() {
             }
 
             // 安装系统托盘图标：左键呼出内存加速悬浮小窗，右键菜单支持快速整理、打开主界面与退出
-            let init_is_en = util::is_english_ui(&settings::load().language);
             if let Some(menu) = build_tray_menu(app.handle(), init_is_en) {
                 let mem = booster::mem_status();
                 let mut tb = TrayIconBuilder::with_id("cleaner-tray")

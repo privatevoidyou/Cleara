@@ -387,6 +387,9 @@ const RESIDUAL_GENERIC_STOPWORDS: &[&str] = &[
     "roaming", "runtime", "sdk", "service", "services", "setup", "shared", "software", "store",
     "system", "system32", "temp", "tmp", "tool", "tools", "update", "updater", "user", "users",
     "utility", "utils", "video", "videos", "windows", "cache", "config", "settings", "profiles",
+    "code", "vscode", "cursor", "python", "node", "nodejs", "git", "docker", "rust", "cargo",
+    "java", "jdk", "jre", "chrome", "edge", "firefox", "wechat", "weixin", "discord", "slack",
+    "office", "teams", "zoom", "telegram", "obsidian", "notion", "spotify",
 ];
 
 /// 判断路径是否为公共容器目录（绝不能当作单个软件的独立残留目录）
@@ -604,6 +607,20 @@ fn is_safe_residual_dir_with_roots(
     Some(clean)
 }
 
+fn installed_app_name_tokens() -> HashSet<String> {
+    let mut out = HashSet::new();
+    for app in crate::win::installed_apps() {
+        if let Some(tok) = normalize_app_candidate_token(&app.name) {
+            out.insert(tok.to_ascii_lowercase());
+            let compact: String = tok.chars().filter(|c| !c.is_whitespace()).collect();
+            if compact.chars().count() >= 3 {
+                out.insert(compact.to_ascii_lowercase());
+            }
+        }
+    }
+    out
+}
+
 /// 卸载软件后精准追扫磁盘残留目录（仅匹配原安装目录及同名 AppData / ProgramData 子目录，严防误伤其他仍在使用的软件）
 pub fn scan_app_residuals(
     app_name: &str,
@@ -612,18 +629,21 @@ pub fn scan_app_residuals(
     whitelist: &[String],
 ) -> Vec<AppResidualDir> {
     let live_roots = crate::chat::installed_app_roots_pub();
+    let live_tokens = installed_app_name_tokens();
     let matcher = WhitelistMatcher::compile(whitelist);
     let sync = SyncRootMatcher::current();
-    scan_app_residuals_with_ctx(
+    scan_app_residuals_with_ctx_and_tokens(
         app_name,
         publisher,
         install_location,
         &live_roots,
+        &live_tokens,
         &matcher,
         &sync,
     )
 }
 
+#[cfg(test)]
 fn scan_app_residuals_with_ctx(
     app_name: &str,
     publisher: &str,
@@ -632,7 +652,27 @@ fn scan_app_residuals_with_ctx(
     matcher: &WhitelistMatcher,
     sync: &SyncRootMatcher,
 ) -> Vec<AppResidualDir> {
-    let deadline = Instant::now() + Duration::from_millis(2400);
+    scan_app_residuals_with_ctx_and_tokens(
+        app_name,
+        publisher,
+        install_location,
+        live_roots,
+        &HashSet::new(),
+        matcher,
+        sync,
+    )
+}
+
+fn scan_app_residuals_with_ctx_and_tokens(
+    app_name: &str,
+    publisher: &str,
+    install_location: &str,
+    live_roots: &HashSet<String>,
+    live_tokens: &HashSet<String>,
+    matcher: &WhitelistMatcher,
+    sync: &SyncRootMatcher,
+) -> Vec<AppResidualDir> {
+    let total_deadline = Instant::now() + Duration::from_millis(3200);
     let mut seen: HashSet<String> = HashSet::new();
     let mut candidates: Vec<(String, &'static str, &'static str, String)> = Vec::new();
 
@@ -652,18 +692,20 @@ fn scan_app_residuals_with_ctx(
         }
     }
 
-    // 2. 构造精确的软件名候选（绝不使用宽泛词或单独厂商名）
+    // 2. 构造精确的软件名候选（绝不使用宽泛词、单独厂商名，或仍被其他在用版本占用的同名 token）
     let mut names: Vec<String> = Vec::new();
     let mut push_name = |raw: &str| {
         if let Some(tok) = normalize_app_candidate_token(raw) {
             let low = tok.to_ascii_lowercase();
-            if !names.iter().any(|x| x.to_ascii_lowercase() == low) {
+            if !live_tokens.contains(&low) && !names.iter().any(|x| x.to_ascii_lowercase() == low) {
                 names.push(tok.clone());
             }
             let compact: String = tok.chars().filter(|c| !c.is_whitespace()).collect();
+            let clow = compact.to_ascii_lowercase();
             if compact.chars().count() >= 3
-                && compact.to_ascii_lowercase() != low
-                && !RESIDUAL_GENERIC_STOPWORDS.contains(&compact.to_ascii_lowercase().as_str())
+                && clow != low
+                && !live_tokens.contains(&clow)
+                && !RESIDUAL_GENERIC_STOPWORDS.contains(&clow.as_str())
                 && !names.iter().any(|x| x.eq_ignore_ascii_case(&compact))
             {
                 names.push(compact);
@@ -743,7 +785,13 @@ fn scan_app_residuals_with_ctx(
 
     let mut out = Vec::new();
     for (idx, (path, kind, kind_label, reason)) in candidates.into_iter().enumerate() {
-        let (files, bytes) = measure_residual_dir(Path::new(&path), matcher, sync, deadline);
+        let now = Instant::now();
+        if now >= total_deadline {
+            break;
+        }
+        // 单候选限时 900ms，防止首个超大目录耗尽预算导致后续候选被饿死成 0 字节
+        let per_cand_deadline = (now + Duration::from_millis(900)).min(total_deadline);
+        let (files, bytes) = measure_residual_dir(Path::new(&path), matcher, sync, per_cand_deadline);
         // 缓存类目录若为 0 字节空壳且非原安装目录则不打扰用户；原安装目录即使是空壳也展示出来帮用户删净
         if files == 0 && kind != "install_dir" {
             continue;
@@ -798,11 +846,8 @@ pub fn clean_app_residuals(
     app_name: &str,
     whitelist: &[String],
 ) -> Result<CleanAppResidualsResult, String> {
-    let mode = if delete_mode == "permanent" {
-        "permanent"
-    } else {
-        "recycle"
-    };
+    let mode_owned = crate::job::validate_delete_mode(delete_mode)?;
+    let mode = mode_owned.as_str();
     if paths.is_empty() {
         return Err("请至少勾选一个残留目录".into());
     }
@@ -869,7 +914,8 @@ pub fn clean_app_residuals(
                 let key = ep_str.to_ascii_lowercase();
                 if seen_files.insert(key.clone()) {
                     size_map.insert(key, md.len());
-                    file_targets.push((ep_str, None));
+                    let ident = crate::util::object_identity(ep);
+                    file_targets.push((ep_str, ident));
                 }
             }
         }
@@ -1094,6 +1140,9 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].files, 1);
         assert_eq!(found[0].size_bytes, 4096);
+
+        // 非法 delete_mode 必须被严格拒绝，绝不静默降级
+        assert!(clean_app_residuals(&[res_str.clone()], "bogus", "DemoRemovedApp", &[]).is_err());
 
         let _ = std::fs::remove_dir_all(&base);
     }

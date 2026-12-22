@@ -1,7 +1,7 @@
 # Cleara 项目接手与运维指南（Handoff）
 
-> 更新日期：2026-12-22  
-> 当前已发版版本：**`v0.7.9`**（Commit `45e11f1`，已推送 `origin/main` + 标签 `v0.7.9`，并已部署至 Cloudflare Pages `https://cleara-app.pages.dev` 供客户端原地热更新）  
+> 更新日期：2026-12-23  
+> 当前已发版版本：**`v0.7.10`**（已推送 `origin/main` + 标签 `v0.7.10`，并已部署至 Cloudflare Pages `https://cleara-app.pages.dev` 供客户端原地热更新）  
 > 配套路线图：[`docs/ROADMAP.md`](./ROADMAP.md) · 发版命令速查：[`docs/DEPLOY_CLOUDFLARE_GITHUB.md`](./DEPLOY_CLOUDFLARE_GITHUB.md) · 一键发版脚本：[`scripts/release.ps1`](../scripts/release.ps1)
 
 这份文档用于任意新会话或新协作者**零上下文直接接手 Cleara 的开发、安全底线、架构不变量、版本演进路线与远端热更发布**。
@@ -27,6 +27,8 @@
      - 凡新增交互控件、滑块、复杂动效或页面结构重构，**先在 artifact 目录做出可交互 HTML 原型给用户实测挑选**，拍板后再改 `src/`。
      - 动效坚持 120fps `requestAnimationFrame` 阻尼弹簧 + GPU `transform`，禁止拖拽期间反复重建 DOM。
      - 视觉克制高级（用户偏爱 **暖沙纸雾 `Warm Sand`** 与精工质感，反感廉价大蓝条、生硬刻度、标题 Emoji 与开发黑话如 “UAC”、“CLI”、“DPAPI”、“TOCTOU”、“重解析点”）。
+   - **零打扰更新提醒原则**：绝不在托盘后台静默轮询或系统弹窗打扰用户；仅在**用户主动打开主界面**（含首次启动显示主窗或从托盘点开主界面触发 `main-shown`）且有新版时，通过顶部可关闭的轻提示条与单次直达 Toast 提醒升级（若用户未点开主界面则完全静默）。
+   - **赞赏码放置约束**：赞赏码仅放在 GitHub `README.md` / `README_EN.md`（及客户端关于页默认折叠卡片内），**官网 `website/` 绝不放赞赏码**。
    - **双语维护约束**：自 `v0.7.9` 起全软件与官网均支持 **简体中文 / English**，后续新增任何用户可见文案、提示或后端分类条目，**务必同步补齐中英双语**（`useI18n()` / `tx()` + `src/lib/localizeData.ts`），不要重新引入半中半英。
 
 3. **本地环境与 Git 防坑红线**
@@ -44,10 +46,10 @@
 ## 2. 项目架构与关键模块索引
 
 - **工作目录**：`f:\computer_cleaner`
-- **技术栈**：Tauri 2 + Rust (`src-tauri/`) + React 19 + TypeScript + Vite (`src/`)，默认零管理员权限（`asInvoker`），单文件绿色便携版约 **13.0 MB**（含内嵌赞赏码图片与完整双语）。
+- **技术栈**：Tauri 2 + Rust (`src-tauri/`) + React 19 + TypeScript + Vite (`src/`)，默认零管理员权限（`asInvoker`），单文件绿色便携版约 **10.9 MB**（`v0.7.10` 移除 `blake3` 与冗余 `windows` 特性并开启 `opt-level = "z"` + LTO + strip，从 13.0 MB 瘦身约 2.2 MB）。
 - **线上三源架构**：
-  - **官网与当前热更主源（Cloudflare Pages）**：`https://cleara-app.pages.dev`（项目名 `cleara-app`，Account ID `9e3a06857bfe06fd9992d9913c809967`）→ **当前线上版本 `v0.7.9`**（`13,668,352` 字节，SHA-256 `9e16aec43e3e130a31677fa3568ecb28a1efb7691b43d128dcbc62dda23aca3e`）。
-  - **GitHub 开源主仓**：`https://github.com/privatevoidyou/Cleara`（远程名 `origin`，`main` `45e11f1` 与 `v0.7.9` 已同步，中英双语 `README.md` / `README_EN.md` + 赞赏码已上线）。
+  - **官网与当前热更主源（Cloudflare Pages）**：`https://cleara-app.pages.dev`（项目名 `cleara-app`，Account ID `9e3a06857bfe06fd9992d9913c809967`）→ **当前线上版本 `v0.7.10`**（`11,459,584` 字节，SHA-256 `ab04f7c80b3dd5eac6e5df26a012ecc59f6b7b5fc563f6bf8f2d1c7407833567`）。
+  - **GitHub 开源主仓**：`https://github.com/privatevoidyou/Cleara`（远程名 `origin`，`main` 与 `v0.7.10` 已同步，中英双语 `README.md` / `README_EN.md` + 赞赏码已上线；注：GitHub Releases 附件因本机无 `gh` / `GITHUB_TOKEN` 仍停留在 `v0.7.0`，可随时补传或于 GitHub 网页端启用已修好的 `scripts/github-release-workflow.yml`）。
   - **腾讯 CNB 镜像**：`https://cnb.cool/mitumao/Cleara`（远程名 `cnb`；配置 `$env:CNB_TOKEN` 后可由 `scripts/release.ps1 -PublishCnb` 一键同步 CNB 代码、Release 与 `latest.json` `cnbUrl`）。
 
 ### 关键代码与资产索引
@@ -67,7 +69,7 @@
 
 ---
 
-## 3. 已完成里程碑速览（`v0.7.2` → `v0.7.9`）
+## 3. 已完成里程碑速览（`v0.7.2` → `v0.7.10`）
 
 - **`v0.7.2` (`c60c538`)**：核心安全承诺对齐（全局默认 `permanent` + 确认窗秒切回收站 + 高影响数据红叹号分层）、内存加速 1A（Private Working Set + 120fps 弹簧差值）、AI 面板 3A（磁吸拖拽折叠 + `Ctrl+J`）。
 - **`v0.7.3` (`6d80902`)**：全代码库 4 路双重自检两批修复（30+ 项前后端/安全/AI CLI 沙箱/官网防 404 修复）。
@@ -76,7 +78,12 @@
 - **`v0.7.6` (`307bf14`)**：国民大众全覆盖与卸载残留清理版——开机启动失效残留彻底清除与一键关建议项、孤儿卸载注册表安全移除、`mass_rules.rs` 国民级软件全覆盖及两级厂商/`EBWebView` 通用嗅探。
 - **`v0.7.7` (`763df87` / `41287a4`)**：底层架构模块化拆解与一键发版脚本版——Rust 三大巨石模块（`chat/`、`booster/`、`deep/`）与前端三大巨石文件（`app.css`、`store.ts`、`SettingsPage.tsx`）全量解耦；新增 `scripts/release.ps1`。
 - **`v0.7.8` (`fc7fb8a`)**：大众体验闭环与「零 AI」普通用户自检版——卸载后自动追扫磁盘残留目录卡片、深度清理重复安装包副本识别、开机启动大白话影响说明、一键清理至深度清理平滑引导、零 AI 点击「问 AI」温和引导。
-- **`v0.7.9` (`45e11f1`)**：国际开源门面与软件多语言（i18n）版——重写 `README.md` + 新增 `README_EN.md`（讲清「为什么做 Cleara」并挂微信/支付宝赞赏码）；全软件零依赖中英双语切换（主界面 + 托盘悬浮窗 + 托盘右键菜单/提示 + AI 回复语言 + 后端数据本地化，设置页免重启秒切）；客户端关于页与官网同步加入赞赏码及中英切换；发版脚本线上双直链 SHA-256 校验新增边缘传播重试（**104 Rust tests passed, 0 failed, 1 ignored, 0 compiler warnings**）。
+- **`v0.7.9` (`45e11f1`)**：国际开源门面与软件多语言（i18n）版——重写 `README.md` + 新增 `README_EN.md`（讲清「为什么做 Cleara」并挂微信/支付宝赞赏码）；全软件零依赖中英双语切换（主界面 + 托盘悬浮窗 + 托盘右键菜单/提示 + AI 回复语言 + 后端数据本地化，设置页免重启秒切）；客户端关于页同步加入赞赏码及中英切换；发版脚本线上双直链 SHA-256 校验新增边缘传播重试。
+- **`v0.7.10`**：全栈自检质量止血、安全加固与无打扰更新提醒版——
+  - **无打扰更新提醒**：取消后台 30 分钟轮询；仅在用户打开主界面（启动展示主窗或从托盘点开触发 `main-shown`）且存在新版时，以顶部可关闭轻提示条 + 单次直达 Toast 提醒，不点开主窗绝不打扰；延长跨源竞速宽限窗口至 `4500ms`，彻底解决 GitHub Releases 落后于 Cloudflare 时新版被掩盖的问题。
+  - **前端 P0/P1 修复**：稳定 `useI18n().t` 引用彻底消除开机启动页无限 IPC 循环与卸载残留面板重复中止扫描；重写 `localizeData.ts` 对齐全部真实快速/深度/诊断/端口/确认窗条目（修复 `app_steam` 误译、补齐 45+ 深度项与诊断步骤）；修复清理后嵌套 `ageBuckets`（`d365 ⊆ d180 ⊆ d90 ⊆ all`）统计回写与语言切换并发写 `settings.json` 竞态。
+  - **后端安全与引擎加固**：`scan_app_residuals` / `clean_app_residuals` 接入严格设置加载、`validate_delete_mode`、服务端快照绑定、单文件 `FileIdentity` 防 TOCTOU 与活跃同名软件校验；收紧 `chat/safety.rs` 聊天缓存段作用域与 `\nt_qq\` 通配、移除 Codex/Claude 重试时重新放开 MCP、封堵 `<untrusted_disk_snapshot>` 注入；锁定热更新 `install_kind`/`file_name`、修复预发布版号比较与 `IFileOperation` 整批误判 `RecycleLimit`、阻止离线 U 盘 `.lnk` 误判失效启动项；移除官网赞赏码。
+  - **体积极致瘦身与 CI 修复**：移除 `blake3` 及未用 `windows` 特性并启用 `opt-level = "z"` + `lto = true` + `strip = true`，单文件便携包降至 **10.9 MB**；修复 `scripts/github-release-workflow.yml` 致命语法与发版/CNB 脚本隐患（**105 Rust tests passed, 0 failed, 1 ignored, 0 compiler warnings**）。
 
 ---
 
@@ -85,8 +92,8 @@
 详细条目同步维护在 [`docs/ROADMAP.md`](./ROADMAP.md)：
 
 1. **近期收尾项（按需随时做）**
-   - **GitHub 门面实机截图**：用户热更 `v0.7.9` 验收中英双语与托盘体验后，可挑 1～2 张实机截图放进 `docs/assets/` 并嵌入 `README.md` / `README_EN.md` 顶部增强第一印象。
-   - **GitHub Releases 附件补齐（可选）**：如设置 `$env:GITHUB_TOKEN`，执行 `scripts/release.ps1 -Version 0.7.9 -SkipChecks -SkipBuild -PublishGitHub` 即可一键补传 GitHub Release 便携包与 `SHA256SUMS.txt`。
+   - **GitHub 门面实机截图**：用户热更 `v0.7.10` 验收中英双语与无打扰更新体验后，可挑 1～2 张实机截图放进 `docs/assets/` 并嵌入 `README.md` / `README_EN.md` 顶部增强第一印象。
+   - **GitHub Releases 附件补齐（可选）**：如设置 `$env:GITHUB_TOKEN`，执行 `scripts/release.ps1 -Version 0.7.10 -SkipChecks -SkipBuild -PublishGitHub` 即可一键补传 GitHub Release 便携包与 `SHA256SUMS.txt`；或将已修好的 `scripts/github-release-workflow.yml` 粘贴到 GitHub 网页端 `.github/workflows/release.yml` 实现后续打标签自动发版。
 2. **开源代码签名（SignPath.io）— `v0.8.0` 宣发前核心里程碑**
    - Cleara 已具备 MIT 开源协议、清晰双语文档、可复现的 `scripts/github-release-workflow.yml` 模板与完整单测体系，已满足 SignPath Foundation 免费开源签名申请基础条件。
    - 接入前需在 GitHub 网页端（或使用含 `workflow` scope 的 Token）启用正式 GitHub Actions 构建流，将 SignPath 签名步骤接入 Release 流水线，彻底解决 Windows SmartScreen 蓝色提示墙。
@@ -122,4 +129,4 @@ powershell -ExecutionPolicy Bypass -File scripts/release.ps1 -Version 0.8.0 -Ski
 
 新窗口里直接发这一句即可无缝接力：
 
-> 请先阅读 `docs/HANDOFF.md` 和 `docs/ROADMAP.md` 接手上下文。当前已发布并上线 `v0.7.9`（GitHub 双语门面 + 赞赏码 + 软件/官网全量中英双语），接下来我们推进 **SignPath.io 开源代码签名接入** 与 **`v0.8.0` 规划/原型设计**。
+> 请先阅读 `docs/HANDOFF.md` 和 `docs/ROADMAP.md` 接手上下文。当前已发布并上线 `v0.7.10`（全栈自检止血 + 仅点开主界面无打扰更新提醒 + 便携包瘦身至 10.9 MB），接下来我们推进 **SignPath.io 开源代码签名接入** 与 **`v0.8.0` 规划/原型设计**。

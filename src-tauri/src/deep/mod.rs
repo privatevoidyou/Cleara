@@ -195,8 +195,8 @@ pub(super) fn sanitize_id_slug(raw: &str) -> String {
         })
         .take(20)
         .collect();
-    let hash = blake3::hash(raw.to_ascii_lowercase().as_bytes()).to_hex();
-    let short_hash = &hash.as_str()[..8];
+    let hash = crate::updater::sha256_hex(raw.to_ascii_lowercase().as_bytes());
+    let short_hash = &hash[..8];
     let stem = s.trim_matches('_');
     if stem.is_empty() {
         format!("id_{}", short_hash)

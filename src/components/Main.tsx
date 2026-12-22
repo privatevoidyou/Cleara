@@ -7,6 +7,7 @@ import {
   locRelTime,
   locScanItemLock,
   locScanItemName,
+  locScanItemPath,
   locScanItemWhy,
 } from '../lib/localizeData';
 import { extractWhitelistTargets, isHighRiskPath } from '../lib/risk';
@@ -267,7 +268,9 @@ const Row = memo(function Row({
               ) : null}
             </div>
             <div className="hrow-path">
-              {rowState === 'active' && activeFile ? t(`正在清理：${activeFile}`, `Cleaning: ${activeFile}`) : item.path}
+              {rowState === 'active' && activeFile
+                ? t(`正在清理：${activeFile}`, `Cleaning: ${activeFile}`)
+                : locScanItemPath(item.path, isEn)}
             </div>
           </div>
 
@@ -306,7 +309,7 @@ const Row = memo(function Row({
               <div className="hrow-detail">
                 <div className="dline">
                   <span>{t('完整路径', 'Full Path')}</span>
-                  <code>{item.path}</code>
+                  <code>{locScanItemPath(item.path, isEn)}</code>
                 </div>
                 <div className="dline">
                   <span>{t('最后修改', 'Last Modified')}</span>

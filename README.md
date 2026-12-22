@@ -26,7 +26,7 @@
   &nbsp;&nbsp;·&nbsp;&nbsp;
   <a href="https://github.com/privatevoidyou/Cleara/releases"><b>📦 GitHub Releases</b></a>
   &nbsp;&nbsp;·&nbsp;&nbsp;
-  <a href="#-支持开源请作者喝杯咖啡"><b>☕ 赞赏支持</b></a>
+  <a href="#-支持开源--请作者喝杯咖啡"><b>☕ 赞赏支持</b></a>
 </p>
 
 ---
@@ -110,7 +110,7 @@ flowchart LR
 - **后端硬封死红线（`src-tauri/src/exec.rs`）**：绝对禁止删除 `C:\Windows`、`Program Files` 下 Windows 内置组件、`ProgramData\Microsoft`、`ProgramData\Package Cache`、Windows DPAPI 凭据库、`.ssh` / `.gnupg` / `.aws` / `.kube`、浏览器密码/Cookie/书签核心文件、密码管理器库（`.kdbx` / Bitwarden / 1Password）、AI 登录凭据（`auth.json` / `config.toml`）、Telegram `tdata` 以及个人库根目录本身。
 - **防 TOCTOU 句柄核验**：清理前先冻结每个文件的 `FileIdentity`，永久删除时采用独占句柄打开并同句柄 `GetFileInformationByHandle` 二次核验，再调用 `SetFileInformationByHandle(FileDispositionInfo)` 解除链接，绝不跟随符号链接或目录联接。
 - **AI 零写权限 + 本地工具复用**：后端不向模型暴露任何删除或终端写工具；`自动选择` 按 `Antigravity (agy) → Codex → Claude Code → OpenCode → WorkBuddy → Magpie → CC Switch → Ollama → LM Studio → 云模型` 自动衔接，默认开启个人用户名路径脱敏。
-- **原地双源安全更新**：内置 `updater.rs` 并发探测 GitHub Releases 与官方 Cloudflare Pages 镜像，强制 64 位 SHA-256 完整性校验，通过后自动完成单文件便携版原地替换。
+- **原地双源安全更新**：内置 `updater.rs` 并发探测 GitHub Releases 与官方 Cloudflare Pages 镜像，强制 SHA-256 完整性校验，通过后自动完成单文件便携版原地替换。
 
 </details>
 

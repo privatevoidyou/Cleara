@@ -104,7 +104,7 @@ function Get-LocalVersions {
     'website/index.html'        = & $extract $html    ('id="portable-ver-pill">v' + $verRe + '<')
     'website/download-config'   = & $extract $dlCfg   ("fallbackVersion:\s*'" + $verRe + "'")
     'website/app.js'            = & $extract $webApp  ("fallbackVersion\s*\|\|\s*'" + $verRe + "'")
-    'src/state/storeShared.ts'  = & $extract $storeSh (":\s*'" + $verRe + "'")
+    'src/state/storeShared.ts'  = & $extract $storeSh ("APP_FALLBACK_VERSION\s*=\s*typeof\s+__APP_VERSION__\s*===\s*'string'\s*\?\s*__APP_VERSION__\s*:\s*'" + $verRe + "'")
   }
 }
 
@@ -198,9 +198,9 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
 $Tag = "v$Version"
 $verRe = '\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?'
 
-# 1. 同步 8 处版本号
+# 1. 同步 9 处版本号（含官网资源防缓存查询串 ?v=）
 if ($BumpVersion) {
-  Write-Host "`n[Step 1] 同步全部 8 处版本号到 $Version ..." -ForegroundColor Cyan
+  Write-Host "`n[Step 1] 同步全部 9 处版本号到 $Version ..." -ForegroundColor Cyan
   $replaceFirst = {
     param([string]$rel, [string]$pat, [string]$rep, [int]$count = 1)
     $raw = Read-Utf8 $rel
@@ -217,9 +217,10 @@ if ($BumpVersion) {
   & $replaceFirst 'src-tauri\Cargo.toml'      ('(?m)^version\s*=\s*"' + $verRe + '"')      ('version = "' + $Version + '"') 1
   & $replaceFirst 'src-tauri\tauri.conf.json' ('"version"\s*:\s*"' + $verRe + '"')         ('"version": "' + $Version + '"') 1
   & $replaceFirst 'website\index.html'        ('id="portable-ver-pill">v' + $verRe + '<')  ('id="portable-ver-pill">v' + $Version + '<') 1
+  & $replaceFirst 'website\index.html'        ('\?v=' + $verRe)                            ('?v=' + $Version) 10
   & $replaceFirst 'website\download-config.js' ("fallbackVersion:\s*'" + $verRe + "'")     ("fallbackVersion: '" + $Version + "'") 1
   & $replaceFirst 'website\app.js'            ("fallbackVersion\s*\|\|\s*'" + $verRe + "'") ("fallbackVersion || '" + $Version + "'") 1
-  & $replaceFirst 'src\state\storeShared.ts'  (":\s*'" + $verRe + "'")                     (": '" + $Version + "'") 1
+  & $replaceFirst 'src\state\storeShared.ts'  ("APP_FALLBACK_VERSION\s*=\s*typeof\s+__APP_VERSION__\s*===\s*'string'\s*\?\s*__APP_VERSION__\s*:\s*'" + $verRe + "'") ("APP_FALLBACK_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '" + $Version + "'") 1
 }
 
 # 强制检查全部 8 处版本已对齐目标版本

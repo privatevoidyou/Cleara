@@ -34,7 +34,7 @@ import type {
   UpdateProgress,
 } from '../types';
 import { fmtSize } from '../types';
-export const APP_FALLBACK_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.7.9';
+export const APP_FALLBACK_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.7.10';
 
 /** 区分「用户已运行过一键扫描」与「仅启动恢复了持久化 AI 推荐」 */
 export function hasQuickScanResult(scan: ScanResult | null): boolean {
@@ -125,6 +125,7 @@ export interface State {
   isElevated: boolean;
   appVersion: string;
   updateInfo: UpdateCheckResult | null;
+  updateBannerDismissedTag: string | null;
   checkingUpdate: boolean;
   applyingUpdate: boolean;
   updateProg: UpdateProgress | null;
@@ -139,7 +140,9 @@ export interface State {
   relaunchAdmin: () => Promise<void>;
   checkForUpdates: (opts?: { silent?: boolean; mirrorOverride?: string }) => Promise<UpdateCheckResult | null>;
   applyUpdate: (mirrorOverride?: string) => Promise<void>;
-  maybeAutoCheckUpdates: () => Promise<void>;
+  maybeAutoCheckUpdates: (opts?: { onOpen?: boolean }) => Promise<void>;
+  onMainWindowOpened: () => Promise<void>;
+  dismissUpdateBanner: (tag: string) => void;
   refreshDisks: () => Promise<void>;
   refreshMem: () => Promise<void>;
   refreshApps: () => Promise<void>;
@@ -394,4 +397,6 @@ export const rt = {
   cleaningLock: false,
   userPickedCatDuringClean: false,
   lastAutoUpdateFailAt: 0,
+  checkedUpdateThisSession: false,
+  remindedUpdateTag: '',
 };

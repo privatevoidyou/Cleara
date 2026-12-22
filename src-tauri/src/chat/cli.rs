@@ -437,39 +437,24 @@ pub(super) async fn run_codex_readonly(
         };
 
         let mut use_disable_hooks = true;
-        let mut use_disable_mcp = true;
+        let use_disable_mcp = true;
         let mut used_json = true;
         let (mut code, mut stdout, mut stderr) = run_once(use_disable_hooks, use_disable_mcp, used_json)?;
         if code != 0 {
-            let err_low = stderr.to_ascii_lowercase();
-            let flag_rejected = err_low.contains("unexpected argument")
-                || err_low.contains("unknown option")
-                || err_low.contains("unrecognized")
-                || err_low.contains("unknown feature")
-                || err_low.contains("mcp_servers");
-            if flag_rejected && err_low.contains("mcp_servers") {
-                use_disable_mcp = false;
+            // 安全底线：严禁在重试时放开 mcp_servers={} 隔离（防止只读会话意外调用用户可写 MCP 工具）
+            let err_low_h = stderr.to_ascii_lowercase();
+            if (err_low_h.contains("unexpected argument")
+                || err_low_h.contains("unknown option")
+                || err_low_h.contains("unrecognized")
+                || err_low_h.contains("unknown feature"))
+                && (err_low_h.contains("disable") || err_low_h.contains("hooks"))
+            {
+                use_disable_hooks = false;
                 let _ = std::fs::remove_file(&out_file);
                 let retry = run_once(use_disable_hooks, use_disable_mcp, used_json)?;
                 code = retry.0;
                 stdout = retry.1;
                 stderr = retry.2;
-            }
-            if code != 0 {
-                let err_low_h = stderr.to_ascii_lowercase();
-                if (err_low_h.contains("unexpected argument")
-                    || err_low_h.contains("unknown option")
-                    || err_low_h.contains("unrecognized")
-                    || err_low_h.contains("unknown feature"))
-                    && (err_low_h.contains("disable") || err_low_h.contains("hooks"))
-                {
-                    use_disable_hooks = false;
-                    let _ = std::fs::remove_file(&out_file);
-                    let retry = run_once(use_disable_hooks, use_disable_mcp, used_json)?;
-                    code = retry.0;
-                    stdout = retry.1;
-                    stderr = retry.2;
-                }
             }
             if code != 0 {
                 let err_low2 = stderr.to_ascii_lowercase();
@@ -556,7 +541,7 @@ pub(super) async fn run_claude_readonly(
         };
         let empty_mcp = work_dir.join("empty-mcp.json");
         let _ = std::fs::write(&empty_mcp, br#"{"mcpServers":{}}"#);
-        let build_args = |with_effort: bool, with_strict_mcp: bool| -> Vec<String> {
+        let build_args = |with_effort: bool, with_disable_slash: bool| -> Vec<String> {
             let mut args = vec![
                 "-p".into(),
                 "--output-format".into(),
@@ -566,11 +551,12 @@ pub(super) async fn run_claude_readonly(
                 "--permission-mode".into(),
                 "plan".into(),
                 "--no-session-persistence".into(),
+                // 始终强制空 MCP 配置，绝不在重试时重新打开本机 MCP 服务器
+                "--strict-mcp-config".into(),
+                "--mcp-config".into(),
+                "empty-mcp.json".into(),
             ];
-            if with_strict_mcp {
-                args.push("--strict-mcp-config".into());
-                args.push("--mcp-config".into());
-                args.push("empty-mcp.json".into());
+            if with_disable_slash {
                 args.push("--disable-slash-commands".into());
             }
             if is_safe_cli_model_id(&preferred_model) {
@@ -588,21 +574,21 @@ pub(super) async fn run_claude_readonly(
         let heavy = is_heavy_effort(&preferred_effort);
         let timeout_secs = if heavy { 300 } else { 180 };
         let mut use_effort = mapped_effort.is_some();
-        let mut use_strict_mcp = true;
+        let mut use_disable_slash = true;
         let (mut code, mut stdout, mut stderr) =
-            spawn_cli_stdin(&bin, &build_args(use_effort, use_strict_mcp), &work_dir, &prompt, true, timeout_secs, &cancel)
+            spawn_cli_stdin(&bin, &build_args(use_effort, use_disable_slash), &work_dir, &prompt, true, timeout_secs, &cancel)
                 .map_err(|e| format_cli_timeout_err(e, heavy))?;
-        // 兼容旧版 Claude Code 不支持 --strict-mcp-config / --disable-slash-commands 或 --effort，绝不取消 --tools ""
+        // 仅允许兼容旧版 Claude Code 去掉 --disable-slash-commands 或 --effort，绝不取消 --tools "" 与 --strict-mcp-config
         if code != 0 {
             let err_low = stderr.to_ascii_lowercase();
             let flag_err = err_low.contains("unknown option")
                 || err_low.contains("unexpected argument")
                 || err_low.contains("unrecognized");
-            if flag_err && (err_low.contains("mcp") || err_low.contains("slash")) {
-                use_strict_mcp = false;
+            if flag_err && err_low.contains("slash") {
+                use_disable_slash = false;
                 let retry = spawn_cli_stdin(
                     &bin,
-                    &build_args(use_effort, use_strict_mcp),
+                    &build_args(use_effort, use_disable_slash),
                     &work_dir,
                     &prompt,
                     true,
@@ -625,7 +611,7 @@ pub(super) async fn run_claude_readonly(
                 use_effort = false;
                 let retry = spawn_cli_stdin(
                     &bin,
-                    &build_args(use_effort, use_strict_mcp),
+                    &build_args(use_effort, use_disable_slash),
                     &work_dir,
                     &prompt,
                     true,
@@ -805,7 +791,7 @@ pub(super) async fn run_opencode_readonly(
                 || err_low.contains("unrecognized key")
             {
                 let _ = write_cfg(
-                    br#"{"permissions":[{"action":"*","resource":"*","effect":"deny"},{"action":"edit","resource":"*","effect":"deny"},{"action":"write","resource":"*","effect":"deny"},{"action":"shell","resource":"*","effect":"deny"},{"action":"bash","resource":"*","effect":"deny"}]}"#,
+                    br#"{"permissions":[{"action":"*","resource":"*","effect":"deny"},{"action":"edit","resource":"*","effect":"deny"},{"action":"write","resource":"*","effect":"deny"},{"action":"shell","resource":"*","effect":"deny"},{"action":"bash","resource":"*","effect":"deny"},{"action":"webfetch","resource":"*","effect":"deny"}],"mcp":{}}"#,
                 );
                 let retry = spawn_cli_stdin(&bin, &args, &work_dir, &prompt, false, timeout_secs, &cancel)
                     .map_err(|e| format_cli_timeout_err(e, heavy))?;

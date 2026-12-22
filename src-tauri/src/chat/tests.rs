@@ -588,4 +588,22 @@ fn system_prompt_respects_language_setting() {
     assert!(!zh.contains("UI LANGUAGE OVERRIDE"));
     assert!(en.contains("UI LANGUAGE OVERRIDE"));
     assert!(en.contains("plain English"));
+
+    let ex_en = super::extract_system_for_lang("en-US");
+    assert!(ex_en.contains("UI LANGUAGE OVERRIDE"));
+}
+
+#[test]
+fn chat_safety_blocks_ancestor_bypass_and_broad_nt_qq_while_english_intent_works() {
+    // 上层目录叫 Downloads 绝不能放行 WeChat Files 下非白名单配置目录
+    assert!(!agent_path_allowed(r"D:\Downloads\WeChat Files\wxid_123\config\AccInfo.dat"));
+    // nt_qq 顶层配置/密钥目录必须拦截，仅放行 nt_data / nt_db
+    assert!(!agent_path_allowed(r"D:\Tencent Files\123456\nt_qq\global\key.dat"));
+    assert!(agent_path_allowed(r"D:\Tencent Files\123456\nt_qq\nt_data\Pic"));
+
+    // 英文意图识别覆盖全盘热点与窄查询
+    let (full_en, hot_en, _) = super::tools::classify_cli_query_intent("My C: drive is almost full, scan all drives for large files");
+    assert!(full_en && hot_en);
+    let (full_narrow, hot_narrow, _) = super::tools::classify_cli_query_intent("Is this startup item safe to disable?");
+    assert!(!full_narrow && !hot_narrow);
 }

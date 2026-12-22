@@ -227,15 +227,15 @@ try {
 
 Write-Host "      匿名探测状态码: HTTP $code" -ForegroundColor Green
 if ($loc) {
-  $locHost = ([Uri]$loc).Host
-  Write-Host "      302 重定向目标域名: $locHost" -ForegroundColor Yellow
+  $locUri = [Uri]::new([Uri]$cnbDownloadUrl, $loc)
+  Write-Host "      302 重定向目标域名: $($locUri.Host)" -ForegroundColor Yellow
 }
 
 if ($code -notin @(200, 301, 302, 307, 308)) {
   throw "匿名下载校验未通过 (HTTP $code)，请确认 CNB 仓库 $Repo 为公开仓库且附件已生效（未修改 website/ 配置文件）。"
 }
 
-$verifyTarget = if ($loc) { $loc } else { $cnbDownloadUrl }
+$verifyTarget = if ($loc) { ([Uri]::new([Uri]$cnbDownloadUrl, $loc)).AbsoluteUri } else { $cnbDownloadUrl }
 $req2 = [System.Net.HttpWebRequest]::Create($verifyTarget)
 $req2.Method = 'GET'
 $req2.AddRange(0, 1)
@@ -261,7 +261,17 @@ if ($UpdateWebsiteConfig) {
   [System.IO.File]::WriteAllText($latestFile, $newJson, $utf8NoBom)
   $webLatest = Join-Path $repoRoot 'website\releases\latest\latest.json'
   if (Test-Path -LiteralPath (Split-Path $webLatest -Parent)) {
-    [System.IO.File]::WriteAllText($webLatest, $newJson, $utf8NoBom)
+    # 保留 website/releases/latest/latest.json 中原有的不可变 Cloudflare portable.url，绝不覆盖丢失
+    $webObj = if (Test-Path -LiteralPath $webLatest -PathType Leaf) {
+      Get-Content -LiteralPath $webLatest -Raw -Encoding UTF8 | ConvertFrom-Json
+    } else {
+      $latestObj
+    }
+    if ($webObj.portable) {
+      $webObj.portable | Add-Member -NotePropertyName 'cnbUrl' -NotePropertyValue $cnbDownloadUrl -Force
+    }
+    $webNewJson = ($webObj | ConvertTo-Json -Depth 6) + "`n"
+    [System.IO.File]::WriteAllText($webLatest, $webNewJson, $utf8NoBom)
   }
 }
 

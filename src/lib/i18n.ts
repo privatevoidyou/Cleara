@@ -109,7 +109,10 @@ export function tx(zh: string, en: string): string {
   return currentLang === 'en-US' ? en : zh;
 }
 
-/** React Hook：在主窗口与托盘悬浮窗中响应语言实时切换 */
+const tZh = (zh: string, _en: string): string => zh;
+const tEn = (_zh: string, en: string): string => en;
+
+/** React Hook：在主窗口与托盘悬浮窗中响应语言实时切换（t 函数引用稳定，避免触发 useCallback/useEffect 死循环） */
 export function useI18n(): {
   pref: LanguagePref;
   lang: ResolvedLang;
@@ -122,7 +125,7 @@ export function useI18n(): {
     pref: currentPref,
     lang: currentLang,
     isEn,
-    t: (zh: string, en: string) => (isEn ? en : zh),
+    t: isEn ? tEn : tZh,
   };
 }
 

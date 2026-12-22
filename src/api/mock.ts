@@ -1133,6 +1133,7 @@ export const mockApi: CleanerApi = {
   onPlanProgress: () => Promise.resolve(() => {}),
   onDiagnoseProgress: () => Promise.resolve(() => {}),
   onBoosterOpened: () => Promise.resolve(() => {}),
+  onMainShown: () => Promise.resolve(() => {}),
   onBoosterChanged: () => Promise.resolve(() => {}),
   onBoosterConfigChanged: (cb) => {
     previewBoosterCfgListeners.add(cb);

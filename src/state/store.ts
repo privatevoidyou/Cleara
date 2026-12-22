@@ -101,6 +101,15 @@ export const useStore = create<State>((set, get) => ({
   isElevated: false,
   appVersion: APP_FALLBACK_VERSION,
   updateInfo: null,
+  updateBannerDismissedTag: (() => {
+    try {
+      return typeof window !== 'undefined'
+        ? window.localStorage.getItem('cleara.dismissedUpdateTag')
+        : null;
+    } catch {
+      return null;
+    }
+  })(),
   checkingUpdate: false,
   applyingUpdate: false,
   updateProg: null,

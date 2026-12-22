@@ -204,6 +204,7 @@ export const tauriApi = {
   onDiagnoseProgress: (cb: (p: ScanProgress) => void) =>
     listen<ScanProgress>('diagnose-progress', (e) => cb(e.payload)),
   onBoosterOpened: (cb: () => void) => listen<void>('booster-opened', () => cb()),
+  onMainShown: (cb: () => void) => listen<void>('main-shown', () => cb()),
   onBoosterChanged: (cb: () => void) => listen<void>('booster-changed', () => cb()),
   onBoosterConfigChanged: (cb: (cfg: BoosterConfig) => void) =>
     listen<BoosterConfig>('booster-config-changed', (e) => cb(e.payload)),

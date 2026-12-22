@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
-import { useI18n } from '../lib/i18n';
+import { tx, useI18n } from '../lib/i18n';
 import { locStartupHint, locStartupProtectedReason } from '../lib/localizeData';
 import { normalizeTheme, SKINS } from '../lib/skins';
 import { resolveActiveProvider, useStore } from '../state/store';
@@ -100,11 +100,11 @@ export function StartupView() {
       const list = await api.listStartupItems();
       if (aliveRef.current) setItems(list);
     } catch (e) {
-      if (aliveRef.current) toast_(t(`读取启动项失败：${String(e)}`, `Failed to load startup items: ${String(e)}`));
+      if (aliveRef.current) toast_(tx(`读取启动项失败：${String(e)}`, `Failed to load startup items: ${String(e)}`));
     } finally {
       if (aliveRef.current) setLoading(false);
     }
-  }, [toast_, t]);
+  }, [toast_]);
 
   useEffect(() => {
     void load();

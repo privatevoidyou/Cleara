@@ -210,6 +210,17 @@ async fn http_single_completion(
 }
 
 /// 从已有 AI 分析气泡中提取可安全直接删除的路径，并走全套后端守卫与体积实测
+pub(super) fn extract_system_for_lang(lang: &str) -> String {
+    if crate::util::is_english_ui(lang) {
+        format!(
+            "{}\n\n[UI LANGUAGE OVERRIDE — ENGLISH]\nOutput `name` and `reason` in concise, plain English. Keep JSON array schema and risk values (`safe`/`suggest`/`caution`) unchanged.",
+            EXTRACT_SYSTEM
+        )
+    } else {
+        EXTRACT_SYSTEM.to_string()
+    }
+}
+
 pub async fn extract_proposals_from_text(
     reply_text: &str,
     st: &Settings,
@@ -228,6 +239,7 @@ pub async fn extract_proposals_from_text(
     if raw_items.is_empty() {
         let payload = if st.redact_paths { redact(trimmed) } else { trimmed.to_string() };
         let user_prompt = format!("待提取的分析文本：\n\n{payload}");
+        let extract_sys = extract_system_for_lang(&st.language);
         let raw_out = match agents::resolve_provider(st).await? {
             ResolvedProvider::Offline { reason } => return Err(reason),
             ResolvedProvider::Http { id, base_url, api_key } => {
@@ -236,11 +248,11 @@ pub async fn extract_proposals_from_text(
                 } else {
                     String::new()
                 };
-                http_single_completion(&base_url, &api_key, &model, EXTRACT_SYSTEM, &user_prompt, true)
+                http_single_completion(&base_url, &api_key, &model, &extract_sys, &user_prompt, true)
                     .await?
             }
             ResolvedProvider::AntigravityCli { bin, .. } => {
-                let full = format!("{EXTRACT_SYSTEM}\n\n{user_prompt}");
+                let full = format!("{extract_sys}\n\n{user_prompt}");
                 let model = preferred_model_for_provider(st, "antigravity");
                 run_agy_readonly(
                     bin,
@@ -253,7 +265,7 @@ pub async fn extract_proposals_from_text(
                 .await?
             }
             ResolvedProvider::CodexCli { bin, .. } => {
-                let full = format!("{EXTRACT_SYSTEM}\n\n{user_prompt}");
+                let full = format!("{extract_sys}\n\n{user_prompt}");
                 let model = preferred_model_for_provider(st, "codex");
                 run_codex_readonly(
                     bin,
@@ -267,7 +279,7 @@ pub async fn extract_proposals_from_text(
                 .await?
             }
             ResolvedProvider::ClaudeCli { bin } => {
-                let full = format!("{EXTRACT_SYSTEM}\n\n{user_prompt}");
+                let full = format!("{extract_sys}\n\n{user_prompt}");
                 let model = preferred_model_for_provider(st, "claude");
                 run_claude_readonly(
                     bin,
@@ -279,7 +291,7 @@ pub async fn extract_proposals_from_text(
                 .await?
             }
             ResolvedProvider::OpenCodeCli { bin } => {
-                let full = format!("{EXTRACT_SYSTEM}\n\n{user_prompt}");
+                let full = format!("{extract_sys}\n\n{user_prompt}");
                 let model = preferred_model_for_provider(st, "opencode");
                 run_opencode_readonly(
                     bin,
@@ -291,7 +303,7 @@ pub async fn extract_proposals_from_text(
                 .await?
             }
             ResolvedProvider::WorkBuddyCli { bin } => {
-                let full = format!("{EXTRACT_SYSTEM}\n\n{user_prompt}");
+                let full = format!("{extract_sys}\n\n{user_prompt}");
                 run_workbuddy_readonly(bin, full, Arc::new(AtomicBool::new(false))).await?
             }
         };

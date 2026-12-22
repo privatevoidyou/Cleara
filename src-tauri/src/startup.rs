@@ -505,7 +505,8 @@ pub fn list_startup_items() -> Vec<StartupItem> {
             } else {
                 p_str.clone()
             };
-            let target_exists = Path::new(&resolved_exe).exists();
+            // 离线移动盘/未挂载盘上的快捷方式目标不误标为失效残留
+            let target_exists = !drive_root_online(&resolved_exe) || Path::new(&resolved_exe).exists();
             let prot = protected_startup_reason(&clean_name, &resolved_exe)
                 .or_else(|| protected_startup_reason(&clean_name, &p_str));
             let display_name = friendly_startup_display_name(&clean_name, &resolved_exe);

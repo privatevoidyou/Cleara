@@ -171,9 +171,31 @@ pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
     Some((maj, min, pat))
 }
 
+fn parse_semver_with_pre(raw: &str) -> Option<((u64, u64, u64), Option<String>)> {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    let without_build = trimmed.split('+').next().unwrap_or(trimmed);
+    let (core, pre) = match without_build.split_once('-') {
+        Some((c, p)) if !p.trim().is_empty() => (c, Some(p.trim().to_ascii_lowercase())),
+        _ => (without_build, None),
+    };
+    let ver = parse_semver(core)?;
+    Some((ver, pre))
+}
+
 pub fn is_newer_version(current: &str, latest: &str) -> bool {
-    match (parse_semver(current), parse_semver(latest)) {
-        (Some(c), Some(l)) => l > c,
+    match (parse_semver_with_pre(current), parse_semver_with_pre(latest)) {
+        (Some((c, c_pre)), Some((l, l_pre))) => {
+            if l != c {
+                return l > c;
+            }
+            match (c_pre, l_pre) {
+                // 预发布版升级到正式版（0.8.0-rc.1 -> 0.8.0）视为更新
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (Some(cp), Some(lp)) => lp > cp,
+                (None, None) => false,
+            }
+        }
         _ => false,
     }
 }
@@ -222,7 +244,6 @@ fn is_allowed_download_url(url: &str, mirror_base: &str) -> bool {
         || host == "objects.githubusercontent.com"
         || host == "release-assets.githubusercontent.com"
         || host == "github-releases.githubusercontent.com"
-        || host.ends_with(".githubusercontent.com")
         || host == "asset.cnb.cool"
         || (host == "cnb.cool" && path_low.starts_with("/mitumao/cleara/"))
     {
@@ -437,6 +458,12 @@ impl Sha256 {
         }
         out
     }
+}
+
+pub(crate) fn sha256_hex(data: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(data);
+    h.finalize_hex()
 }
 
 fn parse_sha256sums(txt: &str, target_file: &str) -> String {
@@ -795,7 +822,12 @@ async fn check_cloudflare(
     if res.has_update && res.sha256.len() != 64 {
         let sha_url = format!("{clean}/releases/latest/SHA256SUMS.txt");
         if let Ok(dl) = download_client() {
-            if let Ok(sr) = send_get_checked_redirects(dl, &sha_url, &clean).await {
+            if let Ok(Ok(sr)) = tokio::time::timeout(
+                Duration::from_secs(10),
+                send_get_checked_redirects(dl, &sha_url, &clean),
+            )
+            .await
+            {
                 if sr.status().is_success() {
                     if let Ok(sb) = read_bytes_capped(sr, 64 * 1024).await {
                         let txt = String::from_utf8_lossy(&sb);
@@ -851,7 +883,9 @@ pub async fn check_for_updates(mirror_override: &str) -> Result<UpdateCheckResul
     tokio::select! {
         gh_res = &mut gh_fut => match gh_res {
             Ok(gh) => {
-                match tokio::time::timeout(Duration::from_millis(1800), &mut cf_fut).await {
+                // 若 GitHub 暂无更新（例如尚未补传 GitHub Release），多留出宽限时间等待 Cloudflare 官方镜像避免误报「已是最新」
+                let wait_ms = if gh.has_update { 1800 } else { 4500 };
+                match tokio::time::timeout(Duration::from_millis(wait_ms), &mut cf_fut).await {
                     Ok(Ok(cf)) => Ok(pick_better_update(gh, cf)),
                     _ => Ok(gh),
                 }
@@ -869,7 +903,8 @@ pub async fn check_for_updates(mirror_override: &str) -> Result<UpdateCheckResul
         },
         cf_res = &mut cf_fut => match cf_res {
             Ok(mut cf) => {
-                match tokio::time::timeout(Duration::from_millis(1800), &mut gh_fut).await {
+                let wait_ms = if cf.has_update { 1800 } else { 3200 };
+                match tokio::time::timeout(Duration::from_millis(wait_ms), &mut gh_fut).await {
                     Ok(Ok(gh)) => Ok(pick_better_update(gh, cf)),
                     _ => {
                         cf.fallback_used = true;
@@ -1148,8 +1183,12 @@ where
                 }
             }
         }
-        // 若原地重命名受阻（如杀软占用），平滑回退到用户下载目录保存
+        // 若原地重命名受阻（如杀软占用），平滑回退到用户下载目录保存（同样校验防重解析点）
         let fallback_dir = dirs::download_dir().unwrap_or_else(std::env::temp_dir);
+        if crate::util::has_reparse_ancestor_or_self(&fallback_dir) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err("下载回退目录包含快捷链接或目录映射，已中止保存".into());
+        }
         let fallback_final = fallback_dir.join(&safe_name);
         let _ = std::fs::remove_file(&fallback_final);
         if std::fs::rename(&tmp_path, &fallback_final).is_err() {
@@ -1220,6 +1259,8 @@ mod tests {
         assert_eq!(parse_semver("0.10.0-beta.1"), Some((0, 10, 0)));
         assert!(is_newer_version("0.6.3", "0.7.0"));
         assert!(is_newer_version("0.6.3", "v0.10.0"));
+        assert!(is_newer_version("0.8.0-rc.1", "0.8.0"));
+        assert!(!is_newer_version("0.8.0", "0.8.0-rc.1"));
         assert!(!is_newer_version("0.6.3", "v0.6.3"));
         assert!(!is_newer_version("0.7.0", "v0.6.3"));
     }

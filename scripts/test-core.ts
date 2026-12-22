@@ -19,7 +19,13 @@ import {
 import {
   locBoostReportSummary,
   locCatName,
+  locDeepAppName,
   locDeepGroupName,
+  locDeepItemName,
+  locDiagnoseEstimate,
+  locItemNameForConfirm,
+  locPortScope,
+  locScanItemName,
   locStartupHint,
 } from '../src/lib/localizeData.ts';
 import {
@@ -247,6 +253,22 @@ run('i18n preference normalization, reactive switch, and backend data localizati
         (b) => `${Math.round(b / 1048576)} MB`,
         true,
       ).includes('Trimmed 4 idle procs'),
+    );
+    assert.equal(
+      locScanItemName({ id: 'app_steam', name: 'Steam 未完成下载缓存' }, true),
+      'Steam Incomplete Download Cache',
+    );
+    assert.equal(
+      locDeepItemName({ id: 'deep_wechat_cache_c', name: '微信运行缓存、更新包与日志', appName: '微信', kind: 'cache' }, true),
+      'WeChat Runtime Cache, Updaters & Logs',
+    );
+    assert.equal(locDeepAppName('手机整机备份', true), 'Phone Backup');
+    assert.equal(locPortScope('仅本机', true), 'Local only');
+    assert.equal(locPortScope('指定地址', true), 'Specific IP');
+    assert.equal(locDiagnoseEstimate('当前占 12.0 GB（视负载与内存而定）', true), 'Using 12.0 GB');
+    assert.equal(
+      locItemNameForConfirm({ id: 'deep_mobile_backups_c', cat: 'deep_mobile_backup', name: '手机备份' }, true),
+      'iPhone / Huawei / Xiaomi PC Phone Backups',
     );
 
     setActiveLanguagePref('zh-CN');

@@ -463,7 +463,13 @@ export function SettingsPage() {
               ) : null}
               {tab === 'history' ? <HistoryTab /> : null}
               {tab === 'general' ? (
-                <GeneralTab form={form} updateAndSave={updateAndSave} />
+                <GeneralTab
+                  form={form}
+                  setForm={setForm}
+                  formRef={formRef}
+                  saveChainRef={saveChainRef}
+                  updateAndSave={updateAndSave}
+                />
               ) : null}
               {tab === 'about' ? (
                 <AboutTab

@@ -1014,7 +1014,7 @@ export function ChatPanel() {
       ? t('已离线', 'Offline')
       : active.connected
         ? active.label
-        : t('未连接', 'Offline');
+        : t('未连接', 'Not Connected');
 
   const canSend = !sending && active.connected && (text.trim().length > 0 || images.length > 0);
 

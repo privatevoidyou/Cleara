@@ -40,7 +40,7 @@ Every Windows user knows the frustration of seeing a red `C:` drive and facing t
 
 **We built Cleara to be the cleaner we always wished existed** — something clean enough to run on our own machines every day, and safe enough to hand to non-technical friends and family:
 
-1. **Quiet, light, and honest**: 100% free, MIT open source, zero ads, zero sneaky background disk scans. One ~13 MB portable `.exe` that launches immediately without UAC prompts.
+1. **Quiet, light, and honest**: 100% free, MIT open source, zero ads, zero sneaky background disk scans. One ~13 MB portable `.exe` that launches immediately without administrator prompts.
 2. **Engine-level safety, user-level control**: Windows OS components, account credentials, and SSH/cloud keys are hard-locked inside the Rust deletion engine. Everything else — caches, old installers, chat media, phone backups — is explained in plain language so **you** decide what goes, with a 1-click Recycle Bin safety toggle before every clean.
 3. **100% offline-capable, smarter when paired with your AI**: Every core feature works completely offline with zero AI setup. When you run into an unfamiliar folder or app, you can optionally ask the built-in **read-only AI advisor** (reusing local tools like Claude Code, Codex, Antigravity, Ollama, or your own API key) to inspect it, explain the impact clearly, and queue suggestions for you to review.
 
@@ -72,7 +72,7 @@ Every Windows user knows the frustration of seeing a red `C:` drive and facing t
   <tr>
     <td width="50%" valign="top">
       <h3>🩺 C-Drive Health & Startup Manager</h3>
-      <p>Breaks down where `C:` space actually went (pagefile, hibernation, hidden folders, 7-day / 30-day growth trends) with safe pagefile management. Startup toggles stay cleanly synced with Windows Task Manager, paired with plain-language <b>"what happens if I turn this off?"</b> hints.</p>
+      <p>Breaks down where <code>C:</code> space actually went (pagefile, hibernation, hidden folders, 7-day / 30-day growth trends) with safe pagefile management. Startup toggles stay cleanly synced with Windows Task Manager, paired with plain-language <b>"what happens if I turn this off?"</b> hints.</p>
     </td>
     <td width="50%" valign="top">
       <h3>🎨 7 Crafted Themes · Bilingual UI</h3>
@@ -85,7 +85,7 @@ Every Windows user knows the frustration of seeing a red `C:` drive and facing t
 
 ## 🛡️ Three Safety Promises We Never Break
 
-- **Zero Admin by Default**: Launches as a standard user (`asInvoker`) with no scary UAC prompt. Optional on-demand elevation is available only for system-wide startup entries, virtual memory settings, or deep Standby List trim — and **the deletion engine keeps the exact same OS redlines even when elevated**.
+- **Zero Admin by Default**: Launches as a standard user with no scary permission prompts. Optional on-demand elevation is available only for system-wide startup entries, virtual memory settings, or deep memory cleanup — and **the deletion engine keeps the exact same OS redlines even when elevated**.
 - **High-Impact Data Is Never Auto-Checked**: Chat databases, phone backups (iPhone/Huawei/Xiaomi), AI session memory, local LLM weights, and game packages are never auto-selected and always display a **red `!` warning** requiring explicit confirmation.
 - **Instant Stop & Undo Safety Net**: Files are frozen and verified by handle before deletion, with an instant **Stop** brake mid-clean, a 1-click **Move to Recycle Bin** switch in every confirmation sheet, and a persistent cleanup journal.
 

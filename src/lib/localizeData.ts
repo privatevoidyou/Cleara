@@ -20,6 +20,7 @@ const QUICK_CAT_EN: Record<string, string> = {
   agent: 'AI Picks',
 };
 
+// 与 src-tauri/src/scan.rs + mass_rules.rs 全部真实规则 ID 1:1 对齐
 const QUICK_ITEM_EN: Record<string, { name: string; why: string }> = {
   sys_temp: {
     name: 'User & App Temp Files',
@@ -33,25 +34,13 @@ const QUICK_ITEM_EN: Record<string, { name: string; why: string }> = {
     name: 'GPU Shader Cache',
     why: 'DirectX / NVIDIA / AMD / Intel shader caches. Games rebuild them automatically as needed.',
   },
-  sys_win_update: {
-    name: 'Windows Update Download Cache',
-    why: 'Downloaded update installer caches safe to clear after updates finish.',
-  },
-  sys_crash: {
-    name: 'App Crash Dumps',
-    why: 'Diagnostic dump files generated when apps crash. Safe to remove unless actively debugging.',
-  },
   sys_wer: {
-    name: 'Windows Error Reports',
-    why: 'Historical Windows error reporting queues and archives. Safe to clear.',
+    name: 'App Crash Dumps',
+    why: 'User-level crash dump files generated when apps quit unexpectedly (never touches C:\\Windows). Safe to remove.',
   },
-  sys_logs: {
-    name: 'System & App Log Files',
-    why: 'Diagnostic logs created by apps and services. Safe to clear.',
-  },
-  sys_font: {
-    name: 'Font & Icon Cache',
-    why: 'Rebuilt automatically by Windows on next launch.',
+  sys_inet: {
+    name: 'System Web Temp Cache',
+    why: 'Temporary web assets cached by built-in Windows web components. Safe to clear.',
   },
   sys_recycle: {
     name: 'Recycle Bin',
@@ -67,67 +56,103 @@ const QUICK_ITEM_EN: Record<string, { name: string; why: string }> = {
   },
   app_edge: {
     name: 'Microsoft Edge Cache',
-    why: 'Browser web cache only. Passwords, bookmarks, history, and cookies are untouched.',
+    why: 'Web images and script caches only. Passwords, cookies, bookmarks, and history stay untouched.',
   },
   app_chrome: {
     name: 'Google Chrome Cache',
-    why: 'Browser web cache only. Passwords, bookmarks, history, and cookies are untouched.',
+    why: 'Web images and script caches only. Passwords, cookies, bookmarks, and history stay untouched.',
   },
   app_firefox: {
     name: 'Firefox Cache',
-    why: 'Browser web cache only. Passwords, bookmarks, history, and cookies are untouched.',
+    why: 'Offline web cache only. Logins and bookmarks stay untouched.',
   },
-  app_brave: {
-    name: 'Brave Browser Cache',
-    why: 'Browser web cache only. Passwords, bookmarks, history, and cookies are untouched.',
+  app_other_browsers: {
+    name: 'Other Browser Caches (Brave / Opera / Quark / 360 / QQ)',
+    why: 'Web and script caches only. Logins, passwords, and bookmarks stay untouched.',
   },
-  app_wechat: {
+  app_qq_cache: {
+    name: 'QQ / Tencent Meeting / WeGame Runtime Cache',
+    why: 'Runtime logs, old updaters, and embedded web caches only. Chat history, photos, files, and games stay untouched.',
+  },
+  app_office_chat: {
+    name: 'DingTalk / Feishu (Lark) Runtime Cache',
+    why: 'UI caches and runtime logs only. Messages and login sessions stay untouched.',
+  },
+  app_wps_cache: {
+    name: 'WPS Office Cache & Logs',
+    why: 'Temp caches and logs only. Documents, cloud files, and auto-backups stay untouched.',
+  },
+  app_music_cache: {
+    name: 'Music Streaming Caches',
+    why: 'Online streaming buffers for NetEase, QQ Music, and Kugou (downloaded tracks and Spotify offline playlists stay untouched).',
+  },
+  app_media_cache: {
+    name: 'Video & Editing App Caches',
+    why: 'UI and preview effect caches for Bilibili, Douyin, and CapCut/Jianying (draft projects and exported videos stay untouched).',
+  },
+  app_netdisk_cache: {
+    name: 'Cloud Drive & Downloader UI Cache',
+    why: 'Logs and web caches for Baidu Netdisk, Quark Cloud, and Thunder. Cloud and local downloads stay untouched.',
+  },
+  app_social_global: {
+    name: 'Notion / Discord / Desktop App UI Caches',
+    why: 'Embedded browser, shader, and partition caches only. Accounts and workspace content stay untouched.',
+  },
+  app_epic_cache: {
+    name: 'Epic Games Launcher Cache',
+    why: 'Storefront web cache and launcher logs. Installed games and saves stay untouched.',
+  },
+  app_desktop_tools: {
+    name: 'Editor & Notes Built-in Caches',
+    why: 'Old extension packages and UI caches for VS Code, Cursor, Windsurf, and Obsidian. Settings, plugins, and files stay untouched.',
+  },
+  app_npm: {
+    name: 'npm / Yarn / pnpm / Cargo Download Cache',
+    why: 'Downloaded package archives (excludes pnpm hard-link store). Re-downloads automatically when needed.',
+  },
+  app_pip_uv: {
+    name: 'Python pip / Unity Cache',
+    why: 'pip download cache and Unity local asset caches (excludes uv hard-link store). Rebuilds automatically when needed.',
+  },
+  app_electron_updaters: {
+    name: 'Leftover App Auto-Update Installers',
+    why: 'Old installer packages left on C: after desktop apps finished updating. Removing them does not affect installed apps.',
+  },
+  app_wechat_cache: {
     name: 'WeChat Runtime Cache & Logs',
-    why: 'Runtime webview caches, patches, and logs only. Chat messages, photos, and videos are untouched.',
+    why: 'Runtime caches and logs only. Chat messages, photos, videos, and received files stay untouched.',
   },
-  app_qq: {
-    name: 'QQ / QQNT Runtime Cache',
-    why: 'Runtime cache and logs only. Chat databases and received files are untouched.',
-  },
-  app_feishu: {
-    name: 'Feishu / Lark Cache',
-    why: 'App webview cache and logs. Rebuilt automatically on next launch.',
-  },
-  app_dingtalk: {
-    name: 'DingTalk Cache',
-    why: 'App webview cache and logs. Rebuilt automatically on next launch.',
-  },
-  app_wps: {
-    name: 'WPS Office Cache',
-    why: 'Template and runtime cache only. Your documents and cloud files are untouched.',
-  },
-  app_netease: {
-    name: 'NetEase Cloud Music Cache',
-    why: 'Cached streaming audio and cover art. Re-downloads automatically when played.',
-  },
-  app_jianying: {
-    name: 'CapCut / Jianying Temp Cache',
-    why: 'Temporary runtime cache only. Draft projects and source videos are untouched.',
+  app_steam_cache: {
+    name: 'Steam Store Web Cache & Logs',
+    why: 'Built-in Steam browser cache and logs. Installed games and saves stay untouched.',
   },
   app_steam: {
-    name: 'Steam Browser Cache & Logs',
-    why: 'Steam store web cache and client logs. Installed games and saves are untouched.',
+    name: 'Steam Incomplete Download Cache',
+    why: 'Paused or leftover Steam game download fragments. Verify no game is currently downloading or updating before cleaning.',
   },
-  app_epic: {
-    name: 'Epic Games Launcher Cache',
-    why: 'Launcher web cache and logs. Installed games are untouched.',
+  app_generic_electron: {
+    name: 'Other Desktop App UI & Shader Caches',
+    why: 'Auto-discovered third-party desktop app web/GPU caches (unchecked by default; review before cleaning).',
   },
-  app_vscode: {
-    name: 'VS Code / Cursor Cache',
-    why: 'Editor GPU/web cache and logs. Extensions, settings, and workspaces are untouched.',
+  app_cn_ai_office: {
+    name: 'AI & Office App Caches (Doubao / Yuanbao / Kimi / Teams / TIM)',
+    why: 'Embedded web and UI caches only. Accounts, cloud history, and documents stay untouched.',
   },
-  app_electron_updater: {
-    name: 'Desktop App Leftover Updaters',
-    why: 'Downloaded installer packages left behind after Electron/desktop apps finished updating.',
+  app_cn_media_extra: {
+    name: 'Editing & Streaming App Caches (CapCut / Bcut / Mango TV)',
+    why: 'Extended preview caches, streaming buffers, and UI caches. Draft projects, downloaded tracks, and offline playlists stay untouched.',
   },
-  app_electron_extra: {
-    name: 'Other Desktop App Web Caches',
-    why: 'Auto-discovered Chromium/Electron/WebView2 runtime caches across installed desktop apps.',
+  app_cn_game_boosters: {
+    name: 'Game Web Caches & Accelerator Logs',
+    why: 'In-game web event caches and network accelerator logs (Battle.net / miHoYo / Kuro / UU / Leigod). Games and saves stay untouched.',
+  },
+  app_ime_remote_logs: {
+    name: 'IME & Remote Desktop Logs',
+    why: 'Runtime logs and crash reports for Sogou / WeType IME, ToDesk, and Sunlogin. Personal dictionaries and device lists stay untouched.',
+  },
+  app_uwp_temp: {
+    name: 'Microsoft Store App Temp Cache',
+    why: 'Temporary caches older than 2 hours from Microsoft Store apps. App settings and user data stay untouched.',
   },
 };
 
@@ -142,10 +167,117 @@ const DEEP_GROUP_EN: Record<string, string> = {
   big: 'Large Files',
 };
 
+const DEEP_APP_EN: Record<string, string> = {
+  微信: 'WeChat',
+  微信旧版插件: 'WeChat Legacy Plugin',
+  企业微信: 'WeCom',
+  飞书: 'Feishu / Lark',
+  钉钉: 'DingTalk',
+  办公与会议: 'Chat & Meetings',
+  手机整机备份: 'Phone Backup',
+  国民AI与办公软件: 'AI & Office Apps',
+  '国民 AI 与办公软件': 'AI & Office Apps',
+  其他浏览器: 'Other Browsers',
+  国产浏览器补充: 'More Browsers',
+  'Edge / Chrome / 夸克': 'Edge / Chrome / Quark',
+  剪映专业版: 'Jianying / CapCut',
+  '剪映 / CapCut / 必剪': 'Jianying / CapCut / Bcut',
+  'Adobe 创意套件': 'Adobe Creative Suite',
+  视频客户端: 'Video Apps',
+  音乐软件: 'Music Apps',
+  音乐与视频直播: 'Music & Live Apps',
+  达芬奇剪辑: 'DaVinci Resolve',
+  'Unity / 游戏引擎': 'Unity / Game Engine',
+  游戏启动器: 'Game Launchers',
+  显卡着色器: 'GPU Shaders',
+  显卡旧驱动安装包: 'Old GPU Drivers',
+  热门游戏与加速器: 'Games & Accelerators',
+  网盘与下载器: 'Cloud & Downloaders',
+  主流网盘补充: 'More Cloud Drives',
+  下载目录旧安装包: 'Old Installers',
+  重复下载安装包: 'Duplicate Installers',
+  编辑器与笔记: 'Editors & Notes',
+  '本地模型与工具缓存（.cache）': 'Local Models & .cache',
+  独立浏览器内核: 'Standalone Browsers',
+  开发包管理器: 'Package Managers',
+  桌面软件旧更新包: 'Old App Updaters',
+  系统用户临时区: 'User Temp Area',
+  输入法与远程工具: 'IME & Remote Tools',
+  微软商店应用: 'Microsoft Store Apps',
+  其他应用: 'Other Apps',
+  虚拟磁盘镜像: 'Virtual Disk Image',
+  全盘大文件: 'Large Files',
+};
+
+const DEEP_ITEM_EN: Record<string, string> = {
+  deep_wechat_cache: 'WeChat Runtime Cache, Updaters & Logs',
+  deep_wechat_v3_xplugin: 'Legacy WeChat 3.x Mini-Program Plugin (RadiumWMPF)',
+  deep_wechat_img: 'WeChat Chat Photos & Thumbnails',
+  deep_wechat_video: 'WeChat Chat Videos',
+  deep_wechat_file: 'WeChat Received Files & Archives',
+  deep_wechat_sns: 'WeChat Moments Media Cache',
+  deep_wechat_db: 'WeChat Local Text Chat Database',
+  deep_qq_cache: 'QQ / QQNT Runtime Cache, Thumbnails & Logs',
+  deep_qq_img: 'QQ Chat Photos & Audio Cache',
+  deep_qq_video: 'QQ Chat Videos',
+  deep_qq_file: 'QQ Received Files (FileRecv)',
+  deep_qq_db: 'QQ / QQNT Local Chat Database',
+  deep_qq_classic_db: 'Classic QQ Local Chat Database (Msg3.0.db)',
+  deep_feishu_cache: 'Feishu / Lark UI Cache, Shaders & Logs',
+  deep_feishu_media: 'Feishu / Lark Cached Photos, Videos & Downloads',
+  deep_wxwork_cache: 'WeCom Logs & Temp Web Cache',
+  deep_wxwork_media: 'WeCom Cached Photos, Videos & Files',
+  deep_wxwork_db: 'WeCom Local Chat Database',
+  deep_dingtalk_cache: 'DingTalk Runtime Cache & Logs',
+  deep_dingtalk_media: 'DingTalk Local Media & Received Files',
+  deep_global_chat: 'Discord / Slack / Tencent Meeting Runtime Cache',
+  deep_office_wps: 'WPS / Microsoft Office Runtime Cache & Logs',
+  deep_mobile_backups: 'iPhone / Huawei / Xiaomi PC Phone Backups',
+  deep_cn_ai_office_apps: 'Doubao / Yuanbao / Kimi / TIM / Teams / Docs Cache',
+  deep_office_file_cache: 'Microsoft Office Cloud File Local Cache',
+  deep_edge: 'Microsoft Edge Web & Script Cache',
+  deep_chrome: 'Google Chrome Web & Script Cache',
+  deep_firefox: 'Firefox Offline Cache',
+  deep_cn_browsers: 'Brave / Opera / Vivaldi / Quark / 360 / QQ Browser Cache',
+  deep_cn_browsers_extra: 'Additional Browser Rendering Caches',
+  deep_browser_webdata: 'Browser Offline Site Data (Video & Web Apps)',
+  deep_jianying: 'Jianying Pro Effects & Material Cache',
+  deep_jianying_extra: 'CapCut / Jianying / Bcut / Filmora Render & Temp Cache',
+  deep_davinci_cacheclip: 'DaVinci Resolve Render Cache (CacheClip)',
+  deep_adobe_cache: 'Adobe Premiere / AE / PS Media & Peak Cache',
+  deep_video_apps: 'Video Client UI & Playback Buffer Cache',
+  deep_music_apps: 'Music App Streaming Cache & Logs',
+  deep_cn_media_streaming: 'Spotify UI / NetEase / Kuwo / Mango TV / Live Cache',
+  deep_spotify_storage: 'Spotify Audio Stream & Offline Playlist Cache',
+  deep_unity_cache: 'Unity Local Render & Asset Cache',
+  deep_creative_tools: 'Figma & OBS Caches & Old Logs',
+  deep_steam_cache: 'Steam Store Web Cache & Logs',
+  deep_steam_dl: 'Steam Incomplete Downloads (downloading)',
+  deep_game_launchers: 'Game Launcher Caches & Logs (Epic / Battle.net / Riot / EA / WeGame)',
+  deep_gpu_shader: 'GPU Shader Cache & Old NVIDIA Downloads',
+  deep_gpu_driver_unpack: 'Old NVIDIA / AMD Unpacked Driver Installers',
+  deep_cn_gaming_ecosystem: 'Battle.net / miHoYo / Kuro / Accelerator & Emulator Logs',
+  deep_netdisk: 'Cloud Drive & Downloader UI Cache & Logs',
+  deep_cn_netdisk_extra: 'Cloud Drive Updaters & Caches (Baidu / 123Pan / Motrix)',
+  deep_old_installers: 'Old Downloaded Installers & ISOs (30+ days)',
+  deep_dup_installers: 'Duplicate Downloaded Installer Copies',
+  deep_ai_editors: 'Code Editor, AI Client & Notes Caches (VS Code / Cursor / Obsidian / Notion)',
+  deep_ai_agent_history: 'AI Coding Assistant Sessions & Project History (.codex / .claude)',
+  deep_antigravity_brain: 'Antigravity Task History, Screenshots & Artifacts',
+  deep_dot_cache: 'Local LLM Weights & Shared Cache (%USERPROFILE%\\.cache)',
+  deep_playwright_browsers: 'Standalone Automation Browser Binaries (Playwright / Chromium)',
+  deep_jetbrains: 'JetBrains IDE Indexes & Runtime Logs',
+  deep_pkg_caches: 'Developer Package Manager Caches (npm / Yarn / pip / Go / Cargo)',
+  deep_electron_updaters: 'Leftover Desktop App Auto-Update Installers',
+  deep_user_temp: 'User Temp Files & Crash Dumps (2+ hours old)',
+  deep_ime_and_remote: 'IME & Remote Tool Logs (Sogou / WeType / ToDesk / Sunlogin)',
+  deep_uwp_store_cache: 'Microsoft Store App Temp Cache (2+ hours old)',
+};
+
 const DIAGNOSE_GROUP_EN: Record<string, { name: string; summary: string }> = {
   mem: {
     name: 'Virtual Memory & Hibernation',
-    summary: 'Windows pagefile.sys, hiberfil.sys, and swapfile.sys locked by the OS kernel.',
+    summary: 'Windows pagefile.sys, hiberfil.sys, and swapfile.sys reserved by Windows.',
   },
   chat_browser: {
     name: 'Chat & Browser Data',
@@ -157,7 +289,7 @@ const DIAGNOSE_GROUP_EN: Record<string, { name: string; summary: string }> = {
   },
   sys_grow: {
     name: 'Windows Updates, Drivers & Restore Points',
-    summary: 'System updates, driver store packages, and System Protection shadow copies.',
+    summary: 'System updates, driver packages, and System Protection restore points.',
   },
   apps: {
     name: 'Installed Programs',
@@ -169,16 +301,74 @@ const DIAGNOSE_GROUP_EN: Record<string, { name: string; summary: string }> = {
   },
 };
 
-const DIAGNOSE_ACTION_EN: Record<string, { title: string; label?: string }> = {
-  act_pagefile: { title: 'Move or shrink C: virtual memory (pagefile.sys)' },
-  act_hiberfil: { title: 'Review hibernation file (hiberfil.sys)' },
-  act_win_update: { title: 'Clean Windows Update & system files via Disk Cleanup', label: 'Open Disk Cleanup' },
-  act_shadow: { title: 'Adjust System Restore shadow copy limit', label: 'System Protection' },
-  act_chat_browser: { title: 'Clean chat & browser caches in Deep Clean', label: 'Open Deep Clean' },
-  act_user_hidden: { title: 'Inspect large AppData & hidden dot-folders', label: 'Ask AI / Deep Clean' },
-  act_uninstall_apps: { title: 'Uninstall large unused programs', label: 'Open Uninstaller' },
-  act_downloads: { title: 'Review large files in Downloads / Desktop', label: 'Open Folder' },
-  act_quick_clean: { title: 'Run Quick Clean for temp files & caches', label: 'Go to Quick Clean' },
+const DIAGNOSE_ACTION_EN: Record<
+  string,
+  { title: string; label?: string; steps?: string[]; cmdHint?: string }
+> = {
+  act_pagefile: {
+    title: 'Move or cap C: virtual memory (pagefile.sys)',
+    label: 'Open Virtual Memory',
+    steps: [
+      'Use the built-in quick config above (or open Windows Virtual Memory settings).',
+      'Keep a small 1–2 GB pagefile on C: and let another drive with plenty of free space handle the rest, then reboot.',
+    ],
+  },
+  act_hiberfil: {
+    title: 'Disable Hibernation if unused (hiberfil.sys)',
+    steps: [
+      'Desktop PCs that never hibernate can safely turn this off; laptops should keep hibernation enabled.',
+      'Right-click Start → Terminal (Admin) and run the command below.',
+    ],
+    cmdHint: 'Run "powercfg /h on" anytime to turn hibernation back on.',
+  },
+  act_win_update: {
+    title: 'Clean old Windows Updates & drivers via Disk Cleanup',
+    label: 'Open Disk Cleanup',
+    steps: [
+      'Click "Open Disk Cleanup" below, then click "Clean up system files" in the bottom-left.',
+      'Check "Previous Windows installation(s)", "Windows Update Cleanup", and "Device driver packages", then click OK.',
+    ],
+    cmdHint: 'Optional advanced command in Terminal (Admin) to compact old update packages (takes a few minutes).',
+  },
+  act_shadow: {
+    title: 'Tighten System Restore point size limit',
+    label: 'Open System Protection',
+    steps: [
+      'Click "Open System Protection" below, select Local Disk (C:), and click "Configure".',
+      'Lower the "Max Usage" slider and click Apply (deleting older restore points cannot be undone).',
+    ],
+  },
+  act_chat_browser: {
+    title: 'Trim large chat & browser data on C:',
+    label: 'Open Largest Folder',
+    steps: [
+      'Move WeChat / QQ / video editor storage paths to another drive inside each app\'s Settings.',
+      'Use Quick Clean or Deep Clean on the left to safely clear browser and app caches.',
+    ],
+  },
+  act_user_hidden: {
+    title: 'Inspect growing AppData & hidden folders',
+    label: 'Ask AI to Inspect',
+    steps: [
+      'Switch to the "Growing Fast" or "Space Breakdown" tab to inspect top folders.',
+      'Click below to let the read-only AI advisor check subfolders and queue safe caches into AI Picks.',
+    ],
+  },
+  act_uninstall_apps: {
+    title: 'Uninstall large unused programs on C:',
+    label: 'Open Uninstaller',
+    steps: ['Go to Uninstaller on the left, sort by size, and remove apps or games you no longer use.'],
+  },
+  act_downloads: {
+    title: 'Clean large files piled up in Downloads',
+    label: 'Open Downloads Folder',
+    steps: ['Open Downloads, sort by size, and remove old installers or archives you no longer need.'],
+  },
+  act_quick_clean: {
+    title: 'Run Quick Clean for temp files & caches',
+    label: 'Go to Quick Clean',
+    steps: ['Click "Go to Quick Clean" to scan and clear safe temp files, browser caches, and shader caches.'],
+  },
 };
 
 const COMMON_PHRASE_MAP: Array<[string, string]> = [
@@ -217,6 +407,7 @@ const COMMON_PHRASE_MAP: Array<[string, string]> = [
   ['聊天接收文件', 'Chat Received Files'],
   ['聊天文字数据库', 'Chat Message Database'],
   ['朋友圈与缓存', 'Moments & Media Cache'],
+  ['界面与运行缓存', 'UI & Runtime Cache'],
   ['运行缓存', 'Runtime Cache'],
   ['网页缓存', 'Web Cache'],
   ['界面缓存', 'UI Cache'],
@@ -231,9 +422,24 @@ const COMMON_PHRASE_MAP: Array<[string, string]> = [
   ['全盘大文件', 'Large Files'],
   ['（全部）', ' (All)'],
   ['未占用', 'Not locked'],
-  ['展开后实时检测', 'Check on expand'],
+  ['展开后实时检测', 'Checks on expand'],
   ['正在检测占用…', 'Checking locks…'],
   ['系统回收站（全部磁盘）', 'Windows Recycle Bin (all drives)'],
+  ['虚拟内存（pagefile.sys）', 'Virtual Memory (pagefile.sys)'],
+  ['休眠文件（hiberfil.sys）', 'Hibernation File (hiberfil.sys)'],
+  ['系统交换文件（swapfile.sys）', 'Swap File (swapfile.sys)'],
+  ['系统还原点 / 卷影存储', 'System Restore / Shadow Storage'],
+  ['系统组件库（WinSxS，含硬链接参考值）', 'Windows Component Store (WinSxS, reference)'],
+  ['系统驱动库（DriverStore）', 'Windows Driver Store'],
+  ['旧版 Windows 备份（Windows.old）', 'Previous Windows Backup (Windows.old)'],
+  ['系统更新下载缓存', 'Windows Update Download Cache'],
+  ['自定义规则 · ', 'Custom Rule · '],
+  ['桌面（Desktop）', 'Desktop'],
+  ['下载（Downloads）', 'Downloads'],
+  ['文档（Documents）', 'Documents'],
+  ['视频（Videos）', 'Videos'],
+  ['图片（Pictures）', 'Pictures'],
+  ['音乐（Music）', 'Music'],
 ];
 
 function translateKnownPhrases(raw: string): string {
@@ -244,6 +450,11 @@ function translateKnownPhrases(raw: string): string {
     }
   }
   return out;
+}
+
+/** 规范化深度清理条目 ID（去掉盘符后缀如 `_c` / `_d`） */
+function baseDeepId(id: string): string {
+  return id.replace(/_[a-z]$/i, '');
 }
 
 export function locCatName(id: string, fallback: string, en = isEnglish()): string {
@@ -268,11 +479,27 @@ export function locScanItemWhy(item: Pick<ScanItem, 'id' | 'why'>, en = isEnglis
   return item.why;
 }
 
+export function locScanItemPath(path: string, en = isEnglish()): string {
+  if (!en || !path) return path;
+  if (path === '系统回收站（全部磁盘）') return 'Windows Recycle Bin (all drives)';
+  return path;
+}
+
 export function locScanItemLock(lock: string, en = isEnglish()): string {
   if (!en) return lock;
   if (lock === '展开后实时检测') return 'Checks on expand';
   if (lock === '未占用') return 'Not in use';
   if (lock === '只读检查') return 'Read-only check';
+  if (lock.includes('回收站容量上限')) return 'Skipped (exceeded Recycle Bin limit)';
+  if (lock.includes('受系统权限保护')) return 'Skipped (protected by permissions)';
+  if (lock.includes('已中途停止清理')) return 'Stopped mid-clean (remaining files kept)';
+  if (lock.includes('清理前发生变动')) return 'Skipped (file changed before delete)';
+  if (lock.startsWith('部分文件正被')) {
+    return lock
+      .replace(/^部分文件正被\s*/, 'In use by ')
+      .replace(/\s*占用，已跳过$/, ' (skipped)')
+      .replace(/^部分文件正被程序使用，已跳过$/, 'In use by another app (skipped)');
+  }
   if (lock.startsWith('正在被')) return lock.replace('正在被', 'In use by ').replace('占用', '');
   return translateKnownPhrases(lock);
 }
@@ -300,10 +527,31 @@ export function locDeepGroupName(id: string, fallback: string, en = isEnglish())
   return DEEP_GROUP_EN[id] ?? translateKnownPhrases(fallback);
 }
 
-export function locDeepItemName(item: Pick<DeepCleanItem, 'id' | 'name' | 'appName' | 'kind'>, en = isEnglish()): string {
+export function locDeepAppName(appName: string, en = isEnglish()): string {
+  if (!en || !appName) return appName;
+  return DEEP_APP_EN[appName] ?? translateKnownPhrases(appName);
+}
+
+export function locDeepItemName(
+  item: Pick<DeepCleanItem, 'id' | 'name' | 'appName' | 'kind'>,
+  en = isEnglish(),
+): string {
   if (!en) return item.name;
-  if (item.id === 'deep_dup_installers') return 'Duplicate Downloaded Installers';
-  if (item.id === 'deep_old_installers') return 'Old Downloaded Installers (30+ days)';
+  const base = baseDeepId(item.id);
+  const direct = DEEP_ITEM_EN[item.id] ?? DEEP_ITEM_EN[base];
+  if (direct) return direct;
+  if (item.id.startsWith('deep_auto_') && item.name.endsWith('界面与运行缓存')) {
+    const app = locDeepAppName(item.appName, true);
+    return `${app} UI & Runtime Cache`;
+  }
+  if (item.kind === 'big_file' && !/[一-龥]/.test(item.name)) {
+    return item.name;
+  }
+  if (item.kind === 'game_body') {
+    const app = locDeepAppName(item.appName, true);
+    if (item.name.includes('虚拟磁盘')) return `${app} Virtual Disk Image`;
+    if (item.name.includes('游戏')) return `${app} Core Game Assets`;
+  }
   return translateKnownPhrases(item.name);
 }
 
@@ -318,13 +566,13 @@ export function locDeepItemWhy(item: Pick<DeepCleanItem, 'kind' | 'why'>, en = i
     case 'chat_db':
       return 'Local chat message database. Deleting permanently removes local message history—back up first if needed.';
     case 'ai_data':
-      return 'Local AI coding assistant session logs or project history. Deleting removes past transcripts.';
+      return 'Local AI coding assistant session logs or project history. Deleting removes past transcripts (credentials stay protected).';
     case 'model_cache':
       return 'Downloaded local AI model weights or shared cache. Deleting requires re-downloading large model files.';
     case 'mobile_backup':
       return 'Full phone backup stored on your PC. Deleting permanently erases this device backup—verify before removing.';
     case 'web_data':
-      return 'Offline website storage (IndexedDB / CacheStorage). Clearing does not erase saved browser passwords or bookmarks.';
+      return 'Offline website or app workspace storage. Clearing does not erase saved browser passwords or bookmarks.';
     case 'installer':
       return 'Downloaded installer files (.exe / .msi / .iso) or duplicate copies that are usually no longer needed after installation.';
     case 'game_body':
@@ -339,16 +587,75 @@ export function locDeepItemWhy(item: Pick<DeepCleanItem, 'kind' | 'why'>, en = i
 export function locDeepItemGuide(item: Pick<DeepCleanItem, 'kind' | 'guide'>, en = isEnglish()): string {
   if (!en || !item.guide) return item.guide;
   if (!/[一-龥]/.test(item.guide)) return item.guide;
-  if (item.kind === 'chat_db') {
-    return 'Close the chat app before cleaning, or export/back up important chats inside the app first.';
+  switch (item.kind) {
+    case 'chat_db':
+      return 'Close the chat app before cleaning, or export/back up important chats inside the app first.';
+    case 'chat_media':
+      return 'Close the chat app first to avoid locked files, or use the age filter (90 / 180 / 365+ days) to keep recent media.';
+    case 'mobile_backup':
+      return 'Confirm you have another backup on your phone or iCloud/cloud before removing PC backups.';
+    case 'game_body':
+      return 'Prefer uninstalling the game via Steam / Epic / Uninstaller rather than deleting raw asset files.';
+    case 'ai_data':
+      return 'Use the age filter to clear older sessions only, or switch to Recycle Bin in the confirmation sheet.';
+    case 'model_cache':
+      return 'Open the folder first if you only want to delete specific large models instead of the entire .cache directory.';
+    case 'web_data':
+      return 'Close the app or browser before cleaning so active files are not skipped.';
+    case 'installer':
+      return 'Open the folder first if you want to keep portable apps or archived installers.';
+    default:
+      return translateKnownPhrases(item.guide);
   }
-  if (item.kind === 'mobile_backup') {
-    return 'Confirm you have another backup on your phone or iCloud/cloud before removing PC backups.';
+}
+
+function inferDeepKindFromScanCat(cat: string): DeepCleanItem['kind'] | null {
+  switch (cat) {
+    case 'deep_media':
+      return 'chat_media';
+    case 'deep_chat_db':
+      return 'chat_db';
+    case 'deep_ai_data':
+      return 'ai_data';
+    case 'deep_model_cache':
+      return 'model_cache';
+    case 'deep_mobile_backup':
+      return 'mobile_backup';
+    case 'deep_locked':
+      return 'game_body';
+    case 'deep':
+      return 'cache';
+    default:
+      return null;
   }
-  if (item.kind === 'game_body') {
-    return 'Prefer uninstalling the game via Steam / Epic / Uninstaller rather than deleting raw asset files.';
+}
+
+/** 确认弹窗内统一本地化（同时兼容一键清理 ScanItem 与深度清理映射项） */
+export function locItemNameForConfirm(
+  item: Pick<ScanItem, 'id' | 'cat' | 'name'>,
+  en = isEnglish(),
+): string {
+  if (!en) return item.name;
+  const deepKind = inferDeepKindFromScanCat(item.cat);
+  if (deepKind || item.id.startsWith('deep_')) {
+    return locDeepItemName(
+      { id: item.id, name: item.name, appName: '', kind: deepKind ?? 'cache' },
+      true,
+    );
   }
-  return translateKnownPhrases(item.guide);
+  return locScanItemName(item, true);
+}
+
+export function locItemWhyForConfirm(
+  item: Pick<ScanItem, 'id' | 'cat' | 'why'>,
+  en = isEnglish(),
+): string {
+  if (!en) return item.why;
+  const deepKind = inferDeepKindFromScanCat(item.cat);
+  if (deepKind) {
+    return locDeepItemWhy({ kind: deepKind, why: item.why }, true);
+  }
+  return locScanItemWhy(item, true);
 }
 
 export function locStartupHint(item: StartupItem, en = isEnglish()): string {
@@ -410,14 +717,27 @@ export function locDiagnoseEntryName(e: DiagnoseEntry, en = isEnglish()): string
   return translateKnownPhrases(e.name);
 }
 
-export function locDiagnoseAction(a: DiagnoseAction, en = isEnglish()): { title: string; label: string; prio: string } {
-  if (!en) return { title: a.title, label: a.actionLabel, prio: a.priorityLabel };
+export function locDiagnoseAction(
+  a: DiagnoseAction,
+  en = isEnglish(),
+): { title: string; label: string; prio: string; steps: string[]; cmdHint: string } {
+  if (!en) {
+    return {
+      title: a.title,
+      label: a.actionLabel,
+      prio: a.priorityLabel,
+      steps: a.steps,
+      cmdHint: a.commandHint,
+    };
+  }
   const hit = DIAGNOSE_ACTION_EN[a.id];
   const prio = a.priority === 'high' ? 'High impact' : a.priority === 'medium' ? 'Recommended' : 'Optional';
   return {
     title: hit?.title ?? translateKnownPhrases(a.title),
     label: hit?.label ?? translateKnownPhrases(a.actionLabel),
     prio,
+    steps: hit?.steps ?? [],
+    cmdHint: hit?.cmdHint ?? '',
   };
 }
 
@@ -477,7 +797,7 @@ export function locAgentDetail(agent: AgentInfo, en = isEnglish()): string {
       ? `Detected locally (${agent.models.length > 0 ? `${agent.models.length} models` : 'ready'})`
       : `Connected at ${agent.endpoint || 'localhost'}`;
   }
-  if (agent.kind === 'cli') return 'Not detected in PATH';
+  if (agent.kind === 'cli') return 'Not installed locally';
   return `Not running (${agent.endpoint || 'local service'})`;
 }
 
@@ -619,12 +939,23 @@ export function locDiagnoseTag(tag: string, en = isEnglish()): string {
 
 export function locDiagnoseEstimate(est: string, en = isEnglish()): string {
   if (!en || !est) return est;
+  if (est === '清临时缓存') return 'Temp & Caches';
   return est
-    .replace(/^预计可释\s*/, 'Est. ')
     .replace(/^预计可释放\s*/, 'Est. ')
+    .replace(/^预计可释\s*/, 'Est. ')
+    .replace(/^预计可省\s*/, 'Save ~')
+    .replace(/^通常可省\s*/, 'Typically ')
+    .replace(/^可立即释放\s*/, 'Free ')
+    .replace(/^当前已占\s*/, 'Using ')
     .replace(/^当前占用\s*/, 'Using ')
+    .replace(/^当前占\s*/, 'Using ')
     .replace(/^当前约\s*/, '~')
-    .replace(/左右$/, '');
+    .replace(/^该类共占\s*/, 'Total ')
+    .replace(/^软件目录共\s*/, 'Apps ')
+    .replace(/（视负载与内存而定）/g, '')
+    .replace(/（视设定上限而定）/g, '')
+    .replace(/左右$/, '')
+    .trim();
 }
 
 export function locDiagnoseActionWhy(a: Pick<DiagnoseAction, 'id' | 'why'>, en = isEnglish()): string {
@@ -636,7 +967,7 @@ export function locDiagnoseActionWhy(a: Pick<DiagnoseAction, 'id' | 'why'>, en =
     case 'act_hiberfil':
       return 'C:\\hiberfil.sys reserves space for Hibernation and Fast Startup. Desktop PCs that never hibernate can disable it to reclaim space; laptops should keep it enabled.';
     case 'act_win_update':
-      return 'Old Windows Update packages and WinSxS leftovers can only be removed safely by Windows Disk Cleanup (cleanmgr) — never delete C:\\Windows manually.';
+      return 'Old Windows Update packages and leftover driver packages can only be removed safely by Windows Disk Cleanup — never delete C:\\Windows manually.';
     case 'act_shadow':
       return 'System Restore points grow silently over time. Reduce the max disk usage slider in Windows System Protection to reclaim space safely.';
     case 'act_chat_browser':
@@ -671,7 +1002,7 @@ export function locDiagnoseCaveat(text: string, en = isEnglish()): string {
     return 'Run as Administrator to read System Volume Information (Restore Points) size accurately.';
   }
   if (text.includes('WinSxS') || text.includes('硬链接')) {
-    return 'WinSxS uses NTFS hard links, so its apparent size overlaps with system binaries and is not double-counted.';
+    return 'Windows component files share disk storage with system binaries and are not double-counted.';
   }
   return translateKnownPhrases(text);
 }
@@ -687,8 +1018,9 @@ export function locBoostExempt(reason: string, en = isEnglish()): string {
 
 export function locPortScope(scope: string, en = isEnglish()): string {
   if (!en || !scope) return scope;
-  if (scope === '本机') return 'Local';
+  if (scope === '仅本机' || scope === '本机') return 'Local only';
   if (scope === '全网卡') return 'All IPs';
+  if (scope === '指定地址') return 'Specific IP';
   if (scope === '局域网') return 'LAN';
   return scope;
 }

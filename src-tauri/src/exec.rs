@@ -828,22 +828,63 @@ pub fn delete_to_recycle_bin_checked_with_progress(
             drop(op);
 
             // SetOperationFlags 已强制启用 FOFX_RECYCLEONDELETE（拒绝静默永久删），
-            // 执行后已从原位置消失的文件即为成功移入回收站，仍留在磁盘的通过独占句柄精确区分占用与回收站上限。
+            // 执行后已从原位置消失的文件即为成功移入回收站；若批次中途因单个异常文件中断且剩余多个文件，
+            // 对剩余文件逐个补试，避免一个坏文件牵连整批被误判为「超回收站上限」。
+            let mut leftovers: Vec<String> = Vec::new();
             for p in queued_paths {
                 match std::fs::symlink_metadata(&p) {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                         on_step(&p, true, false);
                         out.deleted.push(p);
                     }
-                    Ok(_) => {
-                        let issue = classify_recycle_leftover(Path::new(&p), op_hard_err);
-                        let skipped = record_issue(&mut out, p.clone(), issue);
-                        on_step(&p, false, skipped);
-                    }
+                    Ok(_) => leftovers.push(p),
                     Err(e) => {
                         on_step(&p, false, false);
                         out.failed.push((p, format!("无法确认回收站移除结果（已保守记为失败）：{e}")));
                     }
+                }
+            }
+            if op_hard_err && leftovers.len() > 1 {
+                for p in leftovers {
+                    if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
+                        out.cancelled = true;
+                        break;
+                    }
+                    let mut single_err = false;
+                    if let Ok(single_op) = unsafe { CoCreateInstance::<_, IFileOperation>(&FileOperation, None, CLSCTX_ALL) } {
+                        if unsafe { single_op.SetOperationFlags(flags) }.is_ok() {
+                            let h = HSTRING::from(p.as_str());
+                            if let Ok(item) = unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(&h, None) } {
+                                let sink: Option<&IFileOperationProgressSink> = None;
+                                if unsafe { single_op.DeleteItem(&item, sink) }.is_ok() {
+                                    if unsafe { single_op.PerformOperations() }.is_err() {
+                                        single_err = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    match std::fs::symlink_metadata(&p) {
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                            on_step(&p, true, false);
+                            out.deleted.push(p);
+                        }
+                        Ok(_) => {
+                            let issue = classify_recycle_leftover(Path::new(&p), single_err);
+                            let skipped = record_issue(&mut out, p.clone(), issue);
+                            on_step(&p, false, skipped);
+                        }
+                        Err(e) => {
+                            on_step(&p, false, false);
+                            out.failed.push((p, format!("无法确认回收站移除结果（已保守记为失败）：{e}")));
+                        }
+                    }
+                }
+            } else {
+                for p in leftovers {
+                    let issue = classify_recycle_leftover(Path::new(&p), op_hard_err);
+                    let skipped = record_issue(&mut out, p.clone(), issue);
+                    on_step(&p, false, skipped);
                 }
             }
         }

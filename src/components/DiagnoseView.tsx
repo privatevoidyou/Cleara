@@ -300,7 +300,14 @@ export function DiagnoseView() {
       } else if (act.actionKind === 'open_path' && act.actionTarget) {
         await api.openInExplorer(act.actionTarget);
       } else if (act.actionKind === 'ask_ai' && act.actionTarget) {
-        sendChat(act.actionTarget);
+        if (isEn && act.id === 'act_user_hidden') {
+          const pathPart = act.actionTarget.split('：').slice(1).join('：');
+          sendChat(
+            `Please inspect these large C: folders in plain English and tell me what is Safe, Suggested, or Keep. Queue safe items into AI Picks: ${pathPart || act.actionTarget}`,
+          );
+        } else {
+          sendChat(act.actionTarget);
+        }
       }
     } catch (e) {
       toast_(String(e));
@@ -726,9 +733,9 @@ export function DiagnoseView() {
                             )}
                           </div>
                         ) : null}
-                        {act.steps.length > 0 && !isEn ? (
+                        {locAct.steps.length > 0 ? (
                           <ol className="diag-steps">
-                            {act.steps.map((s, idx) => (
+                            {locAct.steps.map((s, idx) => (
                               <li key={idx}>{s}</li>
                             ))}
                           </ol>
@@ -744,22 +751,22 @@ export function DiagnoseView() {
                             {copiedId === act.id ? t('已复制', 'Copied') : t('复制命令', 'Copy')}
                           </button>
                         </div>
-                        {act.commandHint && !isEn ? (
-                          <div className="diag-cmd-hint">{act.commandHint}</div>
+                        {locAct.cmdHint ? (
+                          <div className="diag-cmd-hint">{locAct.cmdHint}</div>
                         ) : null}
                       </div>
                     </details>
                   ) : (
                     <>
-                      {act.steps.length > 0 && !isEn ? (
+                      {locAct.steps.length > 0 ? (
                         <ol className="diag-steps">
-                          {act.steps.map((s, idx) => (
+                          {locAct.steps.map((s, idx) => (
                             <li key={idx}>{s}</li>
                           ))}
                         </ol>
                       ) : null}
-                      {act.commandHint && !isEn ? (
-                        <div className="diag-cmd-hint">{act.commandHint}</div>
+                      {locAct.cmdHint ? (
+                        <div className="diag-cmd-hint">{locAct.cmdHint}</div>
                       ) : null}
                     </>
                   )}

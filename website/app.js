@@ -1,7 +1,7 @@
 (function () {
   const cfg = window.CLEARA_CONFIG || {};
   const repo = cfg.githubRepo || 'privatevoidyou/Cleara';
-  const fallbackVer = cfg.fallbackVersion || '0.7.9';
+  const fallbackVer = cfg.fallbackVersion || '0.7.10';
   const r2Base = (cfg.r2BaseUrl || '').replace(/\/+$/, '');
   const isHttpOrigin = /^https?:$/i.test(window.location.protocol);
   const useSameOrigin = cfg.preferSameOrigin !== false && isHttpOrigin && !r2Base;
@@ -180,8 +180,8 @@
       );
     } else {
       el.textContent = tx(
-        '约 12 MB · Windows 10/11 单文件免安装 · 零广告',
-        '~12 MB · Windows 10/11 Single Portable EXE · Zero Ads',
+        '约 13 MB · Windows 10/11 单文件免安装 · 零广告',
+        '~13 MB · Windows 10/11 Single Portable EXE · Zero Ads',
       );
     }
   }

@@ -10,12 +10,13 @@ on:
         description: 'Release tag (e.g. v0.7.0)'
         required: true
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
   build-windows:
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - name: Validate release tag format
         shell: pwsh
@@ -33,7 +34,7 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0
 
-      - name: Verify HEAD matches release tag
+      - name: Verify HEAD and package versions match release tag
         shell: pwsh
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
@@ -43,7 +44,13 @@ jobs:
           if (-not $tagSha -or $tagSha -ne $headSha) {
             throw "HEAD ($headSha) does not match tag $env:RELEASE_TAG ($tagSha)"
           }
-          Write-Host "Verified HEAD matches tag $env:RELEASE_TAG ($headSha)"
+          $wantVer = $env:RELEASE_TAG.TrimStart('v')
+          $pkgVer = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $tauriVer = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($pkgVer -ne $wantVer -or $tauriVer -ne $wantVer) {
+            throw "Version mismatch: tag=$wantVer, package.json=$pkgVer, tauri.conf.json=$tauriVer"
+          }
+          Write-Host "Verified HEAD & versions match tag $env:RELEASE_TAG ($headSha)"
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -62,17 +69,18 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Run frontend build & unit tests
+      - name: Run website & frontend checks and unit tests
         run: |
+          node --check website/app.js
           npm run build
           npm test
 
       - name: Run Rust unit tests
         working-directory: src-tauri
-        run: cargo test -- --test-threads=1
+        run: cargo test --locked -- --test-threads=1
 
       - name: Build Tauri single-file portable binary
-        run: npm run tauri build -- --no-bundle
+        run: npm run tauri build -- --no-bundle -- --locked
 
       - name: Package portable exe, SHA256SUMS & latest.json
         shell: pwsh
@@ -118,23 +126,30 @@ jobs:
             release-assets/latest.json
 
       - name: Deploy website & portable mirror to Cloudflare Pages (optional)
-        if: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
         shell: pwsh
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
+          if (-not $env:CLOUDFLARE_API_TOKEN -or -not $env:CLOUDFLARE_ACCOUNT_ID) {
+            Write-Host "Cloudflare secrets not configured; skipping Pages deploy."
+            exit 0
+          }
           $tag = $env:RELEASE_TAG
           $portableName = "Cleara-$tag-windows-x64-portable.exe"
           New-Item -ItemType Directory -Force -Path "website/releases/latest" | Out-Null
+          Get-ChildItem "website/releases/latest" -Filter "Cleara-v*-windows-x64-portable.exe" -ErrorAction SilentlyContinue | Remove-Item -Force
+          Copy-Item "release-assets/$portableName" "website/releases/latest/$portableName" -Force
           Copy-Item "release-assets/$portableName" "website/releases/latest/Cleara-windows-x64-portable.exe" -Force
           Copy-Item "release-assets/SHA256SUMS.txt" "website/releases/latest/SHA256SUMS.txt" -Force
-          Copy-Item "release-assets/latest.json" "website/releases/latest/latest.json" -Force
+          $latestObj = Get-Content "release-assets/latest.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+          $latestObj.portable | Add-Member -NotePropertyName "url" -NotePropertyValue "https://cleara-app.pages.dev/releases/latest/$portableName" -Force
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          [System.IO.File]::WriteAllText((Join-Path $PWD "website/releases/latest/latest.json"), (($latestObj | ConvertTo-Json -Depth 6) + "`n"), $utf8NoBom)
           npx --yes wrangler@4 pages deploy website --project-name cleara-app --branch main --commit-dirty=true
 
       - name: Sync release assets to Cloudflare R2 (optional custom domain mirror)
-        if: ${{ secrets.R2_ACCESS_KEY_ID != '' && secrets.R2_SECRET_ACCESS_KEY != '' && secrets.R2_ENDPOINT != '' && secrets.R2_BUCKET != '' }}
         shell: pwsh
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
@@ -144,6 +159,10 @@ jobs:
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
         run: |
+          if (-not $env:AWS_ACCESS_KEY_ID -or -not $env:AWS_SECRET_ACCESS_KEY -or -not $env:R2_ENDPOINT -or -not $env:R2_BUCKET) {
+            Write-Host "R2 secrets not configured; skipping R2 sync."
+            exit 0
+          }
           $tag = $env:RELEASE_TAG
           $portableName = "Cleara-$tag-windows-x64-portable.exe"
           aws s3 cp "release-assets/$portableName" "s3://$env:R2_BUCKET/releases/$tag/$portableName" --endpoint-url $env:R2_ENDPOINT --cache-control "public, max-age=31536000, immutable"
