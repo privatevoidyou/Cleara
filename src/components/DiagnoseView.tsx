@@ -27,6 +27,59 @@ import { LiquidButton, LiquidSegmented } from './LiquidKit';
 type SubTab = 'actions' | 'breakdown' | 'growth';
 type GrowthMode = 'recent' | 'snapshot';
 type SnapBase = 'prev' | 'first';
+type VmPresetMode = 'c_small_alt_auto' | 'move_off_c' | 'auto';
+
+interface ParsedVmConfig {
+  mode: VmPresetMode | 'custom';
+  drive: string | null;
+  activeAltDrive: string | null;
+}
+
+function extractDriveFromEntry(raw: string): string | null {
+  const first = raw.trim().split(/\s+/)[0] || '';
+  if (first.length >= 2 && first[1] === ':') {
+    return first.slice(0, 2).toUpperCase();
+  }
+  return null;
+}
+
+function parseVmConfig(vm: VirtualMemoryInfo | null): ParsedVmConfig {
+  if (!vm) return { mode: 'auto', drive: null, activeAltDrive: null };
+  let activeAltDrive: string | null = null;
+  for (const act of vm.activeEntries) {
+    const drv = extractDriveFromEntry(act);
+    if (drv && drv !== 'C:') {
+      activeAltDrive = drv;
+      break;
+    }
+  }
+  if (vm.autoManaged) {
+    return { mode: 'auto', drive: null, activeAltDrive };
+  }
+  let hasC = false;
+  let cCapped = false;
+  let altDrive: string | null = null;
+  for (const raw of vm.configuredEntries) {
+    const parts = raw.trim().split(/\s+/);
+    const drv = extractDriveFromEntry(raw);
+    if (!drv) continue;
+    if (drv === 'C:') {
+      hasC = true;
+      const minMb = Number(parts[1] ?? '0');
+      const maxMb = Number(parts[2] ?? '0');
+      if (minMb > 0 && maxMb > 0 && maxMb <= 4096) cCapped = true;
+    } else if (!altDrive) {
+      altDrive = drv;
+    }
+  }
+  if (!hasC && altDrive) {
+    return { mode: 'move_off_c', drive: altDrive, activeAltDrive };
+  }
+  if (hasC && cCapped && altDrive) {
+    return { mode: 'c_small_alt_auto', drive: altDrive, activeAltDrive };
+  }
+  return { mode: 'custom', drive: altDrive, activeAltDrive };
+}
 
 function fmtSignedBytes(delta: number): string {
   const abs = Math.abs(delta);
@@ -164,29 +217,55 @@ export function DiagnoseView() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [vmState, setVmState] = useState<VirtualMemoryInfo | null>(null);
   const [vmDrive, setVmDrive] = useState<string>('');
-  const [vmBusy, setVmBusy] = useState(false);
+  const [vmBusyMode, setVmBusyMode] = useState<VmPresetMode | null>(null);
 
   const vmInfo = vmState ?? diagnose?.virtualMemory ?? null;
+  const parsedVm = useMemo(() => parseVmConfig(vmInfo), [vmInfo]);
+  const vmBusy = vmBusyMode !== null;
 
   useEffect(() => {
     const src = diagnose?.virtualMemory ?? null;
     if (src) {
       setVmState(src);
+      const parsed = parseVmConfig(src);
+      const preferredDrive =
+        (parsed.drive && src.altDrives.some(([d]) => d === parsed.drive) && parsed.drive) ||
+        (parsed.activeAltDrive &&
+          src.altDrives.some(([d]) => d === parsed.activeAltDrive) &&
+          parsed.activeAltDrive) ||
+        src.altDrives[0]?.[0] ||
+        '';
       setVmDrive((cur) =>
-        src.altDrives.length > 0 && !src.altDrives.some(([d]) => d === cur)
-          ? src.altDrives[0][0]
-          : cur,
+        cur && src.altDrives.some(([d]) => d === cur) ? cur : preferredDrive,
       );
     }
   }, [diagnose?.virtualMemory]);
 
-  const applyVmPreset = async (mode: 'c_small_alt_auto' | 'move_off_c' | 'auto') => {
+  const applyVmPreset = async (mode: VmPresetMode) => {
     if (vmBusy) return;
     const chosen = vmDrive || vmInfo?.altDrives?.[0]?.[0] || diagnose?.bestAltDrive || null;
-    setVmBusy(true);
+    const alreadySelected =
+      mode === 'auto'
+        ? parsedVm.mode === 'auto'
+        : parsedVm.mode === mode && !!chosen && parsedVm.drive === chosen;
+    if (alreadySelected) {
+      toast_(
+        vmInfo?.pendingReboot
+          ? t(
+              '当前已选定该方案，点击开始菜单「重启」（非关机）即可生效',
+              'This preset is already saved — click Restart (not Shut down) to apply.',
+            )
+          : t('当前已处于该虚拟内存方案，无需重复写入', 'This virtual memory preset is already active.'),
+      );
+      return;
+    }
+    setVmBusyMode(mode);
     try {
       const next = await api.configureVirtualMemory(mode, mode === 'auto' ? null : chosen);
       setVmState(next);
+      if (mode !== 'auto' && chosen) {
+        setVmDrive(chosen);
+      }
       toast_(
         mode === 'auto'
           ? t(
@@ -206,7 +285,7 @@ export function DiagnoseView() {
     } catch (e) {
       toast_(String(e));
     } finally {
-      setVmBusy(false);
+      setVmBusyMode(null);
     }
   };
 
@@ -613,9 +692,20 @@ export function DiagnoseView() {
                         ) : null}
                       </div>
 
+                      {vmInfo.activeEntries.length > 0 ? (
+                        <div className="vm-meta-line">
+                          <span>{t('当前生效：', 'Active now: ')}</span>
+                          <code>{vmInfo.activeEntries.join('  |  ')}</code>
+                        </div>
+                      ) : null}
+
                       {vmInfo.configuredEntries.length > 0 ? (
                         <div className="vm-meta-line">
-                          <span>{t('已登记规则：', 'Active rules: ')}</span>
+                          <span>
+                            {vmInfo.pendingReboot
+                              ? t('重启后生效：', 'After restart: ')
+                              : t('已登记规则：', 'Saved rule: ')}
+                          </span>
                           <code>{vmInfo.configuredEntries.join('  |  ')}</code>
                         </div>
                       ) : null}
@@ -634,84 +724,177 @@ export function DiagnoseView() {
                           {vmInfo.altDrives.length > 0 ? (
                             <div className="vm-drive-pick">
                               <span>{t('分担分区：', 'Target drive: ')}</span>
-                              {vmInfo.altDrives.map(([drv, freeGb]) => (
-                                <button
-                                  key={drv}
-                                  type="button"
-                                  className={`deep-gpill ${(vmDrive || vmInfo.altDrives[0][0]) === drv ? 'on' : ''}`}
-                                  disabled={vmBusy}
-                                  onClick={() => setVmDrive(drv)}
-                                >
-                                  <span>{t(`${drv.replace(/:$/, '')} 盘`, `Drive ${drv.replace(/:$/, '')}:`)}</span>
-                                  <em>{t(`剩 ${freeGb.toFixed(0)} GB`, `${freeGb.toFixed(0)} GB free`)}</em>
-                                </button>
-                              ))}
+                              {vmInfo.altDrives.map(([drv, freeGb]) => {
+                                const selectedDrv = vmDrive || vmInfo.altDrives[0][0];
+                                const isSavedDrive = !vmInfo.autoManaged && parsedVm.drive === drv;
+                                return (
+                                  <button
+                                    key={drv}
+                                    type="button"
+                                    className={`deep-gpill ${selectedDrv === drv ? 'on' : ''}`}
+                                    disabled={vmBusy}
+                                    onClick={() => setVmDrive(drv)}
+                                    title={
+                                      isSavedDrive
+                                        ? t('当前方案已配置到此分区', 'Currently configured target drive')
+                                        : undefined
+                                    }
+                                  >
+                                    {isSavedDrive ? <i className="vm-drv-dot" aria-hidden="true" /> : null}
+                                    <span>{t(`${drv.replace(/:$/, '')} 盘`, `Drive ${drv.replace(/:$/, '')}:`)}</span>
+                                    <em>{t(`剩 ${freeGb.toFixed(0)} GB`, `${freeGb.toFixed(0)} GB free`)}</em>
+                                  </button>
+                                );
+                              })}
                             </div>
                           ) : null}
-                          <div className="vm-btn-row">
-                            {isElevated ? (
+                          {(() => {
+                            const selectedDrv = vmDrive || vmInfo.altDrives[0]?.[0] || '';
+                            const drvLetter = selectedDrv.replace(/:$/, '');
+                            const isHybridActive =
+                              parsedVm.mode === 'c_small_alt_auto' &&
+                              !!selectedDrv &&
+                              parsedVm.drive === selectedDrv;
+                            const isMoveOffActive =
+                              parsedVm.mode === 'move_off_c' &&
+                              !!selectedDrv &&
+                              parsedVm.drive === selectedDrv;
+                            const isAutoActive = parsedVm.mode === 'auto';
+                            const savedOnOtherDrive =
+                              !vmInfo.autoManaged &&
+                              !!parsedVm.drive &&
+                              !!selectedDrv &&
+                              parsedVm.drive !== selectedDrv;
+                            const activeBadgeText = vmInfo.pendingReboot
+                              ? t('已写入 · 重启生效', 'Saved · Restart')
+                              : t('当前生效', 'Active');
+
+                            return (
                               <>
-                                {vmInfo.altDrives.length > 0 ? (
-                                  <>
+                                {savedOnOtherDrive ? (
+                                  <div className="vm-drive-hint">
+                                    {t(
+                                      `当前已配置在 ${parsedVm.drive?.replace(/:$/, '')} 盘；点击下方对应方案即可改迁至 ${drvLetter} 盘`,
+                                      `Currently configured on ${parsedVm.drive}; click a preset below to switch to ${selectedDrv}`,
+                                    )}
+                                  </div>
+                                ) : null}
+                                {isElevated ? (
+                                  <div className="vm-mode-grid" role="radiogroup" aria-label={t('虚拟内存配置方案', 'Virtual memory preset')}>
+                                    {vmInfo.altDrives.length > 0 ? (
+                                      <>
+                                        <button
+                                          type="button"
+                                          role="radio"
+                                          aria-checked={isHybridActive}
+                                          className={`vm-mode-btn ${isHybridActive ? 'active' : ''}`}
+                                          disabled={vmBusy}
+                                          onClick={() => void applyVmPreset('c_small_alt_auto')}
+                                        >
+                                          <div className="vm-mode-top">
+                                            <b>
+                                              {t(
+                                                `C 盘限 1~2 GB + ${drvLetter} 盘分担`,
+                                                `Cap C: 1–2 GB + ${drvLetter}: Offload`,
+                                              )}
+                                            </b>
+                                            {vmBusyMode === 'c_small_alt_auto' ? (
+                                              <span className="vm-mode-badge">{t('写入中…', 'Applying…')}</span>
+                                            ) : isHybridActive ? (
+                                              <span className="vm-mode-badge on">
+                                                <Icon name="check" />
+                                                {activeBadgeText}
+                                              </span>
+                                            ) : (
+                                              <span className="vm-mode-badge rec">{t('推荐', 'Best')}</span>
+                                            )}
+                                          </div>
+                                          <span className="vm-mode-sub">
+                                            {t('兼顾 C 盘省空间与系统蓝屏排错日志', 'Saves C: space while keeping crash dumps')}
+                                          </span>
+                                        </button>
+
+                                        <button
+                                          type="button"
+                                          role="radio"
+                                          aria-checked={isMoveOffActive}
+                                          className={`vm-mode-btn ${isMoveOffActive ? 'active' : ''}`}
+                                          disabled={vmBusy}
+                                          onClick={() => void applyVmPreset('move_off_c')}
+                                          title={
+                                            vmInfo.pagefileOnOsVolume
+                                              ? t(
+                                                  '将 C 盘设为无分页文件并关闭系统强制保底（注意：若 C 盘开启了 BitLocker 而目标盘未加密，换出内存页将落在未加密分区，且不保存蓝屏转储）',
+                                                  'Removes pagefile from C: completely (crash dumps disabled; check BitLocker if moving to an unencrypted drive)',
+                                                )
+                                              : t(
+                                                  '将 C 盘设为无分页文件（将不保存蓝屏转储）',
+                                                  'Removes pagefile from C: completely (BSOD crash dumps disabled)',
+                                                )
+                                          }
+                                        >
+                                          <div className="vm-mode-top">
+                                            <b>
+                                              {t(
+                                                `彻底迁离 C 盘（仅用 ${drvLetter} 盘）`,
+                                                `Move Completely to ${drvLetter}:`,
+                                              )}
+                                            </b>
+                                            {vmBusyMode === 'move_off_c' ? (
+                                              <span className="vm-mode-badge">{t('写入中…', 'Applying…')}</span>
+                                            ) : isMoveOffActive ? (
+                                              <span className="vm-mode-badge on">
+                                                <Icon name="check" />
+                                                {activeBadgeText}
+                                              </span>
+                                            ) : null}
+                                          </div>
+                                          <span className="vm-mode-sub">
+                                            {t('C 盘零分页占用（不保存蓝屏转储）', 'Zero C: pagefile (disables BSOD crash dumps)')}
+                                          </span>
+                                        </button>
+                                      </>
+                                    ) : null}
+
+                                    <button
+                                      type="button"
+                                      role="radio"
+                                      aria-checked={isAutoActive}
+                                      className={`vm-mode-btn ${isAutoActive ? 'active' : ''}`}
+                                      disabled={vmBusy}
+                                      onClick={() => void applyVmPreset('auto')}
+                                    >
+                                      <div className="vm-mode-top">
+                                        <b>{t('恢复系统自动管理', 'Windows Auto-Manage')}</b>
+                                        {vmBusyMode === 'auto' ? (
+                                          <span className="vm-mode-badge">{t('写入中…', 'Applying…')}</span>
+                                        ) : isAutoActive ? (
+                                          <span className="vm-mode-badge on">
+                                            <Icon name="check" />
+                                            {activeBadgeText}
+                                          </span>
+                                        ) : null}
+                                      </div>
+                                      <span className="vm-mode-sub">
+                                        {t('交还 Windows 默认自动分配各盘分页', 'Default automatic sizing by Windows')}
+                                      </span>
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <div className="vm-btn-row">
                                     <LiquidButton
                                       variant="primary"
                                       size="sm"
-                                      disabled={vmBusy}
-                                      onClick={() => void applyVmPreset('c_small_alt_auto')}
+                                      onClick={() => void relaunchAdmin()}
                                     >
-                                      {vmBusy
-                                        ? t('写入中…', 'Applying…')
-                                        : t(
-                                            `一键推荐：C 盘限 1~2 GB + ${(vmDrive || vmInfo.altDrives[0][0]).replace(/:$/, '')} 盘分担`,
-                                            `Recommended: Cap C: at 1–2 GB + Offload to ${(vmDrive || vmInfo.altDrives[0][0]).replace(/:$/, '')}:`,
-                                          )}
+                                      <Icon name="shield" />
+                                      {t('以管理员重启后一键配置（避开系统老弹窗）', 'Relaunch as Admin for One-Click Setup')}
                                     </LiquidButton>
-                                    <LiquidButton
-                                      variant="glass"
-                                      size="sm"
-                                      disabled={vmBusy}
-                                      onClick={() => void applyVmPreset('move_off_c')}
-                                      title={
-                                        vmInfo.pagefileOnOsVolume
-                                          ? t(
-                                              '将 C 盘设为无分页文件并关闭系统强制保底（注意：若 C 盘开启了 BitLocker 而目标盘未加密，换出内存页将落在未加密分区，且不保存蓝屏转储）',
-                                              'Removes pagefile from C: completely (crash dumps disabled; check BitLocker if moving to an unencrypted drive)',
-                                            )
-                                          : t(
-                                              '将 C 盘设为无分页文件（将不保存蓝屏转储）',
-                                              'Removes pagefile from C: completely (BSOD crash dumps disabled)',
-                                            )
-                                      }
-                                    >
-                                      {t(
-                                        `彻底迁离 C 盘（仅用 ${(vmDrive || vmInfo.altDrives[0][0]).replace(/:$/, '')} 盘）`,
-                                        `Move Completely to ${(vmDrive || vmInfo.altDrives[0][0]).replace(/:$/, '')}:`,
-                                      )}
-                                    </LiquidButton>
-                                  </>
-                                ) : null}
-                                {!vmInfo.autoManaged ? (
-                                  <LiquidButton
-                                    variant={vmInfo.altDrives.length === 0 ? 'primary' : 'glass'}
-                                    size="sm"
-                                    disabled={vmBusy}
-                                    onClick={() => void applyVmPreset('auto')}
-                                  >
-                                    {t('恢复系统自动管理', 'Restore Auto-Manage')}
-                                  </LiquidButton>
-                                ) : null}
+                                  </div>
+                                )}
                               </>
-                            ) : (
-                              <LiquidButton
-                                variant="primary"
-                                size="sm"
-                                onClick={() => void relaunchAdmin()}
-                              >
-                                <Icon name="shield" />
-                                {t('以管理员重启后一键配置（避开系统老弹窗）', 'Relaunch as Admin for One-Click Setup')}
-                              </LiquidButton>
-                            )}
-                          </div>
+                            );
+                          })()}
                         </div>
                       ) : null}
                     </div>

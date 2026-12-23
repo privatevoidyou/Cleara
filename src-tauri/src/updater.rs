@@ -3,48 +3,36 @@ use futures_util::StreamExt;
 use serde_json::Value;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::time::Duration;
 
 pub const GITHUB_REPO: &str = "privatevoidyou/Cleara";
 pub const GITHUB_RELEASES_PAGE: &str = "https://github.com/privatevoidyou/Cleara/releases";
+pub const CNB_REPO: &str = "mitumao/Cleara";
 /// 默认内置 Cloudflare Pages 官方同域镜像源（国内无代理环境下自动无缝回退拉取 /releases/latest/latest.json）
 pub const DEFAULT_CLOUDFLARE_MIRROR: &str = "https://cleara-app.pages.dev";
 
 const MAX_UPDATE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_META_BYTES: usize = 2 * 1024 * 1024;
 
-static META_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
-static DL_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
-
-fn meta_client() -> Result<&'static reqwest::Client, String> {
-    META_CLIENT
-        .get_or_init(|| {
-            reqwest::Client::builder()
-                .user_agent(format!("Cleara/{}", env!("CARGO_PKG_VERSION")))
-                .connect_timeout(Duration::from_secs(5))
-                .timeout(Duration::from_secs(9))
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .map_err(|e| format!("初始化更新检查客户端失败：{e}"))
-        })
-        .as_ref()
-        .map_err(|e| e.clone())
+/// 每次检查/下载按需新建客户端，使运行期间开关 Windows 系统代理即时生效（无需重启 Cleara）
+fn build_meta_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .user_agent(format!("Cleara/{}", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(6))
+        .timeout(Duration::from_secs(12))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| format!("初始化更新检查客户端失败：{e}"))
 }
 
-fn download_client() -> Result<&'static reqwest::Client, String> {
-    DL_CLIENT
-        .get_or_init(|| {
-            reqwest::Client::builder()
-                .user_agent(format!("Cleara/{}", env!("CARGO_PKG_VERSION")))
-                .connect_timeout(Duration::from_secs(10))
-                .read_timeout(Duration::from_secs(45))
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .map_err(|e| format!("初始化更新下载客户端失败：{e}"))
-        })
-        .as_ref()
-        .map_err(|e| e.clone())
+fn build_download_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .user_agent(format!("Cleara/{}", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(45))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| format!("初始化更新下载客户端失败：{e}"))
 }
 
 pub fn current_version() -> &'static str {
@@ -272,6 +260,9 @@ fn is_allowed_meta_url(url: &str, mirror_base: &str) -> bool {
         return true;
     }
     if host == "github.com" && path_low.starts_with("/privatevoidyou/cleara/") {
+        return true;
+    }
+    if host == "asset.cnb.cool" || (host == "cnb.cool" && path_low.starts_with("/mitumao/cleara/")) {
         return true;
     }
     if let (Some(u_orig), Some(m_orig)) = (origin_of(url), origin_of(mirror_base)) {
@@ -755,10 +746,10 @@ async fn send_get_checked_redirects(
 }
 
 async fn check_github(install_kind: &str) -> Result<UpdateCheckResult, String> {
-    let client = meta_client()?;
+    let client = build_meta_client()?;
     let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
     let resp = send_meta_get_checked(
-        client,
+        &client,
         &url,
         "",
         Some(("Accept", "application/vnd.github+json")),
@@ -773,10 +764,10 @@ async fn check_github(install_kind: &str) -> Result<UpdateCheckResult, String> {
     let (mut res, sha_url) = parse_github_release_json(&v, install_kind)?;
     if res.has_update {
         if let Some(su) = sha_url {
-            let dl = download_client()?;
+            let dl = build_download_client()?;
             let sr = tokio::time::timeout(
                 Duration::from_secs(10),
-                send_get_checked_redirects(dl, &su, ""),
+                send_get_checked_redirects(&dl, &su, ""),
             )
             .await
             .map_err(|_| "获取官方校验文件 SHA256SUMS.txt 超时".to_string())??;
@@ -803,10 +794,10 @@ async fn check_cloudflare(
     if clean.is_empty() {
         return Err("尚未配置加速镜像地址".into());
     }
-    let client = meta_client()?;
+    let client = build_meta_client()?;
     let url = format!("{clean}/releases/latest/latest.json");
     let resp = send_meta_get_checked(
-        client,
+        &client,
         &url,
         &clean,
         Some(("Cache-Control", "no-cache")),
@@ -821,10 +812,10 @@ async fn check_cloudflare(
     let mut res = parse_cloudflare_latest_json(&v, &clean, install_kind, fallback_used)?;
     if res.has_update && res.sha256.len() != 64 {
         let sha_url = format!("{clean}/releases/latest/SHA256SUMS.txt");
-        if let Ok(dl) = download_client() {
+        if let Ok(dl) = build_download_client() {
             if let Ok(Ok(sr)) = tokio::time::timeout(
                 Duration::from_secs(10),
-                send_get_checked_redirects(dl, &sha_url, &clean),
+                send_get_checked_redirects(&dl, &sha_url, &clean),
             )
             .await
             {
@@ -843,22 +834,152 @@ async fn check_cloudflare(
     Ok(res)
 }
 
-fn pick_better_update(gh: UpdateCheckResult, mut cf: UpdateCheckResult) -> UpdateCheckResult {
-    // 仅当 GitHub 版本严格高于镜像源时选用 GitHub；版本一致或镜像更新时优先走国内高速镜像（Cloudflare/CNB）
-    if is_newer_version(&cf.latest_version, &gh.latest_version) {
-        gh
+fn extract_cnb_tag_from_location(loc: &str) -> Option<String> {
+    let trimmed = loc.trim();
+    let path_only = trimmed
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(trimmed)
+        .trim_end_matches('/');
+    let low = path_only.to_ascii_lowercase();
+    let marker = "/-/releases/tag/";
+    let idx = low.rfind(marker)?;
+    let raw_tag = &path_only[idx + marker.len()..];
+    if raw_tag.is_empty()
+        || raw_tag.len() > 48
+        || !raw_tag.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+    {
+        return None;
+    }
+    parse_semver(raw_tag)?;
+    Some(raw_tag.to_string())
+}
+
+fn parse_cnb_latest_json(
+    v: &Value,
+    tag_hint: &str,
+    install_kind: &str,
+) -> Result<UpdateCheckResult, String> {
+    let mut res = parse_cloudflare_latest_json(v, DEFAULT_CLOUDFLARE_MIRROR, install_kind, false)?;
+    let tag = if !res.tag.is_empty() {
+        res.tag.clone()
     } else {
-        if cf.notes.trim().is_empty() && !gh.notes.trim().is_empty() {
-            cf.notes = gh.notes;
+        tag_hint.to_string()
+    };
+    let cnb_direct = format!(
+        "https://cnb.cool/{CNB_REPO}/-/releases/download/{tag}/{}",
+        res.file_name
+    );
+    if !res.download_url.to_ascii_lowercase().starts_with("https://cnb.cool/")
+        && is_allowed_download_url(&cnb_direct, "")
+    {
+        res.download_url = cnb_direct;
+    }
+    res.source = "cnb".into();
+    res.source_label = "腾讯 CNB 国内直连".into();
+    res.release_page = format!("https://cnb.cool/{CNB_REPO}/-/releases/tag/{tag}");
+    res.fallback_used = false;
+    Ok(res)
+}
+
+async fn check_cnb(install_kind: &str) -> Result<UpdateCheckResult, String> {
+    let client = build_meta_client()?;
+    let latest_redirect_url = format!("https://cnb.cool/{CNB_REPO}/-/releases/latest");
+    let resp = client
+        .get(&latest_redirect_url)
+        .header("Cache-Control", "no-cache")
+        .send()
+        .await
+        .map_err(|e| format!("无法连接 CNB 国内源：{e}"))?;
+    if !resp.status().is_redirection() {
+        return Err(format!("CNB 最新版本探测返回 HTTP {}", resp.status().as_u16()));
+    }
+    let loc = resp
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| "CNB 重定向缺少目标版本地址".to_string())?;
+    let tag = extract_cnb_tag_from_location(loc)
+        .ok_or_else(|| format!("CNB 重定向未能解析有效版本号：{loc}"))?;
+
+    let manifest_url = format!("https://cnb.cool/{CNB_REPO}/-/releases/download/{tag}/latest.json");
+    let m_resp = send_meta_get_checked(
+        &client,
+        &manifest_url,
+        "",
+        Some(("Cache-Control", "no-cache")),
+    )
+    .await
+    .map_err(|e| format!("拉取 CNB 版本清单失败：{e}"))?;
+    if !m_resp.status().is_success() {
+        return Err(format!("CNB 版本清单返回 HTTP {}", m_resp.status().as_u16()));
+    }
+    let bytes = read_bytes_capped(m_resp, MAX_META_BYTES).await?;
+    let v: Value = serde_json::from_slice(&bytes).map_err(|e| format!("解析 CNB 版本清单失败：{e}"))?;
+    let mut res = parse_cnb_latest_json(&v, &tag, install_kind)?;
+    if res.has_update && res.sha256.len() != 64 {
+        let sha_url = format!("https://cnb.cool/{CNB_REPO}/-/releases/download/{tag}/SHA256SUMS.txt");
+        if let Ok(dl) = build_download_client() {
+            if let Ok(Ok(sr)) = tokio::time::timeout(
+                Duration::from_secs(10),
+                send_get_checked_redirects(&dl, &sha_url, ""),
+            )
+            .await
+            {
+                if sr.status().is_success() {
+                    if let Ok(sb) = read_bytes_capped(sr, 64 * 1024).await {
+                        let txt = String::from_utf8_lossy(&sb);
+                        res.sha256 = parse_sha256sums(&txt, &res.file_name);
+                    }
+                }
+            }
         }
-        cf
+    }
+    if res.has_update && res.sha256.len() != 64 {
+        return Err("CNB 国内源缺少有效的 SHA-256 校验码，为保障安全已拒绝使用该更新包".into());
+    }
+    Ok(res)
+}
+
+fn source_priority(source: &str) -> u8 {
+    match source {
+        "cnb" => 3,
+        "cloudflare" => 2,
+        "github" => 1,
+        _ => 0,
     }
 }
 
-/// 双源并发智能检查更新：
+fn pick_better_update(a: UpdateCheckResult, b: UpdateCheckResult) -> UpdateCheckResult {
+    // 严格选版本号更高的源；同版本按国内直连优先级 CNB > Cloudflare > GitHub，并尽量保留更新说明
+    let (mut winner, other) = if is_newer_version(&a.latest_version, &b.latest_version) {
+        (b, a)
+    } else if is_newer_version(&b.latest_version, &a.latest_version) {
+        (a, b)
+    } else if source_priority(&b.source) > source_priority(&a.source) {
+        (b, a)
+    } else {
+        (a, b)
+    };
+    if winner.notes.trim().is_empty()
+        && !other.notes.trim().is_empty()
+        && !is_newer_version(&other.latest_version, &winner.latest_version)
+    {
+        winner.notes = other.notes;
+    }
+    winner
+}
+
+fn pick_best_update(results: Vec<UpdateCheckResult>) -> Option<UpdateCheckResult> {
+    results.into_iter().reduce(pick_better_update)
+}
+
+/// 三源并发智能检查更新（GitHub Releases + Cloudflare 镜像 + 腾讯 CNB 国内直连）：
 /// - 若用户填写了自定义镜像地址，优先检查自定义镜像，失败再回退 GitHub；
-/// - 默认并发探测 GitHub Releases 与官方 Cloudflare 国内镜像：任一源先返回后最多再等待 1.8s 对比另一源版本号，
-///   既避免国内无代理环境干等 GitHub 超时，又确保任一源发布新版都能第一时间检测到。
+/// - 默认三源并发探测：
+///   - 只要还没有任何源发现新版本，就耐心等待其余源完成（各自受 12s 超时保护），绝不因旧源先返回而误报「已是最新」；
+///   - 一旦有源发现新版本，再给其余源 1.8s 宽限以便优选国内高速下载源或更高版本；
+///   - 单个源失败会自动记录到运行日志方便排查。
 pub async fn check_for_updates(mirror_override: &str) -> Result<UpdateCheckResult, String> {
     let install_kind = detect_install_kind();
     let custom_mirror = mirror_override.trim();
@@ -866,61 +987,92 @@ pub async fn check_for_updates(mirror_override: &str) -> Result<UpdateCheckResul
         let clean = normalize_https_mirror(custom_mirror)?;
         return match check_cloudflare(&clean, install_kind, false).await {
             Ok(cf_res) => Ok(cf_res),
-            Err(cf_err) => match check_github(install_kind).await {
-                Ok(gh_res) => Ok(gh_res),
-                Err(gh_err) => Err(format!(
-                    "检查更新失败（自定义镜像：{cf_err}；GitHub 备用：{gh_err}）"
-                )),
-            },
+            Err(cf_err) => {
+                crate::logger::warn(&format!("updater custom mirror failed: {cf_err}"));
+                match check_github(install_kind).await {
+                    Ok(gh_res) => Ok(gh_res),
+                    Err(gh_err) => Err(format!(
+                        "检查更新失败（自定义镜像：{cf_err}；GitHub 备用：{gh_err}）"
+                    )),
+                }
+            }
         };
     }
 
-    let gh_fut = check_github(install_kind);
-    let cf_fut = check_cloudflare(DEFAULT_CLOUDFLARE_MIRROR, install_kind, false);
-    tokio::pin!(gh_fut);
-    tokio::pin!(cf_fut);
+    let kind_owned = install_kind.to_string();
+    let mut set: tokio::task::JoinSet<(&'static str, Result<UpdateCheckResult, String>)> =
+        tokio::task::JoinSet::new();
+    {
+        let k = kind_owned.clone();
+        set.spawn(async move { ("github", check_github(&k).await) });
+    }
+    {
+        let k = kind_owned.clone();
+        set.spawn(async move {
+            (
+                "cloudflare",
+                check_cloudflare(DEFAULT_CLOUDFLARE_MIRROR, &k, false).await,
+            )
+        });
+    }
+    {
+        let k = kind_owned;
+        set.spawn(async move { ("cnb", check_cnb(&k).await) });
+    }
 
-    tokio::select! {
-        gh_res = &mut gh_fut => match gh_res {
-            Ok(gh) => {
-                // 若 GitHub 暂无更新（例如尚未补传 GitHub Release），多留出宽限时间等待 Cloudflare 官方镜像避免误报「已是最新」
-                let wait_ms = if gh.has_update { 1800 } else { 4500 };
-                match tokio::time::timeout(Duration::from_millis(wait_ms), &mut cf_fut).await {
-                    Ok(Ok(cf)) => Ok(pick_better_update(gh, cf)),
-                    _ => Ok(gh),
-                }
+    let mut ok_list: Vec<UpdateCheckResult> = Vec::new();
+    let mut errs: Vec<(&'static str, String)> = Vec::new();
+    let mut gh_failed = false;
+    let mut grace_deadline: Option<tokio::time::Instant> = None;
+
+    while !set.is_empty() {
+        let next_res = if let Some(dl) = grace_deadline {
+            match tokio::time::timeout_at(dl, set.join_next()).await {
+                Ok(joined) => joined,
+                Err(_) => break,
             }
-            Err(gh_err) => match cf_fut.await {
-                Ok(mut cf) => {
-                    cf.fallback_used = true;
-                    cf.source_label = "Cloudflare 国内极速镜像（自动切换）".into();
-                    Ok(cf)
+        } else {
+            set.join_next().await
+        };
+        let Some(joined) = next_res else {
+            break;
+        };
+        match joined {
+            Ok((src, Ok(res))) => {
+                if res.has_update && grace_deadline.is_none() {
+                    grace_deadline = Some(tokio::time::Instant::now() + Duration::from_millis(1800));
                 }
-                Err(cf_err) => Err(format!(
-                    "检查更新失败，暂时无法连接更新服务器（GitHub：{gh_err}；镜像通道：{cf_err}）"
-                )),
+                let _ = src;
+                ok_list.push(res);
             }
-        },
-        cf_res = &mut cf_fut => match cf_res {
-            Ok(mut cf) => {
-                let wait_ms = if cf.has_update { 1800 } else { 3200 };
-                match tokio::time::timeout(Duration::from_millis(wait_ms), &mut gh_fut).await {
-                    Ok(Ok(gh)) => Ok(pick_better_update(gh, cf)),
-                    _ => {
-                        cf.fallback_used = true;
-                        cf.source_label = "Cloudflare 国内极速镜像（自动切换）".into();
-                        Ok(cf)
-                    }
+            Ok((src, Err(e))) => {
+                if src == "github" {
+                    gh_failed = true;
                 }
+                crate::logger::warn(&format!("updater source '{src}' failed: {e}"));
+                errs.push((src, e));
             }
-            Err(cf_err) => match gh_fut.await {
-                Ok(gh) => Ok(gh),
-                Err(gh_err) => Err(format!(
-                    "检查更新失败，暂时无法连接更新服务器（GitHub：{gh_err}；镜像通道：{cf_err}）"
-                )),
+            Err(join_err) => {
+                crate::logger::warn(&format!("updater task aborted: {join_err}"));
             }
         }
     }
+    set.abort_all();
+
+    if let Some(mut best) = pick_best_update(ok_list) {
+        if gh_failed && best.source == "cloudflare" {
+            best.fallback_used = true;
+            best.source_label = "Cloudflare 国内极速镜像（自动切换）".into();
+        }
+        return Ok(best);
+    }
+
+    let summary = errs
+        .into_iter()
+        .map(|(s, e)| format!("{s}：{e}"))
+        .collect::<Vec<_>>()
+        .join("；");
+    Err(format!("检查更新失败，暂时无法连接更新服务器（{summary}）"))
 }
 
 fn sanitize_exe_filename(raw: &str, fallback: &str) -> String {
@@ -1033,9 +1185,9 @@ where
         percent: 0,
     });
 
-    let client = download_client()?;
+    let client = build_download_client()?;
     let mut used_url = download_url.trim().to_string();
-    let mut resp = match send_get_checked_redirects(client, &used_url, &effective_mirror).await {
+    let mut resp = match send_get_checked_redirects(&client, &used_url, &effective_mirror).await {
         Ok(r) if r.status().is_success() => r,
         first_attempt => {
             // 若 CNB 加速直链或 GitHub Releases 资产下载不可用/超时，自动无缝回退到官方 Cloudflare 镜像（校验同一 64 位 SHA-256）
@@ -1053,7 +1205,7 @@ where
                 let cf_fallback = format!("{effective_mirror}/releases/latest/{fixed_name}");
                 if is_allowed_download_url(&cf_fallback, &effective_mirror) {
                     used_url = cf_fallback.clone();
-                    send_get_checked_redirects(client, &cf_fallback, &effective_mirror).await?
+                    send_get_checked_redirects(&client, &cf_fallback, &effective_mirror).await?
                 } else {
                     first_attempt?
                 }
@@ -1070,7 +1222,7 @@ where
     {
         let alt_url = format!("{effective_mirror}/releases/latest/{safe_name}");
         if is_allowed_download_url(&alt_url, &effective_mirror) {
-            if let Ok(alt_resp) = send_get_checked_redirects(client, &alt_url, &effective_mirror).await {
+            if let Ok(alt_resp) = send_get_checked_redirects(&client, &alt_url, &effective_mirror).await {
                 resp = alt_resp;
             }
         }
@@ -1358,9 +1510,34 @@ mod tests {
         let mut cf_same = cf_res.clone();
         cf_same.latest_version = "0.8.0".into();
         cf_same.notes.clear();
-        let picked = pick_better_update(gh_same, cf_same);
+        let picked = pick_better_update(gh_same.clone(), cf_same.clone());
         assert!(picked.fallback_used);
         assert_eq!(picked.notes, "GitHub release notes");
+
+        // 三源选择：同版本优先 CNB > Cloudflare > GitHub；高版本绝对优先
+        let cnb_parsed = parse_cnb_latest_json(&cf, "v0.8.0", "portable").unwrap();
+        assert_eq!(cnb_parsed.source, "cnb");
+        assert!(cnb_parsed
+            .download_url
+            .starts_with("https://cnb.cool/mitumao/Cleara/-/releases/download/v0.8.0/"));
+        let best_tie = pick_best_update(vec![gh_same, cf_same, cnb_parsed.clone()]).unwrap();
+        assert_eq!(best_tie.source, "cnb");
+        assert_eq!(best_tie.notes, "GitHub release notes");
+
+        assert_eq!(
+            extract_cnb_tag_from_location("/mitumao/Cleara/-/releases/tag/v0.7.11"),
+            Some("v0.7.11".into())
+        );
+        assert_eq!(
+            extract_cnb_tag_from_location("https://cnb.cool/mitumao/Cleara/-/releases/tag/v0.8.0-rc.1?x=1"),
+            Some("v0.8.0-rc.1".into())
+        );
+        assert_eq!(extract_cnb_tag_from_location("/mitumao/Cleara/-/releases/tag/not-a-ver"), None);
+        assert!(is_allowed_meta_url(
+            "https://cnb.cool/mitumao/Cleara/-/releases/download/v0.7.11/latest.json",
+            ""
+        ));
+        assert!(is_allowed_meta_url("https://asset.cnb.cool/assets/t/abc", ""));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 [package]
 name = "cleara"
-version = "0.7.10"
+version = "0.7.11"
 description = "Clean, ad-free Windows disk cleaner, C-drive diagnostics, app uninstaller, and resident memory & port booster"
 license = "MIT"
 edition = "2021"
@@ -27,7 +27,7 @@ strip = true
 [dependencies]
 dirs = "7.0.0"
 futures-util = "0.3.34"
-reqwest = { version = "0.13.3", default-features = false, features = ["json", "rustls", "stream"] }
+reqwest = { version = "0.13.3", default-features = false, features = ["json", "rustls", "stream", "http2", "system-proxy"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tauri = { version = "2", features = ["tray-icon"] }

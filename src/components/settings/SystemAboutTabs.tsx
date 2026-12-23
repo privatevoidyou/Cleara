@@ -497,8 +497,8 @@ export function AboutTab({
           <Icon name="shield" />
           <span>
             {t(
-              '双源并发更新：同时探测 GitHub Releases 与 Cloudflare / CNB 国内镜像，自动选用最新版本并强制 SHA-256 完整性校验。',
-              'Dual-source updates race GitHub Releases and Cloudflare mirror with mandatory SHA-256 verification.',
+              '三源并发更新：同时探测腾讯 CNB 国内直连、Cloudflare 镜像与 GitHub Releases，自动选用最新版本并强制 SHA-256 完整性校验。',
+              'Multi-source updates race Tencent CNB, Cloudflare mirror, and GitHub Releases with mandatory SHA-256 verification.',
             )}
           </span>
         </div>

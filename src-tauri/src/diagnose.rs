@@ -392,6 +392,10 @@ pub fn get_virtual_memory_info() -> VirtualMemoryInfo {
         .iter()
         .map(|s| s.to_ascii_lowercase())
         .collect();
+    let configured_drives: HashSet<String> = configured_entries
+        .iter()
+        .filter_map(|e| parse_paging_entry_drive_and_max(e).map(|(d, _)| d))
+        .collect();
 
     let disks = win::disks();
     let mut alt_drives: Vec<(String, f64)> = disks
@@ -411,7 +415,10 @@ pub fn get_virtual_memory_info() -> VirtualMemoryInfo {
         if let Some(&sz) = specials.get("pagefile.sys") {
             if sz > 0 {
                 let full = format!(r"{}\pagefile.sys", d.drive);
-                if !active_lower.contains(&full.to_ascii_lowercase()) {
+                let is_active = active_lower.contains(&full.to_ascii_lowercase());
+                let is_configured = configured_drives.contains(&d.drive.to_ascii_uppercase());
+                // 仅当既未激活也未被新配置指定接管时，才提示为历史废弃分页文件
+                if !is_active && !is_configured {
                     orphan_pagefiles.push((full, sz));
                 }
             }
@@ -1461,15 +1468,35 @@ fn build_actions(inp: &ActionInputs<'_>) -> Vec<DiagnoseAction> {
         let vm_auto = inp.vm_info.map(|v| v.auto_managed).unwrap_or(true);
         let vm_pending = inp.vm_info.map(|v| v.pending_reboot).unwrap_or(false);
         let vm_os_lock = inp.vm_info.map(|v| v.pagefile_on_os_volume).unwrap_or(false);
+        let active_non_c_drives: Vec<String> = inp
+            .vm_info
+            .map(|v| {
+                let mut ds: Vec<String> = v
+                    .active_entries
+                    .iter()
+                    .filter_map(|p| {
+                        if p.len() >= 2 && p.as_bytes()[1] == b':' {
+                            let d = p[..2].to_ascii_uppercase();
+                            if d != "C:" { Some(d) } else { None }
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                ds.sort();
+                ds.dedup();
+                ds
+            })
+            .unwrap_or_default();
         let (title, steps) = if inp.pagefile_bytes < 4 * GB && !vm_auto {
             (
                 if vm_pending {
                     "虚拟内存新配置已保存，重启电脑后生效".into()
                 } else {
-                    "当前虚拟内存已手动调整（可随时一键恢复系统自动管理）".into()
+                    "当前虚拟内存已手动调整（可随时切换方案或恢复默认）".into()
                 },
                 vec![
-                    "如需切回 Windows 默认托管，直接点击上方「恢复系统自动管理」并重启即可".into(),
+                    "如需切换分担盘或切回 Windows 自动管理，直接点选上方对应方案并重启即可".into(),
                     "也可点击下方按钮打开系统「性能选项 → 高级 → 虚拟内存」复核当前分区设置".into(),
                 ],
             )
@@ -1496,13 +1523,25 @@ fn build_actions(inp: &ActionInputs<'_>) -> Vec<DiagnoseAction> {
             )
         };
         let why = if vm_pending {
+            if inp.pagefile_bytes == 0 && !active_non_c_drives.is_empty() {
+                format!(
+                    "当前生效：{} 盘（C 盘 0 B）；新方案已写入注册表，请点开始菜单「重启」（勿选关机）立即生效。",
+                    active_non_c_drives.join(" / ")
+                )
+            } else {
+                format!(
+                    "当前 C:\\pagefile.sys 占 {}，新方案已写入注册表，请点击开始菜单「重启」（勿选关机）立即生效。",
+                    fmt_size(inp.pagefile_bytes)
+                )
+            }
+        } else if inp.pagefile_bytes == 0 && !vm_auto && !active_non_c_drives.is_empty() {
             format!(
-                "当前 C:\\pagefile.sys 占 {}，新配置已写入注册表，请点击开始菜单「重启」（勿选关机）立即生效。",
-                fmt_size(inp.pagefile_bytes)
+                "虚拟内存已迁离 C 盘，当前由 {} 盘承载（C:\\pagefile.sys 占 0 B）；可随时在下方切换分担盘或恢复系统自动管理。",
+                active_non_c_drives.join(" / ")
             )
         } else if inp.pagefile_bytes < 4 * GB && !vm_auto {
             format!(
-                "当前 C:\\pagefile.sys 仅占 {}，处于手动配置模式；如需还原默认策略，可随时点击上方「恢复系统自动管理」。",
+                "当前 C:\\pagefile.sys 仅占 {}，处于自定义方案；可随时在下方切换模式或恢复系统自动管理。",
                 fmt_size(inp.pagefile_bytes)
             )
         } else {
@@ -1518,6 +1557,11 @@ fn build_actions(inp: &ActionInputs<'_>) -> Vec<DiagnoseAction> {
                 fmt_size(inp.pagefile_bytes),
                 extra
             )
+        };
+        let estimate_text = if inp.pagefile_bytes == 0 && !active_non_c_drives.is_empty() {
+            format!("C 盘 0 B · 当前由 {} 盘承载", active_non_c_drives.join(" / "))
+        } else {
+            format!("当前占 {}（视负载与内存而定）", fmt_size(inp.pagefile_bytes))
         };
         actions.push(DiagnoseAction {
             id: "act_pagefile".into(),
@@ -1538,7 +1582,7 @@ fn build_actions(inp: &ActionInputs<'_>) -> Vec<DiagnoseAction> {
                 "medium"
             }
             .into(),
-            estimate_text: format!("当前占 {}（视负载与内存而定）", fmt_size(inp.pagefile_bytes)),
+            estimate_text,
             estimate_bytes: inp.pagefile_bytes.saturating_sub(2 * GB),
             why,
             steps,

@@ -351,7 +351,7 @@ export function StartupView() {
           ) : null}
           <LiquidButton variant="glass" size="sm" onClick={load} disabled={loading || busyId !== null}>
             <Icon name="refresh" />
-            {t('刷新', 'Refresh')}
+            {loading ? t('刷新中…', 'Refreshing…') : t('刷新', 'Refresh')}
           </LiquidButton>
         </div>
       </div>
@@ -387,7 +387,7 @@ export function StartupView() {
         </div>
       </div>
 
-      {loading ? (
+      {loading && items.length === 0 ? (
         <div className="empty-glass glass-card">
           <span className="spin" />
           <b>{t('正在检查开机自启软件…', 'Checking startup entries…')}</b>

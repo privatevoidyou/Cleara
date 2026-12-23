@@ -940,6 +940,8 @@ export function locDiagnoseTag(tag: string, en = isEnglish()): string {
 export function locDiagnoseEstimate(est: string, en = isEnglish()): string {
   if (!en || !est) return est;
   if (est === '清临时缓存') return 'Temp & Caches';
+  const movedMatch = est.match(/^C 盘 0 B · 当前由 (.+) 盘承载$/);
+  if (movedMatch) return `C: 0 B · Active on ${movedMatch[1]}`;
   return est
     .replace(/^预计可释放\s*/, 'Est. ')
     .replace(/^预计可释\s*/, 'Est. ')

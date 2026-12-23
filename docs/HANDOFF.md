@@ -1,7 +1,7 @@
 # Cleara 项目接手与运维指南（Handoff）
 
 > 更新日期：2026-12-23  
-> 当前已发版版本：**`v0.7.10`**（已推送 `origin/main` + 标签 `v0.7.10`，并已部署至 Cloudflare Pages `https://cleara-app.pages.dev` 供客户端原地热更新）  
+> 当前已发版版本：**`v0.7.11`**（已推送 `origin/main` + 标签 `v0.7.11`，并已部署至 Cloudflare Pages `https://cleara-app.pages.dev` 供客户端原地热更新）  
 > 配套路线图：[`docs/ROADMAP.md`](./ROADMAP.md) · 发版命令速查：[`docs/DEPLOY_CLOUDFLARE_GITHUB.md`](./DEPLOY_CLOUDFLARE_GITHUB.md) · 一键发版脚本：[`scripts/release.ps1`](../scripts/release.ps1)
 
 这份文档用于任意新会话或新协作者**零上下文直接接手 Cleara 的开发、安全底线、架构不变量、版本演进路线与远端热更发布**。
@@ -46,11 +46,11 @@
 ## 2. 项目架构与关键模块索引
 
 - **工作目录**：`f:\computer_cleaner`
-- **技术栈**：Tauri 2 + Rust (`src-tauri/`) + React 19 + TypeScript + Vite (`src/`)，默认零管理员权限（`asInvoker`），单文件绿色便携版约 **10.9 MB**（`v0.7.10` 移除 `blake3` 与冗余 `windows` 特性并开启 `opt-level = "z"` + LTO + strip，从 13.0 MB 瘦身约 2.2 MB）。
+- **技术栈**：Tauri 2 + Rust (`src-tauri/`) + React 19 + TypeScript + Vite (`src/`)，默认零管理员权限（`asInvoker`），单文件绿色便携版约 **11.3 MB**（含 `http2` + 动态 `system-proxy` + 内嵌赞赏码与完整双语，开启 `opt-level = "z"` + LTO + strip）。
 - **线上三源架构**：
-  - **官网与当前热更主源（Cloudflare Pages）**：`https://cleara-app.pages.dev`（项目名 `cleara-app`，Account ID `9e3a06857bfe06fd9992d9913c809967`）→ **当前线上版本 `v0.7.10`**（`11,459,584` 字节，SHA-256 `ab04f7c80b3dd5eac6e5df26a012ecc59f6b7b5fc563f6bf8f2d1c7407833567`）。
-  - **GitHub 开源主仓**：`https://github.com/privatevoidyou/Cleara`（远程名 `origin`，`main` 与 `v0.7.10` 已同步，中英双语 `README.md` / `README_EN.md` + 赞赏码已上线；注：GitHub Releases 附件因本机无 `gh` / `GITHUB_TOKEN` 仍停留在 `v0.7.0`，可随时补传或于 GitHub 网页端启用已修好的 `scripts/github-release-workflow.yml`）。
-  - **腾讯 CNB 镜像**：`https://cnb.cool/mitumao/Cleara`（远程名 `cnb`；配置 `$env:CNB_TOKEN` 后可由 `scripts/release.ps1 -PublishCnb` 一键同步 CNB 代码、Release 与 `latest.json` `cnbUrl`）。
+  - **官网与当前热更主源（Cloudflare Pages）**：`https://cleara-app.pages.dev`（项目名 `cleara-app`，Account ID `9e3a06857bfe06fd9992d9913c809967`）→ **当前线上版本 `v0.7.11`**（`11,842,048` 字节，SHA-256 `e6a904b18dca4bae95b4f0d53aaff2365b77d9b9c1025218c2cac325b9d2262c`）。
+  - **GitHub 开源主仓**：`https://github.com/privatevoidyou/Cleara`（远程名 `origin`，`main` 与 `v0.7.11` 已同步，中英双语 `README.md` / `README_EN.md` + 赞赏码已上线；注：GitHub Releases 附件因本机无 `gh` / `GITHUB_TOKEN` 仍停留在 `v0.7.0`，可随时补传或于 GitHub 网页端启用已修好的 `scripts/github-release-workflow.yml`）。
+  - **腾讯 CNB 镜像**：`https://cnb.cool/mitumao/Cleara`（远程名 `cnb`，客户端 `v0.7.11` 已原生接入 CNB 三源直连检测；配置 `$env:CNB_TOKEN` 后可由 `scripts/release.ps1 -PublishCnb` 一键同步 CNB 代码、Release 与 `latest.json` `cnbUrl`）。
 
 ### 关键代码与资产索引
 
@@ -69,7 +69,7 @@
 
 ---
 
-## 3. 已完成里程碑速览（`v0.7.2` → `v0.7.10`）
+## 3. 已完成里程碑速览（`v0.7.2` → `v0.7.11`）
 
 - **`v0.7.2` (`c60c538`)**：核心安全承诺对齐（全局默认 `permanent` + 确认窗秒切回收站 + 高影响数据红叹号分层）、内存加速 1A（Private Working Set + 120fps 弹簧差值）、AI 面板 3A（磁吸拖拽折叠 + `Ctrl+J`）。
 - **`v0.7.3` (`6d80902`)**：全代码库 4 路双重自检两批修复（30+ 项前后端/安全/AI CLI 沙箱/官网防 404 修复）。
@@ -83,7 +83,11 @@
   - **无打扰更新提醒**：取消后台 30 分钟轮询；仅在用户打开主界面（启动展示主窗或从托盘点开触发 `main-shown`）且存在新版时，以顶部可关闭轻提示条 + 单次直达 Toast 提醒，不点开主窗绝不打扰；延长跨源竞速宽限窗口至 `4500ms`，彻底解决 GitHub Releases 落后于 Cloudflare 时新版被掩盖的问题。
   - **前端 P0/P1 修复**：稳定 `useI18n().t` 引用彻底消除开机启动页无限 IPC 循环与卸载残留面板重复中止扫描；重写 `localizeData.ts` 对齐全部真实快速/深度/诊断/端口/确认窗条目（修复 `app_steam` 误译、补齐 45+ 深度项与诊断步骤）；修复清理后嵌套 `ageBuckets`（`d365 ⊆ d180 ⊆ d90 ⊆ all`）统计回写与语言切换并发写 `settings.json` 竞态。
   - **后端安全与引擎加固**：`scan_app_residuals` / `clean_app_residuals` 接入严格设置加载、`validate_delete_mode`、服务端快照绑定、单文件 `FileIdentity` 防 TOCTOU 与活跃同名软件校验；收紧 `chat/safety.rs` 聊天缓存段作用域与 `\nt_qq\` 通配、移除 Codex/Claude 重试时重新放开 MCP、封堵 `<untrusted_disk_snapshot>` 注入；锁定热更新 `install_kind`/`file_name`、修复预发布版号比较与 `IFileOperation` 整批误判 `RecycleLimit`、阻止离线 U 盘 `.lnk` 误判失效启动项；移除官网赞赏码。
-  - **体积极致瘦身与 CI 修复**：移除 `blake3` 及未用 `windows` 特性并启用 `opt-level = "z"` + `lto = true` + `strip = true`，单文件便携包降至 **10.9 MB**；修复 `scripts/github-release-workflow.yml` 致命语法与发版/CNB 脚本隐患（**105 Rust tests passed, 0 failed, 1 ignored, 0 compiler warnings**）。
+  - **体积极致瘦身与 CI 修复**：移除 `blake3` 及未用 `windows` 特性并启用 `opt-level = "z"` + `lto = true` + `strip = true`，单文件便携包降至 **10.9 MB**；修复 `scripts/github-release-workflow.yml` 致命语法与发版/CNB 脚本隐患。
+- **`v0.7.11`**：实机验收交互与无代理热更专项打磨版——
+  - **无代理更新可靠性升级**：为 `reqwest` 开启 `system-proxy` + `http2` 并改为按需新建客户端（运行中开关系统代理免重启生效）；更新检测升级为 **GitHub + Cloudflare Pages + 腾讯 CNB 直连**三源 `JoinSet` 并发，绝不再因旧源提前返回而漏掉新版本，且失败源完整写入 `cleara.log`。
+  - **C 盘虚拟内存迁移交互重构**：将原固定黑/白样式按钮重构为实时高亮的三选一状态卡片（当前已选方案立即点亮并显示 `✓ 当前生效` / `✓ 已写入 · 重启生效`，仅被点击按钮显示 `写入中…`，防止重复点击写入）；记忆当前已配置分区并标绿点，同时清晰展示「当前生效」与「重启后生效」并消除目标盘分页文件误报为“历史废弃”的问题。
+  - **开机启动平滑刷新**：手动刷新时原地保留列表、仅刷新按钮显示 `刷新中…`，彻底杜绝列表闪动（**105 Rust tests passed, 0 failed, 1 ignored, 0 compiler warnings**）。
 
 ---
 
@@ -92,8 +96,8 @@
 详细条目同步维护在 [`docs/ROADMAP.md`](./ROADMAP.md)：
 
 1. **近期收尾项（按需随时做）**
-   - **GitHub 门面实机截图**：用户热更 `v0.7.10` 验收中英双语与无打扰更新体验后，可挑 1～2 张实机截图放进 `docs/assets/` 并嵌入 `README.md` / `README_EN.md` 顶部增强第一印象。
-   - **GitHub Releases 附件补齐（可选）**：如设置 `$env:GITHUB_TOKEN`，执行 `scripts/release.ps1 -Version 0.7.10 -SkipChecks -SkipBuild -PublishGitHub` 即可一键补传 GitHub Release 便携包与 `SHA256SUMS.txt`；或将已修好的 `scripts/github-release-workflow.yml` 粘贴到 GitHub 网页端 `.github/workflows/release.yml` 实现后续打标签自动发版。
+   - **GitHub 门面实机截图**：用户热更 `v0.7.11` 验收交互与无打扰更新体验后，可挑 1～2 张实机截图放进 `docs/assets/` 并嵌入 `README.md` / `README_EN.md` 顶部增强第一印象。
+   - **GitHub / CNB Releases 附件补齐（强烈建议，保障国内零代理 100% 畅通）**：如设置 `$env:CNB_TOKEN` / `$env:GITHUB_TOKEN`，执行 `scripts/release.ps1 -Version 0.7.11 -SkipChecks -SkipBuild -PublishCnb -PublishGitHub` 即可一键三源对齐；或在 GitHub 网页端启用已修好的 `scripts/github-release-workflow.yml` 实现后续打标签自动发版。
 2. **开源代码签名（SignPath.io）— `v0.8.0` 宣发前核心里程碑**
    - Cleara 已具备 MIT 开源协议、清晰双语文档、可复现的 `scripts/github-release-workflow.yml` 模板与完整单测体系，已满足 SignPath Foundation 免费开源签名申请基础条件。
    - 接入前需在 GitHub 网页端（或使用含 `workflow` scope 的 Token）启用正式 GitHub Actions 构建流，将 SignPath 签名步骤接入 Release 流水线，彻底解决 Windows SmartScreen 蓝色提示墙。
@@ -129,4 +133,4 @@ powershell -ExecutionPolicy Bypass -File scripts/release.ps1 -Version 0.8.0 -Ski
 
 新窗口里直接发这一句即可无缝接力：
 
-> 请先阅读 `docs/HANDOFF.md` 和 `docs/ROADMAP.md` 接手上下文。当前已发布并上线 `v0.7.10`（全栈自检止血 + 仅点开主界面无打扰更新提醒 + 便携包瘦身至 10.9 MB），接下来我们推进 **SignPath.io 开源代码签名接入** 与 **`v0.8.0` 规划/原型设计**。
+> 请先阅读 `docs/HANDOFF.md` 和 `docs/ROADMAP.md` 接手上下文。当前已发布并上线 `v0.7.11`（三源动态代理更新 + 虚拟内存迁移交互重构 + 开机启动零闪动），接下来我们推进 **SignPath.io 开源代码签名接入** 与 **`v0.8.0` 规划/原型设计**。
