@@ -19,7 +19,7 @@ pub use config::{
 };
 pub(crate) use pe_icon::{extract_icon_spec_data_url, pe_display_name_cached};
 pub use process::scan_booster;
-pub use tray_icon::render_tray_ram_icon_rgba;
+pub use tray_icon::{render_tray_ram_icon_rgba, render_tray_ram_icon_rgba_styled};
 
 #[cfg(test)]
 use actions::collect_trim_exempt_pids;

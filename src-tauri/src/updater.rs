@@ -1439,35 +1439,35 @@ mod tests {
             "https://cleara-app.pages.dev"
         );
         let gh = serde_json::json!({
-            "tag_name": "v0.8.0",
+            "tag_name": "v99.0.0",
             "body": "全新深度清理与自动更新",
             "published_at": "2026-12-22T00:00:00Z",
-            "html_url": "https://github.com/privatevoidyou/Cleara/releases/tag/v0.8.0",
+            "html_url": "https://github.com/privatevoidyou/Cleara/releases/tag/v99.0.0",
             "assets": [
                 {
-                    "name": "Cleara-v0.8.0-windows-x64-portable.exe",
+                    "name": "Cleara-v99.0.0-windows-x64-portable.exe",
                     "size": 12180000,
-                    "browser_download_url": "https://github.com/privatevoidyou/Cleara/releases/download/v0.8.0/Cleara-v0.8.0-windows-x64-portable.exe"
+                    "browser_download_url": "https://github.com/privatevoidyou/Cleara/releases/download/v99.0.0/Cleara-v99.0.0-windows-x64-portable.exe"
                 },
                 {
                     "name": "SHA256SUMS.txt",
                     "size": 110,
-                    "browser_download_url": "https://github.com/privatevoidyou/Cleara/releases/download/v0.8.0/SHA256SUMS.txt"
+                    "browser_download_url": "https://github.com/privatevoidyou/Cleara/releases/download/v99.0.0/SHA256SUMS.txt"
                 }
             ]
         });
         let (res, sha_url) = parse_github_release_json(&gh, "portable").unwrap();
         assert!(res.has_update);
-        assert_eq!(res.latest_version, "0.8.0");
+        assert_eq!(res.latest_version, "99.0.0");
         assert_eq!(res.install_kind, "portable");
         assert!(sha_url.unwrap().ends_with("SHA256SUMS.txt"));
 
         let cf = serde_json::json!({
-            "tag": "v0.8.0",
-            "version": "0.8.0",
+            "tag": "v99.0.0",
+            "version": "99.0.0",
             "publishedAt": "2026-12-22T00:00:00Z",
             "portable": {
-                "file": "Cleara-v0.8.0-windows-x64-portable.exe",
+                "file": "Cleara-v99.0.0-windows-x64-portable.exe",
                 "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "bytes": 12180000
             }
@@ -1505,21 +1505,21 @@ mod tests {
 
         // 同版本优先走国内/Cloudflare 镜像并补齐 GitHub 更新日志
         let mut gh_same = res.clone();
-        gh_same.latest_version = "0.8.0".into();
+        gh_same.latest_version = "99.0.0".into();
         gh_same.notes = "GitHub release notes".into();
         let mut cf_same = cf_res.clone();
-        cf_same.latest_version = "0.8.0".into();
+        cf_same.latest_version = "99.0.0".into();
         cf_same.notes.clear();
         let picked = pick_better_update(gh_same.clone(), cf_same.clone());
         assert!(picked.fallback_used);
         assert_eq!(picked.notes, "GitHub release notes");
 
         // 三源选择：同版本优先 CNB > Cloudflare > GitHub；高版本绝对优先
-        let cnb_parsed = parse_cnb_latest_json(&cf, "v0.8.0", "portable").unwrap();
+        let cnb_parsed = parse_cnb_latest_json(&cf, "v99.0.0", "portable").unwrap();
         assert_eq!(cnb_parsed.source, "cnb");
         assert!(cnb_parsed
             .download_url
-            .starts_with("https://cnb.cool/mitumao/Cleara/-/releases/download/v0.8.0/"));
+            .starts_with("https://cnb.cool/mitumao/Cleara/-/releases/download/v99.0.0/"));
         let best_tie = pick_best_update(vec![gh_same, cf_same, cnb_parsed.clone()]).unwrap();
         assert_eq!(best_tie.source, "cnb");
         assert_eq!(best_tie.notes, "GitHub release notes");

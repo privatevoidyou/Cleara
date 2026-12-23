@@ -34,7 +34,7 @@ import type {
   UpdateProgress,
 } from '../types';
 import { fmtSize } from '../types';
-export const APP_FALLBACK_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.7.12';
+export const APP_FALLBACK_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.8.0';
 
 /** 区分「用户已运行过一键扫描」与「仅启动恢复了持久化 AI 推荐」 */
 export function hasQuickScanResult(scan: ScanResult | null): boolean {
@@ -86,7 +86,7 @@ export interface State {
   deepUnlocked: Record<string, boolean>;
   deepAgeDays: DeepAgeFilter;
   deepDeleteMode: 'recycle' | 'permanent';
-  cleanSource: 'quick' | 'agent' | 'deep';
+  cleanSource: 'quick' | 'agent' | 'deep' | 'unified';
   checked: Record<string, boolean>;
   open: Record<string, boolean>;
   settings: Settings | null;
@@ -153,11 +153,14 @@ export interface State {
   toggleDeepUnlock: (id: string) => void;
   toggleAllDeepVisible: (ids: string[], on: boolean) => void;
   selectDeepSafeOnly: (scopeDrive?: string) => void;
+  selectUnifiedSafeOnly: (scopeDrive?: string) => void;
   selectAgentSafeOnly: () => void;
   clearDeepChecked: () => void;
+  clearUnifiedChecked: () => void;
   setDeepAgeDays: (days: DeepAgeFilter) => void;
   setDeepDeleteMode: (mode: 'recycle' | 'permanent') => void;
   openDeepConfirm: (modeOverride?: 'recycle' | 'permanent') => Promise<void>;
+  openUnifiedConfirm: (modeOverride?: 'recycle' | 'permanent') => Promise<void>;
   setCat: (c: NavSection) => void;
   toggle: (id: string) => void;
   toggleAllInCat: (catId: string, on: boolean) => void;
@@ -206,10 +209,10 @@ export interface State {
 
 export const QUICK_CLEAN_CATS = new Set<string>(['sys', 'app', 'lnk', 'big']);
 export const CLEAN_LIST_CATS = new Set<NavSection>(['sys', 'app', 'lnk', 'agent', 'big']);
-export const TOOL_CATS = new Set<NavSection>(['deep', 'diagnose', 'booster', 'apps', 'startup']);
+export const TOOL_CATS = new Set<NavSection>(['diagnose', 'booster', 'apps', 'startup']);
 
 export function normalizeNavCat(c: NavSection): NavSection {
-  if (c === 'app' || c === 'lnk' || c === 'reg' || c === 'big') return 'sys';
+  if (c === 'app' || c === 'lnk' || c === 'reg' || c === 'big' || c === 'deep') return 'sys';
   return c;
 }
 

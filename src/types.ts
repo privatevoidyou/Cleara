@@ -274,7 +274,7 @@ export interface Settings {
   language?: LanguagePref;
   minimizeToTray?: boolean;
   trayRamIcon?: boolean;
-  boosterHotkeyEnabled?: boolean;
+  trayDoubleClick?: 'quick_trim' | 'open_main' | 'disabled';
   updateMirrorUrl?: string;
   autoCheckUpdates?: boolean;
   lastUpdateCheckAt?: number;

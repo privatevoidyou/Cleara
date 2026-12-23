@@ -51,8 +51,8 @@ Every Windows user knows the frustration of seeing a red `C:` drive and facing t
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>🧹 Quick Clean & Full-Drive Deep Clean</h3>
-      <p>3-second quick clean for temp files and browser caches, plus full-drive scanning across <code>C/D/E/F</code> covering browsers, messaging apps (WeChat, QQ, Discord, Slack, Teams), creative suites (CapCut, Adobe, OBS), launchers (Steam, Epic, Battle.net), GPU driver unpacks, duplicate installers, mobile backups, and auto-discovered Electron caches — with <b>90 / 180 / 365-day</b> age filters.</p>
+      <h3>🧹 Unified Progressive Disk Clean</h3>
+      <p>One scan does it all: everyday temp files & browser caches appear in 2 seconds while full-drive scanning seamlessly fills in <code>C/D/E/F</code> caches for messaging apps (WeChat, QQ, Discord, Slack, Teams), creative suites (CapCut, Adobe, OBS), launchers, GPU driver unpacks, duplicate installers & phone backups — deduplicated with <b>90 / 180 / 365-day</b> filters.</p>
     </td>
     <td width="50%" valign="top">
       <h3>🤖 Optional Read-Only AI Advisor</h3>
@@ -61,8 +61,8 @@ Every Windows user knows the frustration of seeing a red `C:` drive and facing t
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>⚡ Live RAM% Tray & Instant Port Killer</h3>
-      <p>Displays live RAM% right on the taskbar tray icon; summon the frosted popover anytime via click or <code>Ctrl+Alt+M</code>. Matches Task Manager RAM usage, trims idle memory <b>without closing active apps or interrupting audio</b>, and lets you type a port like <code>3000</code> or <code>5173</code> to kill stuck dev servers instantly.</p>
+      <h3>⚡ Live RAM% Tray · Double-Click Trim & Port Killer</h3>
+      <p>Displays live RAM% right on the taskbar tray icon; single-click opens the frosted popover, and double-click trims background RAM instantly (customizable in Settings to open the main window or turn off). Matches Task Manager stats, <b>never closes active apps or audio</b>, and kills stuck dev ports like <code>3000</code> or <code>5173</code> in seconds.</p>
     </td>
     <td width="50%" valign="top">
       <h3>📦 Safe Uninstaller & Residual Cleaner</h3>

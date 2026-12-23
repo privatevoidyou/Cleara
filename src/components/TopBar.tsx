@@ -1,6 +1,7 @@
 import { useShallow } from 'zustand/react/shallow';
 import { api } from '../api';
 import { useCountUp } from '../hooks';
+import { computeUnifiedSummary } from '../lib/cleanHub';
 import { useI18n } from '../lib/i18n';
 import { hasQuickScanResult, itemCleanedMb, LOCKED_CATS, QUICK_CLEAN_CATS, useStore } from '../state/store';
 import { fmtBytes, fmtSize } from '../types';
@@ -11,7 +12,13 @@ export function TopBar() {
   const {
     cat,
     scan,
+    deepScan,
+    deepScanning,
+    deepProgress,
     checked,
+    deepChecked,
+    deepUnlocked,
+    deepAgeDays,
     progress,
     scanning,
     planning,
@@ -33,7 +40,13 @@ export function TopBar() {
     useShallow((s) => ({
       cat: s.cat,
       scan: s.scan,
+      deepScan: s.deepScan,
+      deepScanning: s.deepScanning,
+      deepProgress: s.deepProgress,
       checked: s.checked,
+      deepChecked: s.deepChecked,
+      deepUnlocked: s.deepUnlocked,
+      deepAgeDays: s.deepAgeDays,
       progress: s.progress,
       scanning: s.scanning,
       planning: s.planning,
@@ -60,21 +73,64 @@ export function TopBar() {
         isAgentView ? c.id === 'agent' : QUICK_CLEAN_CATS.has(c.id) && !LOCKED_CATS.has(c.id),
       )
     : [];
-  const allEditable = scopeCats.flatMap((c) => c.items).filter((i) => !i.pending);
-  const checkedItems = allEditable.filter((i) => checked[i.id]);
-  const scopeTotalMb = allEditable.reduce((s, i) => s + i.mb, 0);
-  const hasAnyJunk = allEditable.length > 0;
-  const hasDefaultItem = !isAgentView && allEditable.some((i) => i.defaultOn);
+  const allAgentEditable = scopeCats.flatMap((c) => c.items).filter((i) => !i.pending);
+  const agentCheckedItems = allAgentEditable.filter((i) => checked[i.id]);
+
+  const unified = computeUnifiedSummary({
+    scan,
+    deepScan,
+    checked,
+    deepChecked,
+    deepUnlocked,
+    deepAgeDays,
+  });
 
   const doneSet = cleaning ? new Set(cleanDoneIds) : null;
-  const rawSelMb = checkedItems.reduce((s, i) => {
+  const quickLiveSelMb = (isAgentView ? agentCheckedItems : unified.selectedQuickItems).reduce((s, i) => {
     if (!doneSet) return s + i.mb;
     return s + Math.max(0, i.mb - itemCleanedMb(i, doneSet, cleanItemStats[i.id]));
   }, 0);
+  const deepLiveSelMb = isAgentView
+    ? 0
+    : unified.selectedDeepItems.reduce((s, it) => {
+        const effMb =
+          (it.kind === 'chat_media' || it.kind === 'ai_data') && it.ageBuckets
+            ? (deepAgeDays === 90
+                ? it.ageBuckets.d90Bytes
+                : deepAgeDays === 180
+                  ? it.ageBuckets.d180Bytes
+                  : deepAgeDays === 365
+                    ? it.ageBuckets.d365Bytes
+                    : it.ageBuckets.allBytes) / 1_048_576
+            : it.mb;
+        if (!doneSet) return s + effMb;
+        const stat = cleanItemStats[it.id];
+        const doneMb = doneSet.has(it.id)
+          ? effMb
+          : stat
+            ? Math.min(effMb, stat.freedBytes / 1_048_576)
+            : 0;
+        return s + Math.max(0, effMb - doneMb);
+      }, 0);
 
-  const bigSelCount = checkedItems.filter((i) => i.cat === 'big').length;
-  const count = checkedItems.length;
-  const isIdle = isAgentView ? !scan && !scanning : !hasQuickScanResult(scan) && !scanning;
+  const rawSelMb = quickLiveSelMb + deepLiveSelMb;
+  const totalEditableCount = isAgentView
+    ? allAgentEditable.length
+    : unified.quickItems.length + (deepScan ? deepScan.items.filter((i) => !i.readOnly).length : 0);
+  const scopeTotalMb = isAgentView
+    ? allAgentEditable.reduce((s, i) => s + i.mb, 0)
+    : unified.totalCleanableMb;
+  const hasAnyJunk = totalEditableCount > 0;
+  const hasDefaultItem = !isAgentView && unified.safeSelectableCount > 0;
+
+  const bigSelCount = isAgentView
+    ? agentCheckedItems.filter((i) => i.cat === 'big').length
+    : unified.selectedQuickItems.filter((i) => i.cat === 'big').length +
+      unified.selectedDeepItems.filter((i) => i.kind === 'big_file').length;
+  const count = isAgentView ? agentCheckedItems.length : unified.selectedCount;
+  const isIdle = isAgentView
+    ? !scan && !scanning
+    : !hasQuickScanResult(scan) && !deepScan && !scanning && !deepScanning;
   const isCleanDone = !isIdle && !scanning && !cleaning && !!lastClean && count === 0;
 
   const shownMb = useCountUp(isIdle || scanning ? 0 : rawSelMb, cleaning ? 180 : 300);
@@ -87,7 +143,7 @@ export function TopBar() {
       : Math.round(clampedMb).toString();
   const permanent = (settings?.deleteMode ?? 'permanent') === 'permanent';
 
-  const busy = scanning || planning || cleaning;
+  const busy = scanning || planning || cleaning || (!isAgentView && deepScanning);
   const hasPlanPct = planning && !!planProgress && planProgress.totalItems > 0;
   const indeterminate =
     (planning && !hasPlanPct) ||
@@ -95,6 +151,8 @@ export function TopBar() {
       (!cleanProgress ||
         cleanProgress.phase === 'elevating' ||
         cleanProgress.totalFiles === 0));
+  const deepPct =
+    deepProgress.total > 0 ? Math.min(100, Math.round((deepProgress.done / deepProgress.total) * 100)) : 12;
   let pct = 0;
   if (cleaning && cleanProgress && cleanProgress.totalFiles > 0) {
     pct = (cleanProgress.doneFiles / cleanProgress.totalFiles) * 100;
@@ -102,14 +160,18 @@ export function TopBar() {
     pct = (planProgress.doneItems / planProgress.totalItems) * 100;
   } else if (scanning) {
     pct = progress.total > 0 ? (progress.done / progress.total) * 100 : 12;
+  } else if (!isAgentView && deepScanning) {
+    pct = deepPct;
   }
 
   let kicker = isAgentView
     ? t('AI 推荐可释放空间', 'AI-Suggested Space')
-    : t('可安全释放空间', 'Reclaimable Space');
+    : deepScanning
+      ? t('常规垃圾已就绪 · 正在全盘深挖…', 'Quick Junk Ready · Deep Scanning…')
+      : t('已选可释放空间', 'Selected to Free');
   let kickerCls = 'hero-kicker';
   if (isIdle) kicker = t('准备就绪', 'Ready');
-  else if (scanning) kicker = t('正在全面扫描…', 'Scanning…');
+  else if (scanning) kicker = t('第 1 阶段 · 快速扫描中…', 'Phase 1 · Quick Scanning…');
   else if (planning) kicker = t('正在核对清理项…', 'Verifying items…');
   else if (cleaning) {
     kicker =
@@ -148,8 +210,8 @@ export function TopBar() {
           <div className="hero-sub">
             {isIdle ? (
               t(
-                '3 秒快扫临时文件、回收站与常见网页缓存；跨盘清理微信/QQ 聊天记录与大文件请点左侧「深度清理」',
-                '3-second scan for temp files, Recycle Bin, and browser caches; use Deep Clean for full-drive apps & large files.',
+                '点一次扫描：前 2 秒先出常规垃圾可立即清理，随后后台自动补全 C/D/E/F 全盘微信/QQ、旧安装包与大缓存',
+                'One scan: quick caches appear in 2 seconds while full-drive chat media, installers & large caches load seamlessly below.',
               )
             ) : scanning ? (
               <>
@@ -268,22 +330,25 @@ export function TopBar() {
                 ) : null}
                 {count > 0
                   ? t(
-                      `已勾选 ${count} 项（本页共 ${allEditable.length} 项 · ${fmtSize(scopeTotalMb)}）`,
-                      `${count} of ${allEditable.length} selected (${fmtSize(scopeTotalMb)} total)`,
+                      `已勾选 ${count} 项（全盘共 ${totalEditableCount} 项 · ${fmtSize(scopeTotalMb)}）`,
+                      `${count} of ${totalEditableCount} selected (${fmtSize(scopeTotalMb)} total)`,
                     )
                   : hasAnyJunk
                     ? isAgentView
                       ? t(
-                          `共 ${allEditable.length} 条 AI 建议（合计 ${fmtSize(scopeTotalMb)}），勾选需要清理的项目`,
-                          `${allEditable.length} AI suggestions (${fmtSize(scopeTotalMb)}) — select items to clean`,
+                          `共 ${totalEditableCount} 条 AI 建议（合计 ${fmtSize(scopeTotalMb)}），勾选需要清理的项目`,
+                          `${totalEditableCount} AI suggestions (${fmtSize(scopeTotalMb)}) — select items to clean`,
                         )
                       : t(
-                          `共发现 ${fmtSize(scopeTotalMb)}，勾选需要清理的项目`,
-                          `Found ${fmtSize(scopeTotalMb)} — select items to clean`,
+                          `全盘共发现 ${fmtSize(scopeTotalMb)}，勾选需要清理的项目`,
+                          `Found ${fmtSize(scopeTotalMb)} across drives — select items to clean`,
                         )
                     : isAgentView
                       ? t('当前暂无 AI 推荐项', 'No AI suggestions yet')
                       : t('未发现需要清理的垃圾文件', 'No junk files found')}
+                {!isAgentView && deepScanning
+                  ? t(` · 全盘深挖 ${deepPct}%`, ` · Deep scan ${deepPct}%`)
+                  : ''}
                 {bigSelCount > 0 ? t(` · 含 ${bigSelCount} 个大文件`, ` · ${bigSelCount} large files`) : ''}
                 {count > 0
                   ? ` · ${permanent ? t('直接清理释放空间', 'Permanent delete') : t('移入回收站', 'Move to Recycle Bin')}`
@@ -314,7 +379,7 @@ export function TopBar() {
               {t('恢复默认', 'Defaults')}
             </LiquidButton>
           ) : null}
-          {!isAgentView && !showScanAsPrimary && !scanning && !cleaning && !planning ? (
+          {!isAgentView && !showScanAsPrimary && !scanning && !deepScanning && !cleaning && !planning ? (
             <LiquidButton variant="glass" size="md" onClick={() => startScan()}>
               {t('重新扫描', 'Rescan')}
             </LiquidButton>
@@ -325,7 +390,7 @@ export function TopBar() {
             </LiquidButton>
           ) : showScanAsPrimary ? (
             <LiquidButton variant="primary" size="md" sheen onClick={() => startScan()}>
-              {isIdle ? t('开始扫描', 'Start Scan') : t('重新扫描', 'Rescan')}
+              {isIdle ? t('开始全盘扫描', 'Start Full Scan') : t('重新扫描', 'Rescan')}
             </LiquidButton>
           ) : (
             <LiquidButton
@@ -339,9 +404,7 @@ export function TopBar() {
                 ? t('核对中…', 'Verifying…')
                 : cleaning
                   ? t('清理中…', 'Cleaning…')
-                  : isAgentView
-                    ? t('清理所选', 'Clean Selected')
-                    : t('一键清理', 'Clean Now')}
+                  : t('清理所选', 'Clean Selected')}
             </LiquidButton>
           )}
         </div>

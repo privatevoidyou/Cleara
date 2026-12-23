@@ -38,134 +38,15 @@ static TRAY_READY: AtomicBool = AtomicBool::new(false);
 static JUST_UPDATED: AtomicBool = AtomicBool::new(false);
 static LAST_BOOSTER_SHOW_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_BOOSTER_HIDE_MS: AtomicU64 = AtomicU64::new(0);
-static HOTKEY_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+static TRAY_CLICK_SEQ: AtomicU64 = AtomicU64::new(0);
+static LAST_TRAY_DBLCLICK_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_TRAY_ICON_STATE: AtomicU32 = AtomicU32::new(u32::MAX);
 
-const WM_HOTKEY: u32 = 0x0312;
-const WM_QUIT: u32 = 0x0012;
-const WM_APP_HOTKEY_ENABLE: u32 = 0x8001;
-const WM_APP_HOTKEY_DISABLE: u32 = 0x8002;
-const HOTKEY_ID_BOOSTER: i32 = 0x434C;
-
-#[repr(C)]
-struct WinPoint {
-    x: i32,
-    y: i32,
-}
-
-#[repr(C)]
-struct WinMsg {
-    hwnd: *mut std::ffi::c_void,
-    message: u32,
-    w_param: usize,
-    l_param: isize,
-    time: u32,
-    pt: WinPoint,
-}
-
-#[link(name = "user32")]
-extern "system" {
-    fn RegisterHotKey(h_wnd: *mut std::ffi::c_void, id: i32, fs_modifiers: u32, vk: u32) -> i32;
-    fn UnregisterHotKey(h_wnd: *mut std::ffi::c_void, id: i32) -> i32;
-    fn GetMessageW(
-        lp_msg: *mut WinMsg,
-        h_wnd: *mut std::ffi::c_void,
-        w_msg_filter_min: u32,
-        w_msg_filter_max: u32,
-    ) -> i32;
-    fn PeekMessageW(
-        lp_msg: *mut WinMsg,
-        h_wnd: *mut std::ffi::c_void,
-        w_msg_filter_min: u32,
-        w_msg_filter_max: u32,
-        w_remove_msg: u32,
-    ) -> i32;
-    fn PostThreadMessageW(id_thread: u32, msg: u32, w_param: usize, l_param: isize) -> i32;
-}
-
-#[link(name = "kernel32")]
-extern "system" {
-    fn GetCurrentThreadId() -> u32;
-}
-
-/// 启动原生 Win32 全局热键监听线程（Ctrl+Alt+M 秒开/收起托盘内存与端口小窗），零第三方依赖
-fn start_booster_hotkey_listener(app: tauri::AppHandle, initial_enabled: bool) {
-    const MOD_ALT: u32 = 0x0001;
-    const MOD_CONTROL: u32 = 0x0002;
-    const MOD_NOREPEAT: u32 = 0x4000;
-    const VK_M: u32 = 0x4D;
-
-    std::thread::spawn(move || unsafe {
-        let mut msg: WinMsg = std::mem::zeroed();
-        // 先建立线程消息队列，再发布 thread_id 供主线程动态开关热键
-        let _ = PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, 0);
-        let tid = GetCurrentThreadId();
-        HOTKEY_THREAD_ID.store(tid, Ordering::Release);
-
-        let mut registered = false;
-        let register_now = |reg: &mut bool| {
-            if *reg {
-                return;
-            }
-            if RegisterHotKey(
-                std::ptr::null_mut(),
-                HOTKEY_ID_BOOSTER,
-                MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
-                VK_M,
-            ) != 0
-            {
-                *reg = true;
-                logger::info("global hotkey Ctrl+Alt+M registered");
-            } else {
-                logger::warn("global hotkey Ctrl+Alt+M unavailable (already claimed by another app)");
-            }
-        };
-        let unregister_now = |reg: &mut bool| {
-            if *reg {
-                let _ = UnregisterHotKey(std::ptr::null_mut(), HOTKEY_ID_BOOSTER);
-                *reg = false;
-            }
-        };
-
-        if initial_enabled {
-            register_now(&mut registered);
-        }
-
-        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-            match msg.message {
-                WM_HOTKEY if msg.w_param == HOTKEY_ID_BOOSTER as usize => {
-                    toggle_booster_at(&app, None);
-                }
-                WM_APP_HOTKEY_ENABLE => register_now(&mut registered),
-                WM_APP_HOTKEY_DISABLE => unregister_now(&mut registered),
-                _ => {}
-            }
-        }
-        unregister_now(&mut registered);
-        HOTKEY_THREAD_ID.store(0, Ordering::Release);
-    });
-}
-
-fn sync_booster_hotkey(enabled: bool) {
-    let tid = HOTKEY_THREAD_ID.load(Ordering::Acquire);
-    if tid != 0 {
-        let msg = if enabled {
-            WM_APP_HOTKEY_ENABLE
-        } else {
-            WM_APP_HOTKEY_DISABLE
-        };
-        unsafe {
-            let _ = PostThreadMessageW(tid, msg, 0, 0);
-        }
-    }
-}
-
-fn stop_booster_hotkey() {
-    let tid = HOTKEY_THREAD_ID.load(Ordering::Acquire);
-    if tid != 0 {
-        unsafe {
-            let _ = PostThreadMessageW(tid, WM_QUIT, 0, 0);
-        }
+fn normalize_tray_double_click(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "open_main" => "open_main".into(),
+        "disabled" | "none" | "off" => "disabled".into(),
+        _ => "quick_trim".into(),
     }
 }
 
@@ -741,10 +622,10 @@ fn save_settings(
     }
     s.custom_rules = cleaned_rules;
     s.language = util::normalize_language(&s.language);
+    s.tray_double_click = normalize_tray_double_click(&s.tray_double_click);
     let saved = settings::merge_and_save_from_ui(s)?;
     let _ = app.emit("theme-changed", &saved.theme);
     let _ = app.emit("language-changed", &saved.language);
-    sync_booster_hotkey(saved.booster_hotkey_enabled);
     refresh_tray_locale(&app, &saved.language);
     // 保护配置变更后立即作废尚未执行的预览快照
     lock_or_recover(&state.frozen_plans).clear();
@@ -1513,22 +1394,33 @@ fn get_language() -> String {
     settings::load().language
 }
 
-fn tray_tooltip_text(mem_pct: u32, is_en: bool, hotkey_enabled: bool) -> String {
+fn tray_tooltip_text(mem_pct: u32, is_en: bool, dbl_action: &str) -> String {
     if is_en {
-        if hotkey_enabled {
-            format!("Cleara · RAM {}% (Click or Ctrl+Alt+M: Booster)", mem_pct)
-        } else {
-            format!("Cleara · RAM {}% (Left-click: Booster, Right-click: Menu)", mem_pct)
+        match dbl_action {
+            "open_main" => format!("Cleara · RAM {}% (Click: Booster · Double-click: Open App)", mem_pct),
+            "disabled" => format!("Cleara · RAM {}% (Click: Booster · Right-click: Menu)", mem_pct),
+            _ => format!("Cleara · RAM {}% (Click: Booster · Double-click: Trim RAM)", mem_pct),
         }
-    } else if hotkey_enabled {
-        format!("Cleara · 内存 {}%（左键或 Ctrl+Alt+M 秒开加速）", mem_pct)
     } else {
-        format!("Cleara · 内存 {}%（左键打开加速，右键菜单）", mem_pct)
+        match dbl_action {
+            "open_main" => format!("Cleara · 内存 {}%（单击加速小窗 · 双击打开主窗）", mem_pct),
+            "disabled" => format!("Cleara · 内存 {}%（左键加速小窗 · 右键菜单）", mem_pct),
+            _ => format!("Cleara · 内存 {}%（单击加速小窗 · 双击整理内存）", mem_pct),
+        }
     }
 }
 
 /// 同步托盘悬停提示与动态内存% 图标（仅当状态变化时重绘图标，几乎零 CPU 开销）
 fn apply_tray_visual(app: &tauri::AppHandle, mem_pct: u32, custom_tooltip: Option<String>) {
+    apply_tray_visual_with_flash(app, mem_pct, custom_tooltip, false);
+}
+
+fn apply_tray_visual_with_flash(
+    app: &tauri::AppHandle,
+    mem_pct: u32,
+    custom_tooltip: Option<String>,
+    flash_ok: bool,
+) {
     if !TRAY_READY.load(Ordering::Relaxed) {
         return;
     }
@@ -1537,23 +1429,75 @@ fn apply_tray_visual(app: &tauri::AppHandle, mem_pct: u32, custom_tooltip: Optio
     };
     let st = settings::load();
     let is_en = util::is_english_ui(&st.language);
-    let tip = custom_tooltip.unwrap_or_else(|| tray_tooltip_text(mem_pct, is_en, st.booster_hotkey_enabled));
+    let dbl = normalize_tray_double_click(&st.tray_double_click);
+    let tip = custom_tooltip.unwrap_or_else(|| tray_tooltip_text(mem_pct, is_en, &dbl));
     let _ = tray.set_tooltip(Some(tip));
 
     let desired_state = if st.tray_ram_icon {
-        mem_pct.min(100)
+        mem_pct.min(100) + if flash_ok { 200 } else { 0 }
     } else {
         1000
     };
     let prev = LAST_TRAY_ICON_STATE.swap(desired_state, Ordering::Relaxed);
     if prev != desired_state {
         if st.tray_ram_icon {
-            let rgba = booster::render_tray_ram_icon_rgba(mem_pct);
+            let rgba = booster::render_tray_ram_icon_rgba_styled(mem_pct, flash_ok);
             let _ = tray.set_icon(Some(tauri::image::Image::new_owned(rgba, 32, 32)));
         } else if let Some(icon) = app.default_window_icon().cloned() {
             let _ = tray.set_icon(Some(icon));
         }
     }
+}
+
+/// 托盘双击 / 右键菜单共用的无损后台内存整理（绝不关闭软件、不弹窗口，托盘图标翠绿闪光反馈）
+fn trigger_tray_quick_trim(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    let Some(lock) = app.try_state::<AppState>().map(|s| Arc::clone(&s.booster_lock)) else {
+        return;
+    };
+    let Ok(guard) = lock.try_lock_owned() else {
+        return;
+    };
+    let h = app.clone();
+    let before_pct = booster::mem_status().percent;
+    apply_tray_visual_with_flash(&h, before_pct, None, true);
+    tauri::async_runtime::spawn(async move {
+        let _g = guard;
+        if let Ok(rep) = tauri::async_runtime::spawn_blocking(|| {
+            booster::run_boost(Some(vec![]), true, false, false)
+        })
+        .await
+        {
+            let is_en_now = util::is_english_ui(&settings::load().language);
+            let custom_tip = if is_en_now {
+                if rep.before_percent != rep.after_percent {
+                    format!(
+                        "Cleara · RAM {}% → {}% (Trimmed)",
+                        rep.before_percent, rep.after_percent
+                    )
+                } else {
+                    format!("Cleara · RAM {}% (Trimmed)", rep.after_percent)
+                }
+            } else if rep.before_percent != rep.after_percent {
+                format!(
+                    "Cleara · 内存 {}% → {}%（{}）",
+                    rep.before_percent, rep.after_percent, rep.summary
+                )
+            } else {
+                format!("Cleara · 内存 {}%（{}）", rep.after_percent, rep.summary)
+            };
+            apply_tray_visual_with_flash(&h, rep.after_percent, Some(custom_tip), true);
+            let _ = h.emit("booster-changed", ());
+            let settle_app = h.clone();
+            let after_pct = rep.after_percent;
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(1800)).await;
+                apply_tray_visual(&settle_app, after_pct, None);
+            });
+        } else {
+            apply_tray_visual(&h, booster::mem_status().percent, None);
+        }
+    });
 }
 
 fn build_tray_menu(
@@ -1563,14 +1507,14 @@ fn build_tray_menu(
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
     let (lbl_boost, lbl_trim, lbl_main, lbl_quit) = if is_en {
         (
-            "Open Memory Booster (Ctrl+Alt+M)",
+            "Open Memory & Port Booster",
             "Quick Trim Background RAM",
             "Open Cleara",
             "Quit Cleara",
         )
     } else {
         (
-            "打开内存与端口加速 (Ctrl+Alt+M)",
+            "打开内存与端口加速",
             "一键整理后台内存",
             "打开 Cleara 主窗口",
             "退出 Cleara",
@@ -1966,7 +1910,6 @@ fn try_exit_safely(app: &tauri::AppHandle) -> bool {
             c.store(true, Ordering::Relaxed);
         }
     }
-    stop_booster_hotkey();
     app.exit(0);
     true
 }
@@ -2064,8 +2007,8 @@ pub fn run() {
 
             let init_settings = settings::load();
             let init_is_en = util::is_english_ui(&init_settings.language);
-            start_booster_hotkey_listener(app.handle().clone(), init_settings.booster_hotkey_enabled);
-            // 预创建常驻托盘的「内存加速」磨砂悬浮小窗（初始隐藏，点托盘或按 Ctrl+Alt+M 秒弹）
+            let init_dbl = normalize_tray_double_click(&init_settings.tray_double_click);
+            // 预创建常驻托盘的「内存加速」磨砂悬浮小窗（初始隐藏，点托盘秒弹）
             if let Ok(bw) = WebviewWindowBuilder::new(
                 app,
                 "booster",
@@ -2113,44 +2056,10 @@ pub fn run() {
                 let mut tb = TrayIconBuilder::with_id("cleaner-tray")
                     .menu(&menu)
                     .show_menu_on_left_click(false)
-                    .tooltip(tray_tooltip_text(
-                        mem.percent,
-                        init_is_en,
-                        init_settings.booster_hotkey_enabled,
-                    ))
+                    .tooltip(tray_tooltip_text(mem.percent, init_is_en, &init_dbl))
                     .on_menu_event(|app, ev| match ev.id().as_ref() {
                         "tray_booster" => toggle_booster_at(app, None),
-                        "tray_quick_trim" => {
-                            let lock = app
-                                .try_state::<AppState>()
-                                .map(|s| Arc::clone(&s.booster_lock));
-                            if let Some(lock) = lock {
-                                if let Ok(guard) = lock.try_lock_owned() {
-                                    let h = app.clone();
-                                    tauri::async_runtime::spawn(async move {
-                                        let _g = guard;
-                                        if let Ok(rep) = tauri::async_runtime::spawn_blocking(|| {
-                                            booster::run_boost(Some(vec![]), true, false, false)
-                                        })
-                                        .await
-                                        {
-                                            let is_en_now =
-                                                util::is_english_ui(&settings::load().language);
-                                            let custom_tip = if is_en_now {
-                                                format!("Cleara · RAM {}% (Trimmed)", rep.after_percent)
-                                            } else {
-                                                format!(
-                                                    "Cleara · 内存 {}%（{}）",
-                                                    rep.after_percent, rep.summary
-                                                )
-                                            };
-                                            apply_tray_visual(&h, rep.after_percent, Some(custom_tip));
-                                            let _ = h.emit("booster-changed", ());
-                                        }
-                                    });
-                                }
-                            }
-                        }
+                        "tray_quick_trim" => trigger_tray_quick_trim(app),
                         "tray_main" => show_main(app),
                         "tray_quit" => {
                             let _ = try_exit_safely(app);
@@ -2158,17 +2067,61 @@ pub fn run() {
                         _ => {}
                     })
                     .on_tray_icon_event(|tray, ev| {
-                        if let TrayIconEvent::Click {
-                            button: MouseButton::Left,
-                            button_state: MouseButtonState::Up,
-                            position,
-                            ..
-                        } = ev
-                        {
-                            toggle_booster_at(
-                                tray.app_handle(),
-                                Some((position.x.round() as i32, position.y.round() as i32)),
-                            );
+                        let app = tray.app_handle();
+                        match ev {
+                            TrayIconEvent::DoubleClick {
+                                button: MouseButton::Left,
+                                ..
+                            } => {
+                                let action = normalize_tray_double_click(&settings::load().tray_double_click);
+                                if action == "disabled" {
+                                    return;
+                                }
+                                TRAY_CLICK_SEQ.fetch_add(1, Ordering::Relaxed);
+                                LAST_TRAY_DBLCLICK_MS.store(now_millis(), Ordering::Relaxed);
+                                if let Some(bw) = app.get_webview_window("booster") {
+                                    if bw.is_visible().unwrap_or(false) {
+                                        let _ = bw.hide();
+                                        LAST_BOOSTER_HIDE_MS.store(now_millis(), Ordering::Relaxed);
+                                    }
+                                }
+                                if action == "open_main" {
+                                    show_main(app);
+                                } else {
+                                    trigger_tray_quick_trim(app);
+                                }
+                            }
+                            TrayIconEvent::Click {
+                                button: MouseButton::Left,
+                                button_state: MouseButtonState::Up,
+                                position,
+                                ..
+                            } => {
+                                if now_millis().saturating_sub(LAST_TRAY_DBLCLICK_MS.load(Ordering::Relaxed)) < 420 {
+                                    return;
+                                }
+                                let pos = (position.x.round() as i32, position.y.round() as i32);
+                                let action = normalize_tray_double_click(&settings::load().tray_double_click);
+                                let popup_visible = app
+                                    .get_webview_window("booster")
+                                    .and_then(|w| w.is_visible().ok())
+                                    .unwrap_or(false);
+                                if popup_visible || action == "disabled" {
+                                    TRAY_CLICK_SEQ.fetch_add(1, Ordering::Relaxed);
+                                    toggle_booster_at(app, Some(pos));
+                                } else {
+                                    // 开启双击动作时，为单击留出 220ms 判别窗，双击绝不闪出小窗
+                                    let seq = TRAY_CLICK_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+                                    let h = app.clone();
+                                    tauri::async_runtime::spawn(async move {
+                                        tokio::time::sleep(std::time::Duration::from_millis(220)).await;
+                                        if TRAY_CLICK_SEQ.load(Ordering::Relaxed) == seq {
+                                            toggle_booster_at(&h, Some(pos));
+                                        }
+                                    });
+                                }
+                            }
+                            _ => {}
                         }
                     });
                 if init_settings.tray_ram_icon {

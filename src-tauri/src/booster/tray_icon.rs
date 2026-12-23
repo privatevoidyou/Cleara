@@ -73,13 +73,26 @@ fn draw_digit_scaled(
 
 /// 生成 32×32 RGBA 托盘内存占比图标：深石板圆角底 + 细亮描边 + 居中大号数字 + 底部彩色进度条
 pub fn render_tray_ram_icon_rgba(percent: u32) -> Vec<u8> {
+    render_tray_ram_icon_rgba_styled(percent, false)
+}
+
+/// 带整理完成高亮态（`flash_ok = true` 时边框与状态条短暂亮起翠绿色反馈）
+pub fn render_tray_ram_icon_rgba_styled(percent: u32, flash_ok: bool) -> Vec<u8> {
     let pct = percent.min(100);
     let mut buf = vec![0u8; SIZE * SIZE * 4];
 
     let bg: [u8; 4] = [0x17, 0x1B, 0x24, 0xFF];
-    let border: [u8; 4] = [0x46, 0x52, 0x66, 0xFF];
+    let border: [u8; 4] = if flash_ok {
+        [0x22, 0xC5, 0x5E, 0xFF]
+    } else {
+        [0x46, 0x52, 0x66, 0xFF]
+    };
     let track: [u8; 4] = [0x2C, 0x34, 0x45, 0xFF];
-    let accent = ram_load_accent_rgba(pct);
+    let accent = if flash_ok {
+        [0x22, 0xC5, 0x5E, 0xFF]
+    } else {
+        ram_load_accent_rgba(pct)
+    };
     let fg: [u8; 4] = [0xF8, 0xFA, 0xFC, 0xFF];
 
     // 1. 圆角矩形背景（30×30 内嵌于 32×32，四角半径 r=6，深浅任务栏都有清晰轮廓）

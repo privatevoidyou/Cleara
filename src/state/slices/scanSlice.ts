@@ -1,5 +1,6 @@
 import { api } from '../../api';
 import { LOCKED_CATS, recalcScanTotals } from '../../lib/aiSession';
+import { getVisibleQuickItems } from '../../lib/cleanHub';
 import { tx } from '../../lib/i18n';
 import { locDeepItemName } from '../../lib/localizeData';
 import { fmtSize, type DiskInfo, type NavSection, type ScanItem } from '../../types';
@@ -26,8 +27,10 @@ export type ScanSliceActions = Pick<
   | 'toggleDeepUnlock'
   | 'toggleAllDeepVisible'
   | 'selectDeepSafeOnly'
+  | 'selectUnifiedSafeOnly'
   | 'selectAgentSafeOnly'
   | 'clearDeepChecked'
+  | 'clearUnifiedChecked'
   | 'setDeepAgeDays'
   | 'setDeepDeleteMode'
   | 'setCat'
@@ -94,6 +97,10 @@ export function createScanSlice(set: StoreSet, get: StoreGet): ScanSliceActions 
         cat: nextCat,
       });
       void get().refreshDisks();
+      // 方案 A 渐进合一：第 1 阶段 2 秒出常规结果后，立即在同页后台自动衔接第 2 阶段全盘深挖
+      if (!get().deepScanning) {
+        void get().startDeepScan();
+      }
     } catch (e) {
       if (myScanSeq !== rt.scanSeq) return;
       api.log(`scan failed: ${String(e)}`);
@@ -124,9 +131,24 @@ export function createScanSlice(set: StoreSet, get: StoreGet): ScanSliceActions 
           initChecked[it.id] = true;
         }
       }
+      // 同步清理被全盘深度清理平滑接管的重复快速扫描勾选，确保绝不重复统计或重复清理
+      const curScan = get().scan;
+      const nextQuickChecked = { ...get().checked };
+      if (curScan) {
+        const visibleQuickIds = new Set(getVisibleQuickItems(curScan, res).map((x) => x.id));
+        for (const c of curScan.categories) {
+          if (!QUICK_CLEAN_CATS.has(c.id)) continue;
+          for (const it of c.items) {
+            if (!visibleQuickIds.has(it.id)) {
+              delete nextQuickChecked[it.id];
+            }
+          }
+        }
+      }
       set({
         deepScan: res,
         deepScanning: false,
+        checked: nextQuickChecked,
         deepChecked: initChecked,
         deepUnlocked: {},
         deepError: null,
@@ -244,8 +266,70 @@ export function createScanSlice(set: StoreSet, get: StoreGet): ScanSliceActions 
     );
   },
 
+  selectUnifiedSafeOnly(scopeDrive?: string) {
+    const curScan = get().scan;
+    const ds = get().deepScan;
+    const normScope = scopeDrive && scopeDrive !== 'ALL' ? scopeDrive.toUpperCase() : null;
+    const nextQuick = { ...get().checked };
+    let cnt = 0;
+    let totalMb = 0;
+    if (curScan) {
+      const visibleQuick = getVisibleQuickItems(curScan, ds);
+      for (const c of curScan.categories) {
+        if (!QUICK_CLEAN_CATS.has(c.id)) continue;
+        for (const it of c.items) {
+          delete nextQuick[it.id];
+        }
+      }
+      if (!normScope || normScope === 'C:') {
+        for (const it of visibleQuick) {
+          if (it.defaultOn || it.risk === 'safe' || it.risk === 'suggest') {
+            nextQuick[it.id] = true;
+            cnt += 1;
+            totalMb += it.mb;
+          }
+        }
+      }
+    }
+    const nextDeep: Record<string, boolean> = {};
+    if (ds) {
+      for (const it of ds.items) {
+        if (normScope && it.drive.toUpperCase() !== normScope) continue;
+        if (!it.readOnly && it.kind === 'cache' && (it.risk === 'safe' || it.risk === 'suggest')) {
+          nextDeep[it.id] = true;
+          cnt += 1;
+          totalMb += it.mb;
+        }
+      }
+    }
+    set({ checked: nextQuick, deepChecked: nextDeep });
+    const scopeLabel = normScope
+      ? tx(`${normScope.replace(/:$/, '')} 盘`, `Drive ${normScope}`)
+      : tx('全盘', 'All drives');
+    get().toast_(
+      cnt > 0
+        ? tx(
+            `已勾选 ${scopeLabel} ${cnt} 项放心与建议缓存（约 ${fmtSize(totalMb)}，未勾聊天记录与高影响数据）`,
+            `Selected ${cnt} safe/suggested caches on ${scopeLabel} (${fmtSize(totalMb)}; personal data untouched)`,
+          )
+        : tx(`${scopeLabel}当前没有可勾选的纯缓存项`, `No pure caches available on ${scopeLabel}`),
+    );
+  },
+
   clearDeepChecked() {
     set({ deepChecked: {} });
+  },
+
+  clearUnifiedChecked() {
+    const curScan = get().scan;
+    const nextQuick = { ...get().checked };
+    if (curScan) {
+      for (const c of curScan.categories) {
+        if (!QUICK_CLEAN_CATS.has(c.id)) continue;
+        for (const it of c.items) delete nextQuick[it.id];
+      }
+    }
+    set({ checked: nextQuick, deepChecked: {} });
   },
 
   setDeepAgeDays(days) {
@@ -298,20 +382,30 @@ export function createScanSlice(set: StoreSet, get: StoreGet): ScanSliceActions 
 
   resetDefault() {
     const scan = get().scan;
+    const ds = get().deepScan;
     const next = { ...get().checked };
     if (scan) {
+      const visibleIds = new Set(getVisibleQuickItems(scan, ds).map((x) => x.id));
       for (const c of scan.categories) {
         if (!QUICK_CLEAN_CATS.has(c.id)) continue;
         for (const i of c.items) {
-          if (i.defaultOn && !i.pending) next[i.id] = true;
+          if (visibleIds.has(i.id) && i.defaultOn && !i.pending) next[i.id] = true;
           else delete next[i.id];
         }
       }
     }
-    set({ checked: next });
+    const nextDeep: Record<string, boolean> = {};
+    if (ds) {
+      for (const it of ds.items) {
+        if (!it.readOnly && it.kind === 'cache' && it.risk === 'safe') {
+          nextDeep[it.id] = true;
+        }
+      }
+    }
+    set({ checked: next, deepChecked: nextDeep });
     get().toast_(
       tx(
-        '已恢复默认推荐勾选（不影响聊天记录与重要文件）',
+        '已恢复默认放心推荐勾选（不影响聊天记录与重要文件）',
         'Restored default safe selections (chat & personal files untouched)',
       ),
     );

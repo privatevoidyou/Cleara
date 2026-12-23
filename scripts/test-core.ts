@@ -28,12 +28,13 @@ import {
   locScanItemName,
   locStartupHint,
 } from '../src/lib/localizeData.ts';
+import { computeUnifiedSummary, filterQuickItemsForUnified } from '../src/lib/cleanHub.ts';
 import {
   extractWhitelistTargets,
   isHighRiskPath,
   isPathCoveredByWhitelist,
 } from '../src/lib/risk.ts';
-import type { AgentInfo, ChatEntry, Proposal, ScanResult } from '../src/types.ts';
+import type { AgentInfo, ChatEntry, DeepCleanResult, Proposal, ScanResult } from '../src/types.ts';
 
 function run(name: string, fn: () => void) {
   fn();
@@ -278,6 +279,226 @@ run('i18n preference normalization, reactive switch, and backend data localizati
   } finally {
     setActiveLanguagePref(prev);
   }
+});
+
+run('cleanHub deduplicates Quick & Deep results and computes unified totals accurately', () => {
+  const scan: ScanResult = {
+    totalMb: 1800,
+    totalFiles: 50,
+    categories: [
+      {
+        id: 'sys',
+        name: '系统缓存',
+        totalMb: 200,
+        items: [
+          {
+            id: 'sys_temp',
+            cat: 'sys',
+            name: '系统临时文件',
+            path: 'C:\\Users\\demo\\AppData\\Local\\Temp',
+            files: 20,
+            mb: 200,
+            tot: '200 MB',
+            risk: 'safe',
+            reason: 'safe',
+            defaultOn: true,
+          },
+        ],
+      },
+      {
+        id: 'app',
+        name: '应用缓存',
+        totalMb: 600,
+        items: [
+          {
+            id: 'app_wechat_cache',
+            cat: 'app',
+            name: '微信缓存',
+            path: 'D:\\WeChat Files\\wxid_1\\FileStorage\\Cache',
+            files: 10,
+            mb: 400,
+            tot: '400 MB',
+            risk: 'safe',
+            reason: 'safe',
+            defaultOn: true,
+          },
+          {
+            id: 'app_custom_note',
+            cat: 'app',
+            name: '小众笔记缓存',
+            path: 'C:\\Users\\demo\\AppData\\Local\\MyNotes\\Cache',
+            files: 5,
+            mb: 200,
+            tot: '200 MB',
+            risk: 'suggest',
+            reason: 'suggest',
+            defaultOn: false,
+          },
+        ],
+      },
+      {
+        id: 'big',
+        name: '大文件',
+        totalMb: 1000,
+        items: [
+          {
+            id: 'big_iso',
+            cat: 'big',
+            name: 'Win11.iso',
+            path: 'D:\\Downloads\\Win11.iso',
+            files: 1,
+            mb: 1000,
+            tot: '1000 MB',
+            risk: 'caution',
+            reason: 'big',
+            defaultOn: false,
+          },
+        ],
+      },
+    ],
+  };
+
+  const deepScan: DeepCleanResult = {
+    totalMb: 2400,
+    safeMb: 1400,
+    cautionMb: 1000,
+    totalFiles: 35,
+    elapsedMs: 1200,
+    scannedDrives: ['C:', 'D:'],
+    items: [
+      {
+        id: 'deep_wechat_cache_d',
+        group: 'social',
+        appName: '微信',
+        name: '微信运行缓存、更新包与日志',
+        drive: 'D:',
+        path: 'D:\\WeChat Files\\wxid_1\\FileStorage\\Cache',
+        roots: ['D:\\WeChat Files\\wxid_1\\FileStorage\\Cache'],
+        mb: 400,
+        files: 10,
+        tot: '400 MB',
+        risk: 'safe',
+        kind: 'cache',
+        defaultOn: true,
+        readOnly: false,
+        reason: 'safe',
+        impact: 'none',
+      },
+      {
+        id: 'deep_wechat_media_d',
+        group: 'social',
+        appName: '微信',
+        name: '微信聊天图片与视频',
+        drive: 'D:',
+        path: 'D:\\WeChat Files\\wxid_1\\FileStorage\\Video',
+        roots: ['D:\\WeChat Files\\wxid_1\\FileStorage\\Video'],
+        mb: 1000,
+        files: 20,
+        tot: '1000 MB',
+        risk: 'caution',
+        kind: 'chat_media',
+        defaultOn: false,
+        readOnly: false,
+        reason: 'chat',
+        impact: 'media',
+        ageBuckets: {
+          allBytes: 1000 * 1_048_576,
+          allFiles: 20,
+          d90Bytes: 600 * 1_048_576,
+          d90Files: 12,
+          d180Bytes: 400 * 1_048_576,
+          d180Files: 8,
+          d365Bytes: 100 * 1_048_576,
+          d365Files: 2,
+        },
+      },
+      {
+        id: 'deep_wechat_db_d',
+        group: 'social',
+        appName: '微信',
+        name: '微信聊天记录数据库',
+        drive: 'D:',
+        path: 'D:\\WeChat Files\\wxid_1\\Msg',
+        roots: ['D:\\WeChat Files\\wxid_1\\Msg'],
+        mb: 500,
+        files: 5,
+        tot: '500 MB',
+        risk: 'ban',
+        kind: 'chat_db',
+        defaultOn: false,
+        readOnly: true,
+        reason: 'db',
+        impact: 'db',
+      },
+      {
+        id: 'deep_big_iso',
+        group: 'big_files',
+        appName: '大文件',
+        name: 'Win11.iso',
+        drive: 'D:',
+        path: 'D:\\Downloads\\Win11.iso',
+        roots: ['D:\\Downloads\\Win11.iso'],
+        mb: 1000,
+        files: 1,
+        tot: '1000 MB',
+        risk: 'caution',
+        kind: 'big_file',
+        defaultOn: false,
+        readOnly: false,
+        reason: 'big',
+        impact: 'file',
+      },
+    ],
+  };
+
+  // Phase 1 only (before Deep Scan arrives): all Quick items stay visible
+  const phase1Quick = filterQuickItemsForUnified(
+    scan.categories.flatMap((c) => c.items),
+    null,
+  );
+  assert.deepEqual(
+    phase1Quick.map((i) => i.id),
+    ['sys_temp', 'app_wechat_cache', 'app_custom_note', 'big_iso'],
+  );
+
+  // Phase 2 arrived: Quick `big_iso` & overlapping `app_wechat_cache` are deduplicated;
+  // unique `sys_temp` and `app_custom_note` stay visible!
+  const phase2Quick = filterQuickItemsForUnified(
+    scan.categories.flatMap((c) => c.items),
+    deepScan,
+  );
+  assert.deepEqual(
+    phase2Quick.map((i) => i.id),
+    ['sys_temp', 'app_custom_note'],
+  );
+
+  // Unified summary with readOnly chat_db still locked: must NOT count chat_db even if deepChecked has it
+  const summaryLocked = computeUnifiedSummary({
+    scan,
+    deepScan,
+    checked: { sys_temp: true, app_wechat_cache: true },
+    deepChecked: { deep_wechat_cache_d: true, deep_wechat_db_d: true },
+    deepUnlocked: {},
+    deepAgeDays: 90,
+  });
+  // Total cleanable = sys_temp(200) + app_custom_note(200) + deep_wechat_cache(400) + deep_wechat_media_d90(600) + deep_big_iso(1000) = 2400 (chat_db locked)
+  assert.equal(summaryLocked.totalCleanableMb, 2400);
+  // Selected = sys_temp(200) + deep_wechat_cache_d(400) = 600 (app_wechat_cache deduplicated, chat_db locked)
+  assert.equal(summaryLocked.selectedMb, 600);
+  assert.equal(summaryLocked.selectedCount, 2);
+
+  // Select chat_media with 90-day cutoff (600 MB) + unlock chat_db (500 MB) => 600 + 600 + 500 = 1700 MB
+  const summaryUnlocked = computeUnifiedSummary({
+    scan,
+    deepScan,
+    checked: { sys_temp: true },
+    deepChecked: { deep_wechat_cache_d: true, deep_wechat_media_d: true, deep_wechat_db_d: true },
+    deepUnlocked: { deep_wechat_db_d: true },
+    deepAgeDays: 90,
+  });
+  assert.equal(summaryUnlocked.selectedMb, 1700);
+  assert.equal(summaryUnlocked.selectedCount, 4);
+  assert.equal(summaryUnlocked.totalCleanableMb, 2900);
 });
 
 console.log('All core frontend tests passed.');

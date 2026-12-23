@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { api, isTauriRuntime } from '../api';
 import { useI18n } from '../lib/i18n';
+import { computeUnifiedSummary } from '../lib/cleanHub';
 import { applyPointerGlow, prefersReducedMotion, stepSpring, stretchFromVelocity } from '../lib/motion';
 import { itemCleanedMb, useStore } from '../state/store';
 import { fmtSize, type Category, type CleanItemStat, type NavSection } from '../types';
@@ -50,6 +51,11 @@ export function Sidebar() {
   const {
     scan,
     deepScan,
+    deepScanning,
+    checked,
+    deepChecked,
+    deepUnlocked,
+    deepAgeDays,
     cat,
     disks,
     mem,
@@ -63,6 +69,11 @@ export function Sidebar() {
     useShallow((s) => ({
       scan: s.scan,
       deepScan: s.deepScan,
+      deepScanning: s.deepScanning,
+      checked: s.checked,
+      deepChecked: s.deepChecked,
+      deepUnlocked: s.deepUnlocked,
+      deepAgeDays: s.deepAgeDays,
       cat: s.cat,
       disks: s.disks,
       mem: s.mem,
@@ -92,12 +103,24 @@ export function Sidebar() {
   const byId = new Map((scan?.categories ?? []).map((c) => [c.id, c]));
   const doneSet = cleaning ? new Set(cleanDoneIds) : null;
 
-  const deepMeta = deepScan ? compactMb(deepScan.totalCleanableMb) : t('全盘', 'All');
+  const unified = computeUnifiedSummary({
+    scan,
+    deepScan,
+    checked,
+    deepChecked,
+    deepUnlocked,
+    deepAgeDays,
+  });
   const quickMeta = scan ? quickCleanMeta(byId, doneSet, cleanItemStats, isEn) : '';
+  const unifiedMeta =
+    scan || deepScan
+      ? unified.totalCleanableMb > 0
+        ? `${compactMb(unified.totalCleanableMb)}${deepScanning ? '…' : ''}`
+        : quickMeta
+      : t('全盘', 'All');
 
   const cleanGroup: NavEntry[] = [
-    { id: 'sys', name: t('一键清理', 'Quick Clean'), icon: 'sys', meta: quickMeta },
-    { id: 'deep', name: t('深度清理', 'Deep Clean'), icon: 'harddrive', meta: deepMeta },
+    { id: 'sys', name: t('空间清理', 'Disk Clean'), icon: 'sys', meta: unifiedMeta },
   ];
   const agentCat = byId.get('agent');
   const hasAgentCat = !!(agentCat && agentCat.items.length > 0);

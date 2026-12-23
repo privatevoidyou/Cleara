@@ -1,5 +1,6 @@
 import { api } from '../../api';
 import { LOCKED_CATS, recalcScanTotals } from '../../lib/aiSession';
+import { getVisibleQuickItems } from '../../lib/cleanHub';
 import { isEnglish, tx } from '../../lib/i18n';
 import { locDeepItemName, locItemNameForConfirm } from '../../lib/localizeData';
 import { extractWhitelistTargets, isPathCoveredByWhitelist } from '../../lib/risk';
@@ -33,6 +34,7 @@ import {
 export type CleanSliceActions = Pick<
   State,
   | 'openDeepConfirm'
+  | 'openUnifiedConfirm'
   | 'setSheet'
   | 'cancelPlan'
   | 'openConfirm'
@@ -184,9 +186,131 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
     get().toast_(tx('已取消本次核对', 'Verification cancelled'));
   },
 
-  async openConfirm(modeOverride) {
+  async openUnifiedConfirm(modeOverride) {
     if (get().planning || get().cleaning || get().scanning) return;
-    const scope: 'quick' | 'agent' = get().cat === 'agent' ? 'agent' : 'quick';
+    const scan = get().scan;
+    const ds = get().deepScan;
+    const checkedMap = get().checked;
+    const deepCheckedMap = get().deepChecked;
+    const unlockedMap = get().deepUnlocked;
+    const ageDays = get().deepAgeDays;
+
+    const selectedQuick = getVisibleQuickItems(scan, ds).filter((it) => !!checkedMap[it.id]);
+    const selectedDeep = (ds?.items ?? []).filter((it) => {
+      if (!deepCheckedMap[it.id]) return false;
+      if (it.readOnly && !unlockedMap[it.id]) return false;
+      const m = deepItemMetrics(it, ageDays);
+      return m.files > 0 && m.bytes > 0;
+    });
+
+    if (selectedQuick.length === 0 && selectedDeep.length === 0) {
+      get().toast_(tx('请先勾选至少一项要清理的内容', 'Select at least one item to clean'));
+      return;
+    }
+
+    const jobItems: JobItem[] = [
+      ...selectedQuick.map((i) => ({
+        id: i.id,
+        name: i.name,
+        cat: i.cat,
+        path: i.path,
+      })),
+      ...selectedDeep.map((it) => {
+        const supportsAge = it.kind === 'chat_media' || it.kind === 'ai_data';
+        return {
+          id: it.id,
+          name: it.name,
+          cat: supportsAge ? 'deep_media' : 'deep',
+          path: it.path,
+          minAgeDays: supportsAge ? ageDays : 0,
+          allowLocked: !!(it.readOnly && unlockedMap[it.id]),
+        };
+      }),
+    ];
+
+    const pendingDeepAsScan: ScanItem[] = selectedDeep.map((it) => {
+      const m = deepItemMetrics(it, ageDays);
+      const supportsAge = it.kind === 'chat_media' || it.kind === 'ai_data';
+      return {
+        id: it.id,
+        cat:
+          it.kind === 'chat_media'
+            ? 'deep_media'
+            : it.kind === 'chat_db'
+              ? 'deep_chat_db'
+              : it.kind === 'ai_data'
+                ? 'deep_ai_data'
+                : it.kind === 'model_cache'
+                  ? 'deep_model_cache'
+                  : it.kind === 'mobile_backup'
+                    ? 'deep_mobile_backup'
+                    : it.readOnly
+                      ? 'deep_locked'
+                      : 'deep',
+        name:
+          supportsAge && ageDays > 0
+            ? tx(`${it.name}（${ageDays} 天前）`, `${locDeepItemName(it, true)} (>${ageDays}d)`)
+            : it.name,
+        tot: m.sizeText,
+        mb: m.mb,
+        files: m.files,
+        risk: it.risk,
+        path: it.path,
+        acc: it.acc,
+        lock: '—',
+        why: it.why,
+        defaultOn: it.kind === 'cache' && it.risk === 'safe',
+        pending: false,
+      };
+    });
+
+    const pendingCombined = [...selectedQuick, ...pendingDeepAsScan];
+    const mode = modeOverride ?? get().settings?.deleteMode ?? get().deepDeleteMode;
+    const mySeq = ++rt.planSeq;
+    set({
+      sheet: false,
+      cleanSource: 'unified',
+      pendingQueuedItems: pendingCombined,
+      planning: true,
+      planProgress: {
+        doneItems: 0,
+        totalItems: jobItems.length,
+        itemName: jobItems[0]?.name ?? tx('准备核对', 'Preparing'),
+        files: 0,
+        bytes: 0,
+      },
+      plan: null,
+      error: null,
+    });
+    try {
+      const plan = await api.planCleanup(jobItems, mode);
+      if (mySeq !== rt.planSeq) return;
+      if (plan.files === 0 || !plan.planId) {
+        set({ planning: false, planProgress: null, plan: null, pendingQueuedItems: null });
+        const reason =
+          plan.blocked.length > 0
+            ? plan.blocked[0][1]
+            : tx('所选项目当前已无需清理', 'Nothing left to clean for the selected items');
+        get().toast_(reason);
+        return;
+      }
+      set({ plan, planning: false, planProgress: null, sheet: true });
+    } catch (e) {
+      if (mySeq !== rt.planSeq) return;
+      set({ planning: false, planProgress: null, plan: null, pendingQueuedItems: null });
+      const msg = String(e);
+      if (!msg.includes('已取消')) {
+        get().toast_(tx(`核对失败：${msg}`, `Verification failed: ${msg}`));
+      }
+    }
+  },
+
+  async openConfirm(modeOverride) {
+    if (get().cat !== 'agent') {
+      return get().openUnifiedConfirm(modeOverride);
+    }
+    if (get().planning || get().cleaning || get().scanning) return;
+    const scope: 'quick' | 'agent' = 'agent';
     const selected = collectCheckedItems(get(), scope);
     if (selected.length === 0) return;
     const items: JobItem[] = selected.map((i) => ({
@@ -449,13 +573,10 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
     const queuedIds = queued.map((i) => i.id);
     const source = get().cleanSource;
     const isDeep = source === 'deep';
-    const firstCat: NavSection = isDeep
-      ? 'deep'
-      : source === 'agent'
-        ? 'agent'
-        : queued.length > 0
-          ? normalizeNavCat(queued[0].cat as NavSection)
-          : normalizeNavCat(get().cat);
+    const cleanQuick = source === 'quick' || source === 'agent' || source === 'unified';
+    const cleanDeep = source === 'deep' || source === 'unified';
+    const firstCat: NavSection =
+      source === 'agent' ? 'agent' : 'sys';
 
     set({
       sheet: false,
@@ -632,7 +753,7 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
               : wasCancelled
                 ? tx('已中途停止清理，剩余文件保留', 'Stopped mid-clean — remaining files kept')
                 : tx('部分文件在清理前发生变动，已安全跳过', 'Some files changed before cleanup (safely skipped)');
-      if (curScan && !isDeep) {
+      if (curScan && cleanQuick) {
         const categories = curScan.categories.map((c) => {
           if (LOCKED_CATS.has(c.id)) return c;
           const items: ScanItem[] = [];
@@ -663,7 +784,7 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
       }
 
       let nextDeep = curDeep;
-      if (curDeep && isDeep) {
+      if (curDeep && cleanDeep) {
         const ageDays = get().deepAgeDays;
         const nextItems = curDeep.items
           .map((it) => {
@@ -770,8 +891,8 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
         nextDeep = recalcDeepTotals({ ...curDeep, items: nextItems });
       }
 
-      // 跨视图同步：一键清理清完的目录从深度清理快照同步剔除，反之亦然
-      if (!isDeep && nextDeep && fullyCleanedRoots.length > 0) {
+      // 跨视图同步：本次清完的目录同时从另一侧快照同步剔除
+      if (nextDeep && fullyCleanedRoots.length > 0) {
         const syncedDeepItems = nextDeep.items.filter((it) => {
           if (it.readOnly) return true;
           const roots = (it.roots?.length ? it.roots : [it.path]).map(normCleanRoot);
@@ -783,7 +904,8 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
         if (syncedDeepItems.length !== nextDeep.items.length) {
           nextDeep = recalcDeepTotals({ ...nextDeep, items: syncedDeepItems });
         }
-      } else if (isDeep && nextScan && fullyCleanedRoots.length > 0) {
+      }
+      if (nextScan && fullyCleanedRoots.length > 0) {
         let scanChanged = false;
         const syncedCats = nextScan.categories.map((c) => {
           if (LOCKED_CATS.has(c.id)) return c;
@@ -803,14 +925,8 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
       }
 
       window.clearTimeout(rt.catFollowTimer);
-      const nextCat = isDeep
-        ? ('deep' as NavSection)
-        : source === 'agent'
-          ? ('agent' as NavSection)
-          : !rt.userPickedCatDuringClean &&
-              (nextScan?.categories.find((c) => c.id === 'sys')?.items.length ?? 0) === 0
-            ? ('sys' as NavSection)
-            : get().cat;
+      const nextCat: NavSection =
+        source === 'agent' ? 'agent' : isDeep || source === 'unified' ? 'sys' : get().cat;
       const freshDisks = await api.disks().catch(() => null);
       const cFreeAfterGb = freshDisks?.find((d) => d.drive.toUpperCase() === 'C:')?.freeGb;
       set({

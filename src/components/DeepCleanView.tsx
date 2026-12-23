@@ -579,7 +579,7 @@ function BigFolderCard({
   );
 }
 
-export function DeepCleanView() {
+export function DeepCleanView({ embedded = false }: { embedded?: boolean }) {
   const { t, isEn } = useI18n();
   const ageOptions = getAgeOptions(t);
   const {
@@ -601,7 +601,9 @@ export function DeepCleanView() {
     startDeepScan,
     toggleAllDeepVisible,
     selectDeepSafeOnly,
+    selectUnifiedSafeOnly,
     clearDeepChecked,
+    clearUnifiedChecked,
     setDeepAgeDays,
     openDeepConfirm,
     cancelPlan,
@@ -627,7 +629,9 @@ export function DeepCleanView() {
       startDeepScan: s.startDeepScan,
       toggleAllDeepVisible: s.toggleAllDeepVisible,
       selectDeepSafeOnly: s.selectDeepSafeOnly,
+      selectUnifiedSafeOnly: s.selectUnifiedSafeOnly,
       clearDeepChecked: s.clearDeepChecked,
+      clearUnifiedChecked: s.clearUnifiedChecked,
       setDeepAgeDays: s.setDeepAgeDays,
       openDeepConfirm: s.openDeepConfirm,
       cancelPlan: s.cancelPlan,
@@ -877,8 +881,9 @@ export function DeepCleanView() {
   );
 
   return (
-    <div className="view-pad deep-view">
-      {/* 顶部主控卡片 */}
+    <div className={embedded ? 'deep-view deep-embedded' : 'view-pad deep-view'}>
+      {/* 顶部主控卡片（嵌入合一视图时由 TopBar 统一接管） */}
+      {!embedded ? (
       <div className="view-head glass-card">
         <div className="view-head-copy">
           <h2>
@@ -946,9 +951,10 @@ export function DeepCleanView() {
           )}
         </div>
       </div>
+      ) : null}
 
       {/* 核对中实时进度条 */}
-      {planning ? (
+      {!embedded && planning ? (
         <div className="deep-progress-card glass-card">
           <div className="deep-prog-head">
             <b>{t(`正在核对待清理文件：${planProgress?.itemName || '准备中'}`, `Verifying: ${planProgress?.itemName || 'Preparing'}`)}</b>
@@ -976,7 +982,7 @@ export function DeepCleanView() {
       ) : null}
 
       {/* 清理中实时进度条 */}
-      {cleaning && cleanProgress ? (
+      {!embedded && cleaning && cleanProgress ? (
         <div className="deep-progress-card glass-card">
           <div className="deep-prog-head">
             <b>{t(`正在执行安全清理：${cleanProgress.itemName || '处理中'}`, `Cleaning: ${cleanProgress.itemName || 'Working'}`)}</b>
@@ -1008,7 +1014,7 @@ export function DeepCleanView() {
       ) : null}
 
       {/* 刚完成一次深度清理的反馈条 */}
-      {!cleaning && lastClean && (lastClean.deletedFiles > 0 || lastClean.cancelled || (lastClean.skippedRecycleLimit ?? 0) > 0) && deepScan ? (
+      {!embedded && !cleaning && lastClean && (lastClean.deletedFiles > 0 || lastClean.cancelled || (lastClean.skippedRecycleLimit ?? 0) > 0) && deepScan ? (
         <div className="deep-done-banner glass-card">
           <Icon name={lastClean.cancelled ? 'warn' : 'check'} />
           <span>
@@ -1061,22 +1067,45 @@ export function DeepCleanView() {
       {/* 错误条 */}
       {deepError ? <div className="errbar inline-err">{deepError}</div> : null}
 
-      {/* 扫描中骨架屏 */}
+      {/* 扫描中：嵌入模式采用紧凑阶段条（不挡上方已就绪常规结果），独立模式采用完整进度卡 */}
       {deepScanning ? (
-        <div className="glass-card deep-scanning-box">
-          <span className="spin" />
-          <b>
-            {t(
-              `正在全盘扫描应用缓存、多账号聊天媒体与各盘符大文件…（${deepProgress.done} / ${deepProgress.total}）`,
-              `Scanning app caches, chat media & large files across all drives… (${deepProgress.done} / ${deepProgress.total})`,
-            )}
-          </b>
-          <p>{isEn ? `${scanPct}%` : deepProgress.name || '准备中'}</p>
-          <div className="meter" style={{ maxWidth: 360, width: '100%' }}>
-            <i style={{ width: `${Math.max(8, scanPct)}%` }} />
+        embedded ? (
+          <div className="glass-card unified-phase2-bar">
+            <span className="spin" />
+            <div className="unified-phase2-copy">
+              <b>
+                {t(
+                  `第 2 阶段 · 正在后台全盘深挖微信 / QQ / 旧安装包与大文件…（${scanPct}%）`,
+                  `Phase 2 · Deep scanning all drives for chat media, installers & large files… (${scanPct}%)`,
+                )}
+              </b>
+              <span>
+                {isEn
+                  ? `${deepProgress.done} / ${deepProgress.total} — you can already clean quick items above`
+                  : `${deepProgress.name || '扫描各盘目录'}（上方常规项已可直接清理）`}
+              </span>
+            </div>
+            <div className="meter unified-phase2-meter">
+              <i style={{ width: `${Math.max(8, scanPct)}%` }} />
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className="glass-card deep-scanning-box">
+            <span className="spin" />
+            <b>
+              {t(
+                `正在全盘扫描应用缓存、多账号聊天媒体与各盘符大文件…（${deepProgress.done} / ${deepProgress.total}）`,
+                `Scanning app caches, chat media & large files across all drives… (${deepProgress.done} / ${deepProgress.total})`,
+              )}
+            </b>
+            <p>{isEn ? `${scanPct}%` : deepProgress.name || '准备中'}</p>
+            <div className="meter" style={{ maxWidth: 360, width: '100%' }}>
+              <i style={{ width: `${Math.max(8, scanPct)}%` }} />
+            </div>
+          </div>
+        )
       ) : !deepScan ? (
+        embedded ? null : (
         /* 空闲欢迎与安全承诺说明 */
         <>
           <div className="deep-pledge-grid">
@@ -1144,6 +1173,7 @@ export function DeepCleanView() {
             </div>
           </div>
         </>
+        )
       ) : (
         /* 扫描结果主视图 */
         <>
@@ -1295,7 +1325,9 @@ export function DeepCleanView() {
                     type="button"
                     className={`deep-rec-btn ${allRecommendedChecked ? 'done' : ''}`}
                     disabled={busy}
-                    onClick={() => selectDeepSafeOnly(driveFilter)}
+                    onClick={() =>
+                      embedded ? selectUnifiedSafeOnly(driveFilter) : selectDeepSafeOnly(driveFilter)
+                    }
                     title={t(
                       '一键勾选当前盘符范围内全部可安全自动重建的软件缓存（不会勾选聊天记录、网页离线数据与大文件）',
                       'Select all safe re-creatable caches in the current drive scope (never selects chat/site data or big files)',
@@ -1315,12 +1347,12 @@ export function DeepCleanView() {
                     </span>
                   </button>
                 ) : null}
-                {selectedCount > 0 ? (
+                {selectedCount > 0 || embedded ? (
                   <button
                     type="button"
                     className="link-btn"
                     disabled={busy}
-                    onClick={clearDeepChecked}
+                    onClick={embedded ? clearUnifiedChecked : clearDeepChecked}
                   >
                     {t('清空勾选', 'Clear')}
                   </button>

@@ -1,7 +1,7 @@
 # Cleara 项目接手与运维指南（Handoff）
 
 > 更新日期：2026-12-23  
-> 当前已发版版本：**`v0.7.12`**（已推送 `origin/main` + 标签 `v0.7.12`，并已部署至 Cloudflare Pages `https://cleara-app.pages.dev` 供客户端原地热更新）  
+> 当前已发版版本：**`v0.8.0`**（已推送 `origin/main` + 标签 `v0.8.0`，并已部署至 Cloudflare Pages `https://cleara-app.pages.dev` 供客户端原地热更新）  
 > 配套路线图：[`docs/ROADMAP.md`](./ROADMAP.md) · 发版命令速查：[`docs/DEPLOY_CLOUDFLARE_GITHUB.md`](./DEPLOY_CLOUDFLARE_GITHUB.md) · 一键发版脚本：[`scripts/release.ps1`](../scripts/release.ps1)
 
 这份文档用于任意新会话或新协作者**零上下文直接接手 Cleara 的开发、安全底线、架构不变量、版本演进路线与远端热更发布**。
@@ -48,8 +48,8 @@
 - **工作目录**：`f:\computer_cleaner`
 - **技术栈**：Tauri 2 + Rust (`src-tauri/`) + React 19 + TypeScript + Vite (`src/`)，默认零管理员权限（`asInvoker`），单文件绿色便携版约 **11.3 MB**（含 `http2` + 动态 `system-proxy` + 内嵌赞赏码与完整双语，开启 `opt-level = "z"` + LTO + strip）。
 - **线上三源架构**：
-  - **官网与当前热更主源（Cloudflare Pages）**：`https://cleara-app.pages.dev`（项目名 `cleara-app`，Account ID `9e3a06857bfe06fd9992d9913c809967`）→ **当前线上版本 `v0.7.12`**（`11,867,136` 字节，SHA-256 `c40747bcc39fa3a3ded9ca60d2489618b7e49cc85c1fddca5847c5599ea0528d`）。
-  - **GitHub 开源主仓**：`https://github.com/privatevoidyou/Cleara`（远程名 `origin`，`main` 与 `v0.7.12` 已同步，中英双语 `README.md` / `README_EN.md` + 赞赏码已上线；注：GitHub Releases 附件因本机无 `gh` / `GITHUB_TOKEN` 仍停留在 `v0.7.0`，可随时补传或于 GitHub 网页端启用已拆成 3 段 SignPath-ready 流水线的 `scripts/github-release-workflow.yml`）。
+  - **官网与当前热更主源（Cloudflare Pages）**：`https://cleara-app.pages.dev`（项目名 `cleara-app`，Account ID `9e3a06857bfe06fd9992d9913c809967`）→ **当前线上版本 `v0.8.0`**（`11,896,832` 字节，SHA-256 `92a6007c9b9a02055daa7fb6cc057b259c74adf9dce3f5db6fd7d54571aceb4b`）。
+  - **GitHub 开源主仓**：`https://github.com/privatevoidyou/Cleara`（远程名 `origin`，`main` 与 `v0.8.0` 已同步，中英双语 `README.md` / `README_EN.md` + 赞赏码已上线；注：GitHub Releases 附件因本机无 `gh` / `GITHUB_TOKEN` 仍停留在 `v0.7.0`，可随时补传或于 GitHub 网页端启用已拆成 3 段 SignPath-ready 流水线的 `scripts/github-release-workflow.yml`）。
   - **腾讯 CNB 镜像**：`https://cnb.cool/mitumao/Cleara`（远程名 `cnb`，客户端 `v0.7.11` 已原生接入 CNB 三源直连检测；配置 `$env:CNB_TOKEN` 后可由 `scripts/release.ps1 -PublishCnb` 一键同步 CNB 代码、Release 与 `latest.json` `cnbUrl`）。
 
 ### 关键代码与资产索引
@@ -63,13 +63,13 @@
 | `src-tauri/src/booster/{mod,ffi,pe_icon,config,process,actions,tests}.rs` | 托盘与主界面内存/端口加速；已按 `ffi`/`pe_icon`/`config`/`process`/`actions` 解耦；统一任务管理器口径的 **Private Working Set**、1:1 互斥父子进程归组、跨全部虚拟桌面 `WM_CLOSE` 且不强杀残留弹窗程序、托盘悬停内存% 每 15 秒轻量刷新并随语言实时切换中英文。 |
 | `src-tauri/src/startup.rs` & `leftovers.rs` & `win.rs` & `diagnose.rs` | 启动项 `StartupApproved` 同步开关 + 50+ 大众软件中文名 + 大白话影响说明 `impact_hint` + 失效残留单条/批量彻底清除；`leftovers.rs` 负责一键清理孤儿卸载注册表记录 + 官方卸载后自动追扫精准匹配的磁盘残留目录（`scan_app_residuals`）；C 盘体检支持快照对比与分页文件一键配置。 |
 | `src-tauri/src/updater.rs` & `settings.rs` & `journal.rs` & `util.rs` | 多源并发自动更新（GitHub + Cloudflare + CNB 白名单 + 64 位 SHA-256 校验 + 热替换失败回滚）；`SETTINGS_LOCK` 单锁原子持久化（含 `language` / `theme` / 原子加白名单与撤销 / 本机账户加密 API Key）；`util.rs` 提供 `GetUserDefaultUILanguage` / `normalize_language` / `is_english_ui`；`journal.rs` 独立持久维护 `clean_stats.json` 累计释放统计。 |
-| `src/lib/{i18n,localizeData,provider,skins,aiModels,aiSession,risk}.ts` | 前端核心纯逻辑层：`i18n.ts` 基于 `useSyncExternalStore` 实现零依赖响应式多语言（主窗口 + 托盘悬浮窗同步监听 `language-changed` 事件免重启秒切）；`localizeData.ts` 对后端扫描/深度/启动项/C 盘体检/内存加速/卸载残留/云模型预设提供即时客户端本地化；`src/lib` 关键逻辑由 `scripts/test-core.ts` 与 `scripts/test-effort.ts` 覆盖单测。 |
+| `src/lib/{cleanHub,i18n,localizeData,provider,skins,aiModels,aiSession,risk}.ts` | 前端核心纯逻辑层：`cleanHub.ts` 实现渐进合一「空间清理」中心的两阶段去重（第 1 阶段快扫 + 第 2 阶段全盘深挖无缝衔接且不重复计费）与统一勾选汇总；`i18n.ts` 基于 `useSyncExternalStore` 实现零依赖响应式多语言（主窗口 + 托盘悬浮窗同步监听 `language-changed` 事件免重启秒切）；`localizeData.ts` 对后端扫描/深度/启动项/C 盘体检/内存加速/卸载残留/云模型预设提供即时客户端本地化；`src/lib` 关键逻辑由 `scripts/test-core.ts` 与 `scripts/test-effort.ts` 覆盖单测。 |
 | `src/state/{store,storeShared,slices/*}.ts` & `src/styles/*.css` & `src/components/settings/*` | 前端全部三大巨石文件已完成架构拆解：`app.css` 拆为 8 个同层叠顺序域样式表；`store.ts` 拆为 `storeShared.ts` + `scan/clean/chat/settings` 4 个 Zustand 切片；`SettingsPage.tsx` 拆为 `settings/` 5 个模块（含通用页语言切换与关于页可展开赞赏卡片）。 |
 | `README.md` / `README_EN.md` / `website/*` / `{docs,src}/assets/sponsor-*.jpg` | 开源门面、双语官网与赞赏资产：GitHub 中英双语 README（`docs/assets/` 保留赞赏码）、官网 `website/`（顶部 `中文 / EN` 切换 + 互动演示双语，**不放赞赏码**）、客户端关于页内置轻量化 480px 赞赏码（`src/assets/`，共约 90 KB，默认折叠）。 |
 
 ---
 
-## 3. 已完成里程碑速览（`v0.7.2` → `v0.7.12`）
+## 3. 已完成里程碑速览（`v0.7.2` → `v0.8.0`）
 
 - **`v0.7.2` (`c60c538`)**：核心安全承诺对齐（全局默认 `permanent` + 确认窗秒切回收站 + 高影响数据红叹号分层）、内存加速 1A（Private Working Set + 120fps 弹簧差值）、AI 面板 3A（磁吸拖拽折叠 + `Ctrl+J`）。
 - **`v0.7.3` (`6d80902`)**：全代码库 4 路双重自检两批修复（30+ 项前后端/安全/AI CLI 沙箱/官网防 404 修复）。
@@ -92,19 +92,21 @@
   - **托盘内存与端口加速全面进化**：新增纯 Rust 32×32 动态实时内存% 托盘图标（`booster/tray_icon.rs`，含绿/琥珀/红三段负载条，仅百分比变化时重绘，设置可开关）；新增原生 Win32 全局快捷键 `Ctrl+Alt+M` 秒开/收起托盘小窗（设置可开关、`Esc` 一键隐藏）；支持直接输入端口号（如 `3000` / `:5173`）跨标签自动切到端口秒杀与快捷定位胶囊。
   - **卸载残留直连 AI & C 盘静默周对比**：`AppResidualCard` 追扫出目录后可直接「交给 AI 逐项核对」（携带全部真实路径与大小）或单行「问 AI」；新增 `maybe_capture_weekly_disk_snapshot`，仅在用户打开主界面且满 7 天无新快照时以 <= 6s 轻量预算静默补录 C 盘基准快照。
   - **性能、大白话文案与 SignPath 准备**：`win::all_chat_app_roots()` 将 5 大聊天软件跨盘探测从 5 次合并为单次遍历；清理界面剩余专业黑话；官网互动演示默认首屏切回「深度清理」对齐零 AI 离线可用定位；`scripts/github-release-workflow.yml` 升级为 `Build（只读） -> SignPath 签名 & 签名后算哈希 -> Publish` 三段式流水线（**107 Rust tests passed, 0 failed, 1 ignored, 0 compiler warnings**）。
+- **`v0.8.0`**：渐进合一「空间清理」中心（方案 A）与托盘双击自由定制版——
+  - **统一「空间清理」入口（方案 A 落地）**：将左侧「一键清理」与「深度清理」合二为一。点击一次「开始全盘扫描」，第 1 阶段 2 秒出系统缓存与常规垃圾，第 2 阶段自动在同一页面下方无缝补全 C/D/E/F 全盘微信/QQ/飞书、旧安装包、大缓存与大文件；通过纯模块 `src/lib/cleanHub.ts` 自动按路径与 ID 去重（不重复统计、不重复清理），勾选后在顶部一次核对并混合清理全部所选；「C 盘体检」一键跳转平滑衔接渐进扫描。
+  - **托盘双击动作自由定制（取代 `Ctrl+Alt+M`）**：移除生硬的全局组合快捷键，改为更顺手的托盘鼠标交互——单击托盘实时内存图标打开加速与端口小窗；双击默认后台静默整理内存（托盘图标亮起翡翠绿光晕反馈 1.8 秒，零弹窗、零关软件），并可在「设置 → 通用」自由切换为「整理内存 / 打开主窗 / 无动作（关闭双击后单击 0ms 瞬开）」，含防连击抖动保护。
+  - **测试与质量保障**：新增 `cleanHub` 渐进合并、去重与年龄筛选单测；将 `updater::tests` 固定测试版本升至 `v99.0.0` 防未来升级碰撞；全量 **107 项 Rust 单测 + 全部前端单测全绿、0 编译告警**。
 
 ---
 
-## 4. 下一步演进计划（SignPath.io 代码签名 → `v0.8.0`）
+## 4. 下一步演进计划（SignPath.io 代码签名 & 开源门面打磨）
 
 详细条目同步维护在 [`docs/ROADMAP.md`](./ROADMAP.md)：
 
-1. **近期收尾项（按需随时做）**
-   - **GitHub 门面实机截图**：用户热更 `v0.7.12` 后，可挑 1～2 张干净实机截图放进 `docs/assets/` 并嵌入 `README.md` / `README_EN.md` 顶部增强第一印象。
-   - **GitHub Actions 与 SignPath 免费签名**：在 GitHub 网页端把已升级的 `scripts/github-release-workflow.yml` 粘入 `.github/workflows/release.yml` 即可免费自动发 GitHub Releases，后续申请通过 SignPath Foundation 免费开源签名后只需配好 3 个 Secret 即可自动启用 Authenticode 签名。
-2. **下一大版本：`v0.8.0` — 统一清理中心原型落地**
-   - 原 `v0.8.0` 路线图 4 项中的 3 项（托盘动态图标 + `Ctrl+Alt+M` + 端口快搜、卸载残留直连 AI、C 盘静默周对比）已在 `v0.7.12` 提前落地！
-   - 剩余核心大改项：**统一「一键清理 / 深度清理 / C 盘体检」心智割裂**（已产出可交互三方案原型 `v080-clean-hub-prototype.html` 供用户拍板，确认后落地 `v0.8.0`）。
+1. **GitHub Actions 与 SignPath 免费代码签名**
+   - 在 GitHub 网页端将已升级的三段式 `scripts/github-release-workflow.yml` 粘入 `.github/workflows/release.yml` 即可免费自动发 GitHub Releases；向 SignPath Foundation 申请免费开源签名通过后，只需配好 3 个 Secret 即可自动启用 Authenticode 签名消除 SmartScreen 蓝屏提示。
+2. **GitHub 门面实机截图**
+   - 用户实机体验 `v0.8.0` 全新「空间清理」中心与托盘小窗后，挑 1～2 张干净实机截图放进 `docs/assets/` 并嵌入 `README.md` / `README_EN.md` 顶部增强第一眼信任感。
 
 ---
 
@@ -134,4 +136,4 @@ powershell -ExecutionPolicy Bypass -File scripts/release.ps1 -Version 0.8.0 -Ski
 
 新窗口里直接发这一句即可无缝接力：
 
-> 请先阅读 `docs/HANDOFF.md` 和 `docs/ROADMAP.md` 接手上下文。当前已发布并上线 `v0.7.12`（托盘动态内存% 图标 + `Ctrl+Alt+M` 全局快捷键 + 端口快搜秒杀 + 卸载残留直连 AI + C 盘静默周对比 + 深度单次扫盘 + SignPath 三段式流水线），接下来根据用户拍板的原型推进 **`v0.8.0` 统一清理中心** 与 **SignPath 免费代码签名**。
+> 请先阅读 `docs/HANDOFF.md` 和 `docs/ROADMAP.md` 接手上下文。当前已发布并上线 `v0.8.0`（渐进合一「空间清理」中心 + 托盘双击动作自由定制 + 实时内存% 托盘图标 + 端口快搜秒杀 + 卸载残留直连 AI + C 盘静默周对比），接下来按优先级推进 **GitHub 门面实机截图**、**SignPath.io 免费开源代码签名** 或用户的新需求。

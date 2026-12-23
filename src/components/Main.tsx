@@ -1,6 +1,7 @@
 import { memo, useEffect, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { api } from '../api';
+import { filterQuickItemsForUnified } from '../lib/cleanHub';
 import { riskLabel, useI18n } from '../lib/i18n';
 import {
   locCatName,
@@ -36,26 +37,26 @@ function getIdleScopes(t: (zh: string, en: string) => string) {
   return [
     {
       icon: 'sys',
-      name: t('系统垃圾', 'System Junk'),
+      name: t('第 1 阶段 · 系统垃圾与常用缓存（约 2 秒就绪）', 'Phase 1 · System Temp & Daily Caches (~2s)'),
       desc: t(
-        '用户临时文件、显卡着色器缓存、缩略图与回收站（零管理员权限，不碰 C:\\Windows）',
-        'User temp files, GPU shader caches, thumbnails & Recycle Bin (no admin needed, never touches C:\\Windows)',
+        '用户临时文件、回收站、显卡着色器、常用浏览器缓存与失效快捷方式（零管理员权限，不碰 C:\\Windows）',
+        'Temp files, Recycle Bin, GPU shader caches, browser caches & broken shortcuts (zero admin, C:\\Windows locked)',
       ),
     },
     {
-      icon: 'app',
-      name: t('软件缓存', 'App Caches'),
+      icon: 'harddrive',
+      name: t('第 2 阶段 · 全盘软件大缓存与微信 / QQ（自动衔接）', 'Phase 2 · Full-Drive App Caches & Chat Media (Auto)'),
       desc: t(
-        'Edge / Chrome 等浏览器网页缓存与常用软件运行缓存（跳过书签、密码与聊天记录）',
-        'Browser web caches & desktop app runtime caches (passwords, bookmarks & chats untouched)',
+        '自动遍历 C/D/E/F 全部本地磁盘，排查微信/QQ/飞书/钉钉、剪映、WPS、游戏与显卡旧驱动包，支持按 90 / 180 / 365 天筛选',
+        'Auto-scans all fixed drives for chat media, creative apps, GPU driver unpacks & app caches with 90 / 180 / 365-day filters',
       ),
     },
     {
-      icon: 'lnk',
-      name: t('无效快捷方式', 'Broken Shortcuts'),
+      icon: 'shield',
+      name: t('高影响个人数据与大文件（默认绝不勾选）', 'High-Impact Personal Data & Large Files (Unchecked)'),
       desc: t(
-        '桌面和开始菜单中指向已卸载软件的失效快捷方式',
-        'Desktop and Start Menu shortcuts pointing to removed programs',
+        '重复安装包副本、200 MB+ 大文件、手机整机备份、文字聊天库与 AI 记忆均标红明示后果，由你单独确认',
+        'Duplicate installers, 200 MB+ files, phone backups, chat DBs & AI history always stay unchecked with clear impact warnings',
       ),
     },
   ];
@@ -470,7 +471,7 @@ export function Main() {
   );
   const aiConnected = resolveActiveProvider(settings, agents).connected;
   const openDeepClean = () => {
-    setCat('deep');
+    setCat('sys');
     if (!deepScan && !deepScanning) {
       void startDeepScan();
     }
@@ -525,7 +526,7 @@ export function Main() {
     }
 
     const hasQuickScan = hasQuickScanResult(scan);
-    if (!scan || (cat !== 'agent' && !hasQuickScan)) {
+    if (cat === 'agent' ? !scan : !hasQuickScan && !deepScan && !deepScanning) {
       if (error) {
         return (
           <div className="view-pad">
@@ -586,8 +587,8 @@ export function Main() {
           </div>
           <div className="view-footnote">
             {t(
-              '扫描过程完全只读，不修改任何文件；深度清理、内存加速、软件卸载与 C 盘体检请从左侧栏对应页面进入。',
-              'Scanning is 100% read-only. Use the sidebar for Deep Clean, RAM Booster, Uninstaller, and C: Drive Health.',
+              '扫描过程完全只读，不修改任何文件；内存加速、软件卸载、C 盘体检与开机启动请从左侧栏进入。',
+              'Scanning is 100% read-only. Use the sidebar for RAM Booster, Uninstaller, C: Health, and Startup.',
             )}
           </div>
         </div>
@@ -727,15 +728,16 @@ export function Main() {
                   {t('打开回收站还原', 'Open Recycle Bin')}
                 </LiquidButton>
               ) : null}
-              <LiquidButton variant="primary" size="sm" onClick={openDeepClean}>
-                <Icon name="deep" />
-                {deepScan && deepScan.totalCleanableMb >= 100
-                  ? t(
-                      `去深度清理（还有 ${fmtSize(deepScan.totalCleanableMb)} 可查）`,
-                      `Go to Deep Clean (${fmtSize(deepScan.totalCleanableMb)} found)`,
-                    )
-                  : t('去深度清理深挖大头', 'Explore Deep Clean for Bigger Wins')}
-              </LiquidButton>
+              {!deepScan && !deepScanning ? (
+                <LiquidButton variant="primary" size="sm" onClick={openDeepClean}>
+                  <Icon name="deep" />
+                  {t('继续全盘深挖大头', 'Run Full-Drive Deep Scan')}
+                </LiquidButton>
+              ) : (
+                <LiquidButton variant="glass" size="sm" onClick={() => setCat('diagnose')}>
+                  {t('查看 C 盘体检', 'View C: Health')}
+                </LiquidButton>
+              )}
             </div>
           </>
         ) : (
@@ -748,8 +750,8 @@ export function Main() {
                     'Ask the AI Advisor on the right to inspect unfamiliar folders—verified suggestions appear here.',
                   )
                 : t(
-                    '系统垃圾、软件缓存与无效快捷方式均未发现可清理项；如需深挖微信/游戏/大文件，可点左侧「深度清理」。',
-                    'No quick junk found. Open Deep Clean on the left to inspect large app caches, chat media, and big files.',
+                    '当前未发现可清理项；如需查看虚拟内存、休眠文件或近期空间暴涨原因，可前往左侧「C 盘体检」。',
+                    'No cleanable junk found. Open C: Health on the left to inspect virtual memory, hibernation, or recent disk growth.',
                   )}
             </p>
           </>
@@ -758,7 +760,7 @@ export function Main() {
     );
 
     if (cat === 'agent') {
-      const c = scan.categories.find((x) => x.id === 'agent');
+      const c = scan?.categories.find((x) => x.id === 'agent');
       const items = c?.items ?? [];
       const selectable = items.filter((i) => !i.pending);
       const safeSuggestCount = selectable.filter((i) => i.risk === 'safe' || i.risk === 'suggest').length;
@@ -881,18 +883,33 @@ export function Main() {
     }
 
     const quickOrder = ['sys', 'app', 'lnk', 'big'];
+    const quickCats = scan?.categories ?? [];
+    const visibleQuickIds = new Set(
+      filterQuickItemsForUnified(
+        quickOrder
+          .map((id) => quickCats.find((x) => x.id === id))
+          .flatMap((c) => c?.items ?? []),
+        deepScan,
+      ).map((it) => it.id),
+    );
     const quickGroups = quickOrder
-      .map((id) => scan.categories.find((x) => x.id === id))
-      .filter((c): c is NonNullable<typeof c> => !!c && c.items.length > 0);
-    const regCat = scan.categories.find((x) => x.id === 'reg');
+      .map((id) => {
+        const c = quickCats.find((x) => x.id === id);
+        if (!c) return null;
+        const items = c.items.filter((it) => visibleQuickIds.has(it.id));
+        return items.length > 0 ? { ...c, items } : null;
+      })
+      .filter((c): c is NonNullable<typeof c> => !!c);
+    const regCat = quickCats.find((x) => x.id === 'reg');
     const regItems = regCat?.items ?? [];
     const regCount = regItems.reduce((s, i) => s + Math.max(1, i.files), 0);
+    const hasDeepContent = deepScanning || (!!deepScan && deepScan.items.length > 0);
 
     return (
       <div className="view-pad">
         {failBanner}
 
-        {quickGroups.length === 0 ? (
+        {quickGroups.length === 0 && !hasDeepContent ? (
           emptySheet
         ) : (
           quickGroups.map((g) => {
@@ -946,52 +963,32 @@ export function Main() {
 
         {regItems.length > 0 ? <LeftoversPanel count={regCount} /> : null}
 
+        {/* 方案 A 第 2 阶段：全盘深度清理无缝衔接到同一页面（自动去重，统一在顶部按钮一键清理） */}
+        <DeepCleanView embedded />
+
         {(() => {
           const cDisk = disks.find((d) => d.drive.toUpperCase() === 'C:');
           const cPct = cDisk && cDisk.totalGb > 0 ? (cDisk.usedGb / cDisk.totalGb) * 100 : 0;
-          const quickTotalMb = quickGroups
-            .flatMap((g) => g.items)
-            .filter((i) => !i.pending)
-            .reduce((s, i) => s + i.mb, 0);
-          const hasDeepHeadroom = !!deepScan && deepScan.totalCleanableMb >= 256;
-          if (busy || (!hasDeepHeadroom && !!deepScan && quickTotalMb >= 1500 && cPct < 65)) {
-            return null;
-          }
+          if (busy || (!cDisk && !aiConnected)) return null;
           return (
             <div className="glass-card cdrive-next-card">
               <div className="cdrive-next-copy">
-                <b>
-                  {hasDeepHeadroom
-                    ? t(
-                        `深度清理中还有 ${fmtSize(deepScan.totalCleanableMb)} 大软件缓存与文件可查看`,
-                        `Deep Clean found ${fmtSize(deepScan.totalCleanableMb)} more across your drives`,
-                      )
-                    : t(
-                        '还想腾出更多空间？真正的大头在「深度清理」',
-                        'Want to free more space? Check Deep Clean for the biggest wins',
-                      )}
-                </b>
+                <b>{t('还想看 C 盘空间去哪了或近 7 天谁在悄悄涨？', 'Want to see what is filling up C: over time?')}</b>
                 <span>
                   {cDisk
                     ? t(
-                        `当前 C 盘已用 ${Math.round(cPct)}%（剩余 ${cDisk.freeGb} GB）。一键清理只处理轻量日常缓存，微信/QQ 文件、剪映缓存、显卡旧驱动包、重复安装包与手机备份等大头都在深度清理里按盘列出。`,
-                        `C: drive is ${Math.round(cPct)}% full (${cDisk.freeGb} GB free). Quick Clean handles light daily caches; Deep Clean scans chat media, video caches, GPU driver unpacks, duplicate installers, and phone backups across all drives.`,
+                        `当前 C 盘已用 ${Math.round(cPct)}%（剩余 ${cDisk.freeGb} GB）。前往「C 盘体检」可直观查看虚拟内存、休眠文件与每周空间净增长。`,
+                        `C: drive is ${Math.round(cPct)}% full (${cDisk.freeGb} GB free). Open C: Health to manage virtual memory, hibernation & weekly growth.`,
                       )
                     : t(
-                        '一键清理只处理轻量日常缓存，微信/QQ 文件、剪映缓存、显卡旧驱动包、重复安装包与手机备份等大头都在深度清理里按盘列出。',
-                        'Quick Clean handles light daily caches; Deep Clean scans large app caches, chat media, GPU drivers, duplicate installers, and backups across all drives.',
+                        '前往「C 盘体检」可直观查看虚拟内存、休眠文件与每周空间净增长。',
+                        'Open C: Health to manage virtual memory, hibernation & weekly growth.',
                       )}
                 </span>
               </div>
               <div className="cdrive-next-acts">
-                <LiquidButton variant="primary" size="sm" onClick={openDeepClean}>
-                  <Icon name="deep" />
-                  {hasDeepHeadroom
-                    ? t(`查看深度清理（${fmtSize(deepScan.totalCleanableMb)}）`, `Open Deep Clean (${fmtSize(deepScan.totalCleanableMb)})`)
-                    : t('深度挖掘全盘空间', 'Run Full-Drive Deep Clean')}
-                </LiquidButton>
                 <LiquidButton variant="glass" size="sm" onClick={() => setCat('diagnose')}>
-                  {t('C 盘体检（虚拟内存/大目录）', 'C: Drive Health')}
+                  {t('C 盘体检（虚拟内存 / 周对比）', 'C: Health (Pagefile / Weekly Diff)')}
                 </LiquidButton>
                 {aiConnected ? (
                   <LiquidButton
@@ -1000,8 +997,8 @@ export function Main() {
                     onClick={() =>
                       sendChat(
                         t(
-                          '请帮我全面深挖 C 盘所有软件沉淀的缓存、旧更新包（*-updater）、浏览器离线数据（WebStorage/IndexedDB）、微信/QQ 媒体与聊天记录以及 .cache / AI 历史产物，按放心删/建议删/别乱删精简汇报，并把全部可清理子目录放进左侧「AI 推荐」。',
-                          'Scan my C: drive for large app caches, old *-updater installers, browser offline storage, chat media, and .cache / AI tool data. Summarize into Safe / Suggested / Keep and add cleanable folders to AI Picks.',
+                          '请帮我全面深挖 C 盘所有软件沉淀的缓存、旧更新包、浏览器离线数据、微信/QQ 媒体与聊天记录以及 .cache / AI 历史产物，按放心删/建议删/别乱删精简汇报，并把全部可清理子目录放进左侧「AI 推荐」。',
+                          'Scan my C: drive for large app caches, old updaters, browser offline storage, chat media, and .cache / AI tool data. Summarize into Safe / Suggested / Keep and add cleanable folders to AI Picks.',
                         ),
                       )
                     }
@@ -1016,8 +1013,8 @@ export function Main() {
 
         <div className="view-footnote">
           {t(
-            '提示：点击任意一项可展开查看路径；系统垃圾、软件缓存与无效快捷方式已合并展示，聊天记录与个人文件不会被自动勾选。',
-            'Tip: Click any row to inspect its exact path and lock status. Chat history and personal files are never auto-selected.',
+            '提示：点击任意一项可展开查看路径；全盘常规缓存与深度扫描结果已自动去重合并，勾选后统一在顶部点击「清理所选」，聊天记录与个人文件永不自动勾选。',
+            'Tip: Click any row to inspect paths. Quick & full-drive deep results are merged without double-counting; chat & personal files are never auto-selected.',
           )}
         </div>
       </div>
@@ -1025,7 +1022,6 @@ export function Main() {
   };
 
   const renderContent = () => {
-    if (cat === 'deep') return <DeepCleanView />;
     if (cat === 'diagnose') return <DiagnoseView />;
     if (cat === 'booster') return <BoosterView variant="page" />;
     if (cat === 'apps') return <AppsView />;
@@ -1033,7 +1029,7 @@ export function Main() {
     return renderCleanList();
   };
 
-  const showHero = !['deep', 'diagnose', 'booster', 'apps', 'startup'].includes(cat);
+  const showHero = !['diagnose', 'booster', 'apps', 'startup'].includes(cat);
 
   return (
     <main className="main">

@@ -354,19 +354,29 @@ export function GeneralTab({
         </div>
         <div className="sg-row">
           <div className="sg-copy">
-            <b>{t('全局快捷键秒开内存与端口小窗（Ctrl+Alt+M）', 'Global Shortcut for Booster Popover (Ctrl+Alt+M)')}</b>
+            <b>{t('双击托盘图标动作', 'Double-Click Tray Icon')}</b>
             <span>
               {t(
-                '在任意界面按下 Ctrl+Alt+M 立即呼出或收起托盘小窗，支持直接输入端口号（如 3000 / 5173）秒杀占用',
-                'Press Ctrl+Alt+M anywhere to summon or hide the tray popover — type a port like 3000 or 5173 to kill it fast',
+                '单击托盘始终打开内存与端口小窗；双击可自选顺手动作（选「无动作」时单击零延迟秒开）',
+                'Single-click opens the memory & port popover; choose what double-click does (Off = instant 0ms single-click)',
               )}
             </span>
           </div>
-          <LiquidSwitch
-            label={t('全局快捷键秒开内存与端口小窗（Ctrl+Alt+M）', 'Global Shortcut for Booster Popover (Ctrl+Alt+M)')}
-            checked={form.boosterHotkeyEnabled ?? true}
-            onChange={(v) => void updateAndSave('boosterHotkeyEnabled', v)}
-          />
+          <div style={{ width: 256, flexShrink: 0 }}>
+            <LiquidSegmented
+              height={32}
+              fullWidth
+              value={form.trayDoubleClick ?? 'quick_trim'}
+              onChange={(v: 'quick_trim' | 'open_main' | 'disabled') =>
+                void updateAndSave('trayDoubleClick', v)
+              }
+              options={[
+                { value: 'quick_trim', label: t('整理内存', 'Trim RAM') },
+                { value: 'open_main', label: t('打开主窗', 'Open App') },
+                { value: 'disabled', label: t('无动作', 'Off') },
+              ]}
+            />
+          </div>
         </div>
         <div className="sg-row">
           <div className="sg-copy">

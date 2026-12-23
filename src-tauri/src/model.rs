@@ -195,6 +195,10 @@ fn default_language() -> String {
     "auto".into()
 }
 
+fn default_tray_double_click() -> String {
+    "quick_trim".into()
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -231,9 +235,9 @@ pub struct Settings {
     /// 是否在托盘图标上实时绘制当前内存占用百分比与状态条
     #[serde(default = "default_true")]
     pub tray_ram_icon: bool,
-    /// 是否启用全局快捷键 Ctrl+Alt+M 秒开/收起托盘内存与端口小窗
-    #[serde(default = "default_true")]
-    pub booster_hotkey_enabled: bool,
+    /// 双击托盘图标动作：quick_trim（整理后台内存）| open_main（打开主窗口）| disabled（无动作）
+    #[serde(default = "default_tray_double_click")]
+    pub tray_double_click: String,
     /// 可选：Cloudflare R2 / Pages 国内加速更新镜像域名（HTTPS）
     #[serde(default)]
     pub update_mirror_url: String,
@@ -281,7 +285,7 @@ impl Default for Settings {
             language: default_language(),
             minimize_to_tray: true,
             tray_ram_icon: true,
-            booster_hotkey_enabled: true,
+            tray_double_click: default_tray_double_click(),
             update_mirror_url: String::new(),
             auto_check_updates: true,
             last_update_check_at: 0,

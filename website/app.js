@@ -1,7 +1,7 @@
 (function () {
   const cfg = window.CLEARA_CONFIG || {};
   const repo = cfg.githubRepo || 'privatevoidyou/Cleara';
-  const fallbackVer = cfg.fallbackVersion || '0.7.12';
+  const fallbackVer = cfg.fallbackVersion || '0.8.0';
   const r2Base = (cfg.r2BaseUrl || '').replace(/\/+$/, '');
   const isHttpOrigin = /^https?:$/i.test(window.location.protocol);
   const useSameOrigin = cfg.preferSameOrigin !== false && isHttpOrigin && !r2Base;
@@ -104,7 +104,7 @@
     b2_oai: 'OpenAI-Compatible API',
     b3_k: 'SYSTEM TRAY',
     b3_t: 'A calm, non-intrusive tray RAM booster.',
-    b3_d: 'Matches Task Manager RAM stats with live tray % and Ctrl+Alt+M shortcut — trims idle RAM without closing your apps.',
+    b3_d: 'Matches Task Manager RAM stats with live tray %, click for popover & double-click to trim RAM — never closes active apps.',
     b4_k: 'SAFETY REDLINE',
     b4_t: 'Hard-locked OS guardrails. Full control stays yours.',
     b4_d: 'Runs as standard user by default, hard-blocking C:\\Windows and credentials. High-impact personal data is never pre-selected.',

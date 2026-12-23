@@ -371,7 +371,7 @@ export function DiagnoseView() {
         const raw = act.actionTarget === 'move' ? 'apps' : act.actionTarget;
         const target = raw as NavSection;
         setCat(target);
-        if (target === 'sys' && !scan) {
+        if ((target === 'sys' || target === 'deep') && !scan && !deepScan && !deepScanning) {
           void startScan();
         } else if (target === 'deep' && !deepScan && !deepScanning) {
           void startDeepScan();
