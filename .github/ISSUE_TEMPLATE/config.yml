@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 🌐 Cleara 官网与国内极速下载 / Official Website
+    url: https://cleara-app.pages.dev
+    about: 查看完整功能演示或下载最新版便携程序 / Interactive preview & portable download
+  - name: 🛡️ 安全漏洞私密反馈 / Report a Security Vulnerability
+    url: https://github.com/privatevoidyou/Cleara/security/advisories/new
+    about: 涉及路径安全边界或高危漏洞请走私密通道 / Private channel for safety or security issues

@@ -176,6 +176,6 @@ Cleara 是一款完全免费、零广告、基于 MIT 协议开源的个人作�
 
 ---
 
-## 📄 开源协议
+## 📄 开源协议与安全政策
 
-本项目基于 [MIT License](./LICENSE) 开源。欢迎提 [Issue](https://github.com/privatevoidyou/Cleara/issues) 反馈日常使用中遇到的漏扫软件、误报或体验建议。
+本项目基于 [MIT License](./LICENSE) 开源。欢迎通过 [GitHub Issues](https://github.com/privatevoidyou/Cleara/issues) 反馈 Bug、提议补充新软件缓存规则或体验建议；安全漏洞反馈与代码签名政策见 [SECURITY.md](./SECURITY.md)，社区行为准则见 [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md)。

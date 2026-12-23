@@ -104,7 +104,8 @@
 详细条目同步维护在 [`docs/ROADMAP.md`](./ROADMAP.md)：
 
 1. **GitHub Actions 与 SignPath 免费代码签名**
-   - 在 GitHub 网页端将已升级的三段式 `scripts/github-release-workflow.yml` 粘入 `.github/workflows/release.yml` 即可免费自动发 GitHub Releases；向 SignPath Foundation 申请免费开源签名通过后，只需配好 3 个 Secret 即可自动启用 Authenticode 签名消除 SmartScreen 蓝屏提示。
+   - 完整零费用操作手册见 [`docs/SIGNPATH_SETUP.md`](./SIGNPATH_SETUP.md)；仓库合规前置文件 [`SECURITY.md`](../SECURITY.md)（含 Code Signing Policy）、[`CODE_OF_CONDUCT.md`](../CODE_OF_CONDUCT.md) 与 `.github/ISSUE_TEMPLATE/`（Bug 反馈 + 软件清理规则提议表单）已全部补齐。
+   - 在 GitHub 网页端将已修复并升级至 `@v3` + 真实 `artifact-id` 与签名校验的 [`scripts/github-release-workflow.yml`](../scripts/github-release-workflow.yml) 粘入 `.github/workflows/release.yml` 即可免费自动发 GitHub Releases；向 `https://signpath.org/apply` 申请免费开源签名通过后，只需配好 3 个 Secret 即可自动启用 Authenticode 签名消除 SmartScreen 蓝屏提示。
 2. **GitHub 门面实机截图**
    - 用户实机体验 `v0.8.0` 全新「空间清理」中心与托盘小窗后，挑 1～2 张干净实机截图放进 `docs/assets/` 并嵌入 `README.md` / `README_EN.md` 顶部增强第一眼信任感。
 

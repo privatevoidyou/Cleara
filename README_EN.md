@@ -174,6 +174,6 @@ If Cleara helped you reclaim gigabytes of disk space cleanly and safely, a **⭐
 
 ---
 
-## 📄 License
+## 📄 License & Security Policy
 
-Released under the [MIT License](./LICENSE). Bug reports, missed consumer app rules, and feedback are always welcome via [GitHub Issues](https://github.com/privatevoidyou/Cleara/issues).
+Released under the [MIT License](./LICENSE). Bug reports, new app cache rule requests, and feedback are always welcome via [GitHub Issues](https://github.com/privatevoidyou/Cleara/issues). See [SECURITY.md](./SECURITY.md) for our vulnerability disclosure and **Code Signing Policy**, and [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md) for community guidelines.

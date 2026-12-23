@@ -1,0 +1,63 @@
+name: 🐛 Bug 反馈 / Bug Report
+description: 反馈扫描异常、清理失败、界面显示或热更新问题 / Report a bug, crash, or UI issue
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前可先查看 `%LOCALAPPDATA%\Cleara\cleara.log`（软件已自动脱敏 API Key，提交前仍建议顺手检查是否含个人用户名路径）。
+        Thank you for reporting! Local logs are at `%LOCALAPPDATA%\Cleara\cleara.log` (tokens are auto-redacted; please review personal folder names before pasting).
+
+  - type: input
+    id: version
+    attributes:
+      label: Cleara 版本 / Cleara Version
+      description: 可在「设置 → 关于与更新」查看（例如 v0.8.0）
+      placeholder: v0.8.0
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: Windows 系统版本 / Windows Version
+      placeholder: Windows 11 24H2 (x64)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 问题所在模块 / Affected Area
+      options:
+        - 空间清理（快扫 / 全盘深度清理） / Disk Clean
+        - 内存加速与托盘小窗 / RAM Booster & Tray
+        - 软件卸载与残留追扫 / Uninstaller & Residuals
+        - C 盘体检与虚拟内存 / C: Health & Virtual Memory
+        - 开机启动管理 / Startup Manager
+        - AI 只读顾问 / AI Advisor
+        - 自动热更新 / Auto-Updater
+        - 外观主题与多语言 / Theme & Language
+        - 其他 / Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤与现象 / Steps to Reproduce & What Happened
+      description: 请尽量写清点过什么按钮、预期结果和实际发生了什么（支持直接拖入截图）
+      placeholder: |
+        1. 打开 Cleara，进入...
+        2. 点击...
+        3. 实际现象：...
+        4. 预期现象：...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志片段（可选）/ Relevant Log Snippet (Optional)
+      description: 来自 %LOCALAPPDATA%\Cleara\cleara.log 的相关报错行
+      render: text

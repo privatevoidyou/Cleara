@@ -20,6 +20,7 @@ jobs:
       contents: read
     outputs:
       release_tag: ${{ steps.meta.outputs.tag }}
+      unsigned_artifact_id: ${{ steps.upload_unsigned.outputs.artifact-id }}
     steps:
       - name: Validate release tag format
         id: meta
@@ -97,6 +98,7 @@ jobs:
           Copy-Item "src-tauri/target/release/cleara.exe" "unsigned-artifact/$portableName" -Force
 
       - name: Upload unsigned artifact for signing/packaging
+        id: upload_unsigned
         uses: actions/upload-artifact@v4
         with:
           name: cleara-unsigned
@@ -111,12 +113,6 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Download unsigned artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: cleara-unsigned
-          path: release-assets
-
       - name: Check SignPath configuration
         id: sp_cfg
         shell: pwsh
@@ -130,22 +126,52 @@ jobs:
                    (-not [string]::IsNullOrWhiteSpace($env:SIGNPATH_PROJECT_SLUG))
           "enabled=$($ready.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           if ($ready) {
-            Write-Host "SignPath configured: submitting portable exe for Authenticode signing."
+            Write-Host "SignPath configured: submitting artifact ${{ needs.build.outputs.unsigned_artifact_id }} for Authenticode signing."
           } else {
             Write-Host "SignPath secrets not configured yet; packaging unsigned portable exe."
           }
 
-      - name: Submit Authenticode signing request to SignPath.io (optional)
+      - name: Download unsigned artifact (when SignPath is not yet configured)
+        if: steps.sp_cfg.outputs.enabled != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: cleara-unsigned
+          path: release-assets
+
+      - name: Submit Authenticode signing request to SignPath.io (when configured)
         if: steps.sp_cfg.outputs.enabled == 'true'
-        uses: signpath/github-action-submit-signing-request@v1
+        uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ secrets.SIGNPATH_ORG_ID }}
           project-slug: ${{ secrets.SIGNPATH_PROJECT_SLUG }}
           signing-policy-slug: ${{ secrets.SIGNPATH_POLICY_SLUG || 'release-signing' }}
-          github-artifact-id: ${{ needs.build.outputs.release_tag }}
+          github-artifact-id: ${{ needs.build.outputs.unsigned_artifact_id }}
           wait-for-completion: true
           output-artifact-directory: release-assets
+
+      - name: Verify Authenticode signature (when SignPath is enabled)
+        if: steps.sp_cfg.outputs.enabled == 'true'
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
+        run: |
+          $portableName = "Cleara-$env:RELEASE_TAG-windows-x64-portable.exe"
+          $portablePath = Join-Path $PWD "release-assets/$portableName"
+          if (-not (Test-Path -LiteralPath $portablePath -PathType Leaf)) {
+            $found = Get-ChildItem -Path (Join-Path $PWD "release-assets") -Recurse -File -Filter $portableName | Select-Object -First 1
+            if ($found) {
+              Move-Item -LiteralPath $found.FullName -Destination $portablePath -Force
+            }
+          }
+          if (-not (Test-Path -LiteralPath $portablePath -PathType Leaf)) {
+            throw "Signed artifact missing at $portablePath"
+          }
+          $sig = Get-AuthenticodeSignature -LiteralPath $portablePath
+          Write-Host "Authenticode status: $($sig.Status) | Subject: $($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne 'Valid') {
+            throw "Authenticode signature verification failed: $($sig.Status) ($($sig.StatusMessage))"
+          }
 
       - name: Compute SHA256SUMS.txt and latest.json (post-signing)
         shell: pwsh

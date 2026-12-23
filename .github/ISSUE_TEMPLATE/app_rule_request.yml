@@ -1,0 +1,44 @@
+name: 🧹 补充软件清理规则 / Request App Cleanup Rule
+description: 提议 Cleara 新增对某款国产/常用软件或游戏缓存目录的识别 / Suggest a new app cache rule
+labels: ["enhancement", "cleanup-rule"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎帮 Cleara 覆盖更多真实软件的缓存大户！为了保证绝对安全，Cleara 只会自动勾选**纯缓存 / 日志 / 旧更新包**，绝不自动勾选聊天记录、账号登录凭据或个人文档。
+
+  - type: input
+    id: app_name
+    attributes:
+      label: 软件或游戏名称 / App or Game Name
+      placeholder: 例如：剪映专业版 / 某款游戏启动器 / 某办公软件
+    validations:
+      required: true
+
+  - type: textarea
+    id: paths
+    attributes:
+      label: 实际占空间的目录路径 / Exact Cache Folder Paths
+      description: 请把具体用户名替换成 `%USERPROFILE%`、`%LOCALAPPDATA%` 或 `%APPDATA%`
+      placeholder: |
+        %LOCALAPPDATA%\ExampleApp\Cache
+        D:\ExampleApp\Temp\Updates
+    validations:
+      required: true
+
+  - type: dropdown
+    id: risk
+    attributes:
+      label: 清理后影响评估 / Safety & Impact
+      options:
+        - 放心删（纯临时缓存、日志、旧安装包，删完软件自动重建） / Safe (pure cache/logs)
+        - 建议删（离线预览、可重下资源，重开后会重新加载） / Suggested (re-downloadable media)
+        - 谨慎核对（含工程草稿、离线数据或历史记录，需用户手动决定） / Caution (user data)
+    validations:
+      required: true
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: 补充说明（可选）/ Additional Notes (Optional)
+      description: 例如大概能占多少 GB、同一目录下有哪些绝对不能碰的子目录（如登录态 / 数据库）
