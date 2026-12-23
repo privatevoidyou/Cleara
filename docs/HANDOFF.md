@@ -35,10 +35,9 @@
    - **Shell 环境**：Windows PowerShell 5.1，**不支持 `&&` / `||`**，串联命令必须用 `; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE };`。
    - **PowerShell 脚本策略**：直接运行 `npm` 会被 `npm.ps1` 执行策略拦截，命令行请统一使用 **`npm.cmd`**（如 `npm.cmd run build`、`npm.cmd test`）与 `npx.cmd`。
    - **Node 单测 ESM 规则**：`npm.cmd test` 使用 `node --experimental-strip-types` 直接跑 `scripts/test-*.ts`，凡被单测直接导入的 `src/lib/*.ts` 内部相对值导入**必须保留 `.ts` 后缀**（`tsconfig.json` 已开启 `allowImportingTsExtensions`）。
-   - **GitHub OAuth 权限限制**：本机 GitHub 凭据不含 `workflow` scope，**严禁**把 `.github/workflows/` 提交并推往 GitHub（工作流模板保留在 `scripts/github-release-workflow.yml`，后续启用 GitHub Actions / SignPath 需在 GitHub 网页端或带 `workflow` 权限的 Token 操作）。
+   - **GitHub CLI (`gh`) 与工作流推送权限**：本机已安装并授权官方 `gh` CLI（账户 `privatevoidyou`，权限 `repo, workflow, read:org, gist` 且已 `gh auth setup-git`），可直接通过命令行管理 GitHub Releases、查/重跑 Actions、推送 `.github/workflows/*.yml`（无需再去网页手动粘贴）。
    - **未跟踪目录 `promo/`**：仓库根目录存在未跟踪的 `promo/` 目录，提交时**绝不要盲目 `git add -A`**，应使用 `git add -u` 加显式指定的新文件，保持 `promo/` 不进 Git 历史。
    - **发版脚本版本锚点**：`scripts/release.ps1 -BumpVersion` 会正则校验并同步 9 处版本锚点，修改官网或 `storeShared.ts` 时切勿破坏 `id="portable-ver-pill">vX.Y.Z<`、`fallbackVersion || 'X.Y.Z'`、`fallbackVersion: 'X.Y.Z'` 等锚点格式。
-   - **本机未装 `gh` CLI**：当前 GitHub 仅推送 `main` 与 tag；热更与官网下载均走 Cloudflare Pages 实时提供（`website/app.js` 已做防 404 兜底；如配置 `$env:GITHUB_TOKEN` 可直接跑 `scripts/release.ps1 -PublishGitHub` 补传 GitHub Releases 附件）。
    - **本机系统代码页**：开发机开启了 Windows UTF-8 Beta ACP（`CP_ACP = 65001`），因此 `util::decode_windows_bytes` 采用 `UTF-8 -> CP_ACP/CP_OEMCP/CP936 (MB_ERR_INVALID_CHARS)` 严格回退链。
 
 ---
@@ -49,7 +48,7 @@
 - **技术栈**：Tauri 2 + Rust (`src-tauri/`) + React 19 + TypeScript + Vite (`src/`)，默认零管理员权限（`asInvoker`），单文件绿色便携版约 **11.3 MB**（含 `http2` + 动态 `system-proxy` + 内嵌赞赏码与完整双语，开启 `opt-level = "z"` + LTO + strip）。
 - **线上三源架构**：
   - **官网与当前热更主源（Cloudflare Pages）**：`https://cleara-app.pages.dev`（项目名 `cleara-app`，Account ID `9e3a06857bfe06fd9992d9913c809967`）→ **当前线上版本 `v0.8.0`**（`11,896,832` 字节，SHA-256 `92a6007c9b9a02055daa7fb6cc057b259c74adf9dce3f5db6fd7d54571aceb4b`）。
-  - **GitHub 开源主仓**：`https://github.com/privatevoidyou/Cleara`（远程名 `origin`，`main` 与 `v0.8.0` 已同步，中英双语 `README.md` / `README_EN.md` + 赞赏码已上线；注：GitHub Releases 附件因本机无 `gh` / `GITHUB_TOKEN` 仍停留在 `v0.7.0`，可随时补传或于 GitHub 网页端启用已拆成 3 段 SignPath-ready 流水线的 `scripts/github-release-workflow.yml`）。
+  - **GitHub 开源主仓**：`https://github.com/privatevoidyou/Cleara`（远程名 `origin`，`main` 与 `v0.8.0` 已同步；`.github/workflows/release.yml` 已上线并在 `windows-latest` 首次一次性绿灯跑通，GitHub Releases 最新版已同步至 `v0.8.0` 附便携包 + `SHA256SUMS.txt` + `latest.json`）。
   - **腾讯 CNB 镜像**：`https://cnb.cool/mitumao/Cleara`（远程名 `cnb`，客户端 `v0.7.11` 已原生接入 CNB 三源直连检测；配置 `$env:CNB_TOKEN` 后可由 `scripts/release.ps1 -PublishCnb` 一键同步 CNB 代码、Release 与 `latest.json` `cnbUrl`）。
 
 ### 关键代码与资产索引
@@ -104,8 +103,8 @@
 详细条目同步维护在 [`docs/ROADMAP.md`](./ROADMAP.md)：
 
 1. **GitHub Actions 与 SignPath 免费代码签名**
-   - 完整零费用操作手册见 [`docs/SIGNPATH_SETUP.md`](./SIGNPATH_SETUP.md)；仓库合规前置文件 [`SECURITY.md`](../SECURITY.md)（含 Code Signing Policy）、[`CODE_OF_CONDUCT.md`](../CODE_OF_CONDUCT.md) 与 `.github/ISSUE_TEMPLATE/`（Bug 反馈 + 软件清理规则提议表单）已全部补齐。
-   - 在 GitHub 网页端将已修复并升级至 `@v3` + 真实 `artifact-id` 与签名校验的 [`scripts/github-release-workflow.yml`](../scripts/github-release-workflow.yml) 粘入 `.github/workflows/release.yml` 即可免费自动发 GitHub Releases；向 `https://signpath.org/apply` 申请免费开源签名通过后，只需配好 3 个 Secret 即可自动启用 Authenticode 签名消除 SmartScreen 蓝屏提示。
+   - 完整零费用操作手册见 [`docs/SIGNPATH_SETUP.md`](./SIGNPATH_SETUP.md)；仓库合规前置文件 [`SECURITY.md`](../SECURITY.md)（含 Code Signing Policy）、[`CODE_OF_CONDUCT.md`](../CODE_OF_CONDUCT.md) 与 `.github/ISSUE_TEMPLATE/`（Bug 反馈 + 软件清理规则提议表单）已全部补齐；`.github/workflows/release.yml` 已在 GitHub Actions 跑绿并发布 `v0.8.0`。
+   - 向 `https://signpath.org/apply` 申请免费开源签名通过后，只需用 `gh secret set` 配好 3 个 Secret（`SIGNPATH_API_TOKEN`、`SIGNPATH_ORG_ID`、`SIGNPATH_PROJECT_SLUG`）即可自动启用 Authenticode 签名消除 SmartScreen 蓝屏提示。
 2. **GitHub 门面实机截图**
    - 用户实机体验 `v0.8.0` 全新「空间清理」中心与托盘小窗后，挑 1～2 张干净实机截图放进 `docs/assets/` 并嵌入 `README.md` / `README_EN.md` 顶部增强第一眼信任感。
 
