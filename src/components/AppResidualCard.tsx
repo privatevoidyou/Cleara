@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { api } from '../api';
-import { useI18n } from '../lib/i18n';
+import { tx, useI18n } from '../lib/i18n';
 import { locResidualKind } from '../lib/localizeData';
 import { resolveActiveProvider, useStore } from '../state/store';
 import { fmtBytes, type AppInfo, type AppResidualDir } from '../types';
@@ -50,10 +50,10 @@ export function AppResidualCard({
       setChecked(nextChecked);
       setPhase(list.length > 0 ? 'found' : 'clean');
     } catch (e) {
-      toast_(t(`扫描残留目录失败：${String(e)}`, `Residual scan failed: ${String(e)}`));
+      toast_(tx(`扫描残留目录失败：${String(e)}`, `Residual scan failed: ${String(e)}`));
       setPhase('waiting');
     }
-  }, [app.location, app.name, app.publisher, toast_, t]);
+  }, [app.location, app.name, app.publisher, toast_]);
 
   useEffect(() => {
     autoScannedRef.current = false;
@@ -181,16 +181,36 @@ export function AppResidualCard({
             <button
               type="button"
               className="mini-glass"
-              onClick={() =>
-                sendChat(
-                  t(
-                    `我刚卸载了「${app.name}」（厂商：${app.publisher || '未知'}），请帮我再查一下 C 盘还有没有隐藏的残留缓存目录，安全可删的放到左侧「AI 推荐」。`,
-                    `I just uninstalled "${app.name}" (publisher: ${app.publisher || 'unknown'}). Check my C: drive for any hidden leftover cache folders and add safe ones to AI Picks.`,
-                  ),
-                )
-              }
+              onClick={() => {
+                if (phase === 'found' && residuals.length > 0) {
+                  const summary = residuals
+                    .slice(0, 8)
+                    .map(
+                      (r) =>
+                        `- ${r.path}（${locResidualKind(r, isEn)}，${r.sizeText}${
+                          r.files > 0 ? `，${r.files} 个文件` : ''
+                        }）`,
+                    )
+                    .join('\n');
+                  sendChat(
+                    t(
+                      `我刚卸载了「${app.name}」（厂商：${app.publisher || '未知'}），Cleara 追扫出以下 ${residuals.length} 个疑似残留目录，请帮我逐项判断哪些可以放心删、哪些可能留着个人设置/存档需要留意，确认安全可删的也可以顺带放入左侧「AI 推荐」：\n${summary}`,
+                      `I just uninstalled "${app.name}" (publisher: ${app.publisher || 'unknown'}). Cleara found ${residuals.length} leftover folder(s). Please review each one in plain English — tell me what is safe to delete vs may hold user settings/saves, and queue safe ones into AI Picks:\n${summary}`,
+                    ),
+                  );
+                } else {
+                  sendChat(
+                    t(
+                      `我刚卸载了「${app.name}」（厂商：${app.publisher || '未知'}），请帮我再查一下 C 盘还有没有隐藏的残留缓存目录，安全可删的放到左侧「AI 推荐」。`,
+                      `I just uninstalled "${app.name}" (publisher: ${app.publisher || 'unknown'}). Check my C: drive for any hidden leftover cache folders and add safe ones to AI Picks.`,
+                    ),
+                  );
+                }
+              }}
             >
-              {t('让 AI 复查', 'Ask AI')}
+              {phase === 'found' && residuals.length > 0
+                ? t('交给 AI 逐项核对', 'Review with AI')
+                : t('让 AI 复查', 'Ask AI')}
             </button>
           ) : null}
 
@@ -235,14 +255,32 @@ export function AppResidualCard({
                     </div>
                     <code className="residual-path">{r.path}</code>
                   </div>
-                  <button
-                    type="button"
-                    className="mini-glass"
-                    onClick={() => api.openInExplorer(r.path).catch((e) => toast_(String(e)))}
-                    title={t('在资源管理器中核对内容', 'Inspect folder in Explorer')}
-                  >
-                    {t('打开', 'Open')}
-                  </button>
+                  <div className="app-row-btns">
+                    {aiConnected ? (
+                      <button
+                        type="button"
+                        className="mini-glass"
+                        onClick={() =>
+                          sendChat(
+                            t(
+                              `我刚卸载了「${app.name}」，这是追扫出的残留目录「${r.path}」（${r.sizeText}），请帮我看看里面是什么、删掉安不安全？`,
+                              `I just uninstalled "${app.name}". Please inspect leftover folder "${r.path}" (${r.sizeText}) and tell me if it is safe to delete.`,
+                            ),
+                          )
+                        }
+                      >
+                        {t('问 AI', 'Ask AI')}
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="mini-glass"
+                      onClick={() => api.openInExplorer(r.path).catch((e) => toast_(String(e)))}
+                      title={t('在资源管理器中核对内容', 'Inspect folder in Explorer')}
+                    >
+                      {t('打开', 'Open')}
+                    </button>
+                  </div>
                 </div>
               );
             })}

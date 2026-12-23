@@ -1114,6 +1114,7 @@ export const mockApi: CleanerApi = {
 
   toggleBoosterPopup: () => Promise.resolve(),
   showMainWindow: () => Promise.resolve(),
+  maybeCaptureWeeklyDiskSnapshot: () => Promise.resolve(false),
   quitApp: () => Promise.resolve(),
 
   onProgress: () => Promise.resolve(() => {}),

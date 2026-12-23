@@ -24,11 +24,13 @@ pub(crate) struct DeepSpec {
 
 pub(super) fn build_deep_specs() -> Vec<DeepSpec> {
     let mut specs: Vec<DeepSpec> = Vec::new();
-    let (wx_v3, wx_v4) = win::wechat_roots();
-    let qq_roots = win::qq_roots();
-    let wxwork_roots = win::wxwork_roots();
-    let feishu_roots = win::feishu_roots();
-    let ding_roots = win::dingtalk_roots();
+    let chat_roots = win::all_chat_app_roots();
+    let wx_v3 = chat_roots.wechat_v3;
+    let wx_v4 = chat_roots.wechat_v4;
+    let qq_roots = chat_roots.qq;
+    let wxwork_roots = chat_roots.wxwork;
+    let feishu_roots = chat_roots.feishu;
+    let ding_roots = chat_roots.dingtalk;
     let steam_libs = win::steam_libraries();
 
     let push_cache = |specs: &mut Vec<DeepSpec>,
@@ -593,7 +595,7 @@ pub(super) fn build_deep_specs() -> Vec<DeepSpec> {
         kind: "web_data",
         name: "浏览器网页离线大缓存（视频站与在线工具数据）".into(),
         risk: "caution",
-        why: "网页视频站、在线剪辑/3D 工具缓存在本地的离线大文件（WebStorage / IndexedDB，常占 3～10 GB）。清理绝不删密码、书签和登录状态，但个别网页工具未同步的本地草稿可能重置（清理前请先关闭浏览器）".into(),
+        why: "网页视频站、在线剪辑/3D 工具缓存在本地的离线大文件（常占 3～10 GB）。清理绝不删密码、书签和登录状态，但个别网页工具未同步的本地草稿可能重置（清理前请先关闭浏览器）".into(),
         guide: "默认不勾选；确认窗内可一键切换移入回收站，清理前先完全退出 Edge / Chrome 防止文件占用跳过。".into(),
         patterns: vec![
             r"%LOCALAPPDATA%\Microsoft\Edge\User Data\*\WebStorage".into(),

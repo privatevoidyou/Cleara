@@ -188,6 +188,7 @@ export const tauriApi = {
 
   toggleBoosterPopup: () => invoke<void>('toggle_booster_popup'),
   showMainWindow: () => invoke<void>('show_main_window'),
+  maybeCaptureWeeklyDiskSnapshot: () => invoke<boolean>('maybe_capture_weekly_disk_snapshot'),
   quitApp: () => invoke<void>('quit_app'),
 
   // 事件订阅

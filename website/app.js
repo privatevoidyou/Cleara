@@ -1,7 +1,7 @@
 (function () {
   const cfg = window.CLEARA_CONFIG || {};
   const repo = cfg.githubRepo || 'privatevoidyou/Cleara';
-  const fallbackVer = cfg.fallbackVersion || '0.7.11';
+  const fallbackVer = cfg.fallbackVersion || '0.7.12';
   const r2Base = (cfg.r2BaseUrl || '').replace(/\/+$/, '');
   const isHttpOrigin = /^https?:$/i.test(window.location.protocol);
   const useSameOrigin = cfg.preferSameOrigin !== false && isHttpOrigin && !r2Base;
@@ -14,11 +14,11 @@
   // ==================== Bilingual i18n ====================
   const I18N_STORAGE_KEY = 'cleara.webLang';
   const EN_COPY = {
-    nav_preview: 'AI Demo',
+    nav_preview: 'Live Demo',
     nav_craft: 'Features',
     nav_open: 'Open Source',
     nav_download: 'Download',
-    hero_kicker: 'Read-Only AI Advisor · Uses Your Local Models · Free & Open Source',
+    hero_kicker: 'Free & Open Source · Works 100% Offline · Optional Read-Only AI',
     hero_title: 'Understand first. Clean with confidence.',
     hero_lead:
       'Auto-connects to the AI already on your PC, diagnoses disk bloat, and queues plain-English cleanup picks — never deletes a single file behind your back.',
@@ -104,7 +104,7 @@
     b2_oai: 'OpenAI-Compatible API',
     b3_k: 'SYSTEM TRAY',
     b3_t: 'A calm, non-intrusive tray RAM booster.',
-    b3_d: 'Matches Task Manager private working set stats and trims idle RAM without closing your apps.',
+    b3_d: 'Matches Task Manager RAM stats with live tray % and Ctrl+Alt+M shortcut — trims idle RAM without closing your apps.',
     b4_k: 'SAFETY REDLINE',
     b4_t: 'Hard-locked OS guardrails. Full control stays yours.',
     b4_d: 'Runs as standard user by default, hard-blocking C:\\Windows and credentials. High-impact personal data is never pre-selected.',
@@ -163,7 +163,7 @@
 
   let currentSha = '';
   let lastSizeTxt = '';
-  let activeStageTab = 'agent';
+  let activeStageTab = 'deep';
 
   function setHref(id, url) {
     const el = $(id);
@@ -180,8 +180,8 @@
       );
     } else {
       el.textContent = tx(
-        '约 13 MB · Windows 10/11 单文件免安装 · 零广告',
-        '~13 MB · Windows 10/11 Single Portable EXE · Zero Ads',
+        '约 11 MB · Windows 10/11 单文件免安装 · 零广告',
+        '~11 MB · Windows 10/11 Single Portable EXE · Zero Ads',
       );
     }
   }

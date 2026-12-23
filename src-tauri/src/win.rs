@@ -643,7 +643,18 @@ fn scan_non_system_drive_dirs(target_names: &[&str]) -> Vec<PathBuf> {
     found
 }
 
-pub fn wechat_roots() -> (Vec<PathBuf>, Vec<PathBuf>) {
+/// 单次跨盘目录遍历同时汇总 5 大聊天软件的数据根目录（避免深度扫描重复扫 5 遍所有盘符）
+#[derive(Default)]
+pub struct ChatAppRoots {
+    pub wechat_v3: Vec<PathBuf>,
+    pub wechat_v4: Vec<PathBuf>,
+    pub qq: Vec<PathBuf>,
+    pub wxwork: Vec<PathBuf>,
+    pub feishu: Vec<PathBuf>,
+    pub dingtalk: Vec<PathBuf>,
+}
+
+fn collect_wechat_roots(discovered: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let mut v3_roots = Vec::new();
     let mut v4_roots = Vec::new();
     let mut seen = HashSet::new();
@@ -703,18 +714,20 @@ pub fn wechat_roots() -> (Vec<PathBuf>, Vec<PathBuf>) {
             }
         }
     }
-    // 跨全部固定磁盘（含 C 盘自定义位置与非系统盘）扫描自定义或历史残留的微信数据目录
-    for cand in scan_system_drive_social_dirs(&["wechat files", "xwechat_files"])
-        .into_iter()
-        .chain(scan_non_system_drive_dirs(&["wechat files", "xwechat_files"]))
-    {
-        if is_valid_wechat_v3_root(&cand) && seen.insert(canonical_key(&cand)) {
-            v3_roots.push(cand);
-        } else if is_valid_wechat_v4_root(&cand) && seen.insert(canonical_key(&cand)) {
-            v4_roots.push(cand);
+    for cand in discovered {
+        if is_valid_wechat_v3_root(cand) && seen.insert(canonical_key(cand)) {
+            v3_roots.push(cand.clone());
+        } else if is_valid_wechat_v4_root(cand) && seen.insert(canonical_key(cand)) {
+            v4_roots.push(cand.clone());
         }
     }
     (v3_roots, v4_roots)
+}
+
+pub fn wechat_roots() -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut discovered = scan_system_drive_social_dirs(&["wechat files", "xwechat_files"]);
+    discovered.extend(scan_non_system_drive_dirs(&["wechat files", "xwechat_files"]));
+    collect_wechat_roots(&discovered)
 }
 
 fn is_valid_qq_root(p: &Path) -> bool {
@@ -741,7 +754,7 @@ fn is_valid_qq_root(p: &Path) -> bool {
 }
 
 /// 跨盘符探测 QQ / QQNT 数据目录（Documents\Tencent Files、UserDataInfo.ini、注册表、C 盘自定义目录与其他盘目录）
-pub fn qq_roots() -> Vec<PathBuf> {
+fn collect_qq_roots(discovered: &[PathBuf]) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     let mut seen = HashSet::new();
     let mut push_cand = |base: PathBuf| {
@@ -791,11 +804,8 @@ pub fn qq_roots() -> Vec<PathBuf> {
             }
         }
     }
-    for cand in scan_system_drive_social_dirs(&["tencent files"])
-        .into_iter()
-        .chain(scan_non_system_drive_dirs(&["tencent files"]))
-    {
-        push_cand(cand);
+    for cand in discovered {
+        push_cand(cand.clone());
     }
     roots
 }
@@ -815,7 +825,7 @@ fn is_valid_wxwork_root(p: &Path) -> bool {
 }
 
 /// 跨盘符探测企业微信数据目录
-pub fn wxwork_roots() -> Vec<PathBuf> {
+fn collect_wxwork_roots(discovered: &[PathBuf]) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     let mut seen = HashSet::new();
     let mut push_cand = |base: PathBuf| {
@@ -841,17 +851,14 @@ pub fn wxwork_roots() -> Vec<PathBuf> {
             }
         }
     }
-    for cand in scan_system_drive_social_dirs(&["wxwork"])
-        .into_iter()
-        .chain(scan_non_system_drive_dirs(&["wxwork"]))
-    {
-        push_cand(cand);
+    for cand in discovered {
+        push_cand(cand.clone());
     }
     roots
 }
 
 /// 跨盘符探测飞书（LarkShell / Feishu）数据目录
-pub fn feishu_roots() -> Vec<PathBuf> {
+fn collect_feishu_roots(discovered: &[PathBuf]) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     let mut seen = HashSet::new();
     let mut push_if = |p: PathBuf| {
@@ -867,17 +874,14 @@ pub fn feishu_roots() -> Vec<PathBuf> {
         push_if(PathBuf::from(&la).join("LarkShell"));
         push_if(PathBuf::from(&la).join("Feishu"));
     }
-    for cand in scan_system_drive_social_dirs(&["larkshell", "feishu"])
-        .into_iter()
-        .chain(scan_non_system_drive_dirs(&["larkshell", "feishu"]))
-    {
-        push_if(cand);
+    for cand in discovered {
+        push_if(cand.clone());
     }
     roots
 }
 
 /// 跨盘符探测钉钉数据目录
-pub fn dingtalk_roots() -> Vec<PathBuf> {
+fn collect_dingtalk_roots(discovered: &[PathBuf]) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     let mut seen = HashSet::new();
     let mut push_if = |p: PathBuf| {
@@ -896,13 +900,57 @@ pub fn dingtalk_roots() -> Vec<PathBuf> {
     if let Some(ref d) = doc_dir {
         push_if(d.join("DingTalk"));
     }
-    for cand in scan_system_drive_social_dirs(&["dingtalk"])
-        .into_iter()
-        .chain(scan_non_system_drive_dirs(&["dingtalk"]))
-    {
-        push_if(cand);
+    for cand in discovered {
+        push_if(cand.clone());
     }
     roots
+}
+
+/// 单次全盘目录发现，一次性汇总微信/QQ/企微/飞书/钉钉数据目录（将 5 次跨盘扫描降为 1 次）
+pub fn all_chat_app_roots() -> ChatAppRoots {
+    const ALL_TARGETS: &[&str] = &[
+        "wechat files",
+        "xwechat_files",
+        "tencent files",
+        "wxwork",
+        "larkshell",
+        "feishu",
+        "dingtalk",
+    ];
+    let mut wx_cands = Vec::new();
+    let mut qq_cands = Vec::new();
+    let mut wxw_cands = Vec::new();
+    let mut fs_cands = Vec::new();
+    let mut dt_cands = Vec::new();
+
+    for p in scan_system_drive_social_dirs(ALL_TARGETS)
+        .into_iter()
+        .chain(scan_non_system_drive_dirs(ALL_TARGETS))
+    {
+        let name = p
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        match name.as_str() {
+            "wechat files" | "xwechat_files" => wx_cands.push(p),
+            "tencent files" => qq_cands.push(p),
+            "wxwork" => wxw_cands.push(p),
+            "larkshell" | "feishu" => fs_cands.push(p),
+            "dingtalk" => dt_cands.push(p),
+            _ => {}
+        }
+    }
+
+    let (wechat_v3, wechat_v4) = collect_wechat_roots(&wx_cands);
+    ChatAppRoots {
+        wechat_v3,
+        wechat_v4,
+        qq: collect_qq_roots(&qq_cands),
+        wxwork: collect_wxwork_roots(&wxw_cands),
+        feishu: collect_feishu_roots(&fs_cands),
+        dingtalk: collect_dingtalk_roots(&dt_cands),
+    }
 }
 
 fn is_helper_exe_name(low: &str) -> bool {

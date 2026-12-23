@@ -104,6 +104,14 @@ fn snapshots_path() -> PathBuf {
 }
 
 static SNAPSHOT_LOCK: Mutex<()> = Mutex::new(());
+static WEEKLY_SNAP_RUNNING: AtomicBool = AtomicBool::new(false);
+
+fn needs_weekly_snapshot(history: &[DiskSnapshot], now: u64) -> bool {
+    match history.last() {
+        None => true,
+        Some(last) => now.saturating_sub(last.scanned_at) >= SECS_7D,
+    }
+}
 
 fn load_snapshots(path: &Path) -> Result<Vec<DiskSnapshot>, String> {
     if std::fs::symlink_metadata(path).is_ok() && crate::util::has_reparse_ancestor_or_self(path) {
@@ -1089,7 +1097,7 @@ fn build_scan_tasks() -> Vec<ScanTask> {
             "Microsoft Edge 浏览器数据",
             la.join(r"Microsoft\Edge\User Data"),
             "浏览器数据",
-            "含常规缓存、网页离线存储（WebStorage / IndexedDB）与登录态；常规缓存已进一键清理，网页大站离线数据可在 Edge「设置 → Cookie 和网站权限」按站点清理",
+            "含常规缓存、网页离线大缓存与登录态；常规缓存已进一键清理，网页大站离线数据可在 Edge「设置 → Cookie 和网站权限」按站点清理",
             vec![
                 ("网页离线存储", r"Default\WebStorage"),
                 ("离线服务缓存", r"Default\Service Worker"),
@@ -1546,7 +1554,7 @@ fn build_actions(inp: &ActionInputs<'_>) -> Vec<DiagnoseAction> {
             )
         } else {
             let extra = if vm_auto && vm_os_lock {
-                "检测到当前仍处于「系统自动管理」且开启了系统盘强制保底（PagefileOnOsVolume=1），这是手动在系统窗口修改容易回弹的常见原因。"
+                "检测到当前仍处于「系统自动管理」且开启了系统盘强制保底策略，这是手动在系统窗口修改容易回弹的常见原因。"
             } else if vm_auto {
                 "检测到当前仍处于「系统自动管理」，高负载撑大后通常不会自动缩回。"
             } else {
@@ -2194,7 +2202,7 @@ pub fn run_c_diagnose(emit: &(dyn Fn(ScanProgress) + Sync)) -> Result<DiskDiagno
     let mut caveats = Vec::new();
     if winsxs_bytes > 0 {
         caveats.push(format!(
-            "Windows 组件库（WinSxS，表观约 {}）含大量系统硬链接共享文件，为避免重复夸大，未直接叠加进顶部占比条。",
+            "Windows 系统组件库（约 {}）含大量系统共享文件，为避免重复夸大，未直接叠加进顶部占比条。",
             fmt_size(winsxs_bytes)
         ));
     }
@@ -2269,9 +2277,142 @@ pub fn run_c_diagnose(emit: &(dyn Fn(ScanProgress) + Sync)) -> Result<DiskDiagno
     })
 }
 
+/// 轻量静默周快照：仅当用户主动打开主界面且距离上一份 C 盘基准快照已满 7 天（或尚无快照）时，
+/// 在后台以极短预算（<= 6 秒、跳过耗时系统组件统计）补录一份基准快照，供「谁在悄悄涨」直接做周/月净对比。
+pub fn maybe_capture_weekly_snapshot() -> Result<bool, String> {
+    let now = now_secs();
+    let snap_path = snapshots_path();
+    {
+        let _g = SNAPSHOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(history) = load_snapshots(&snap_path) {
+            if !needs_weekly_snapshot(&history, now) {
+                return Ok(false);
+            }
+        }
+    }
+    if WEEKLY_SNAP_RUNNING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Ok(false);
+    }
+    struct WeeklyGuard;
+    impl Drop for WeeklyGuard {
+        fn drop(&mut self) {
+            WEEKLY_SNAP_RUNNING.store(false, Ordering::Release);
+        }
+    }
+    let _guard = WeeklyGuard;
+
+    let (_, total_bytes, free_bytes) =
+        win::disk_space_bytes("C").ok_or_else(|| "无法读取 C 盘容量信息".to_string())?;
+    let used_bytes = total_bytes.saturating_sub(free_bytes);
+
+    let t0 = Instant::now();
+    let global_budget = Duration::from_secs(6);
+    let tasks: Vec<ScanTask> = build_scan_tasks()
+        .into_iter()
+        .filter(|t| !t.hardlink_note)
+        .collect();
+    let cursor = AtomicUsize::new(0);
+    let entries: Mutex<Vec<DiagnoseEntry>> = Mutex::new(Vec::with_capacity(tasks.len()));
+    let workers = 4usize.min(tasks.len().max(1));
+
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| loop {
+                if t0.elapsed() > global_budget {
+                    break;
+                }
+                let idx = cursor.fetch_add(1, Ordering::Relaxed);
+                if idx >= tasks.len() {
+                    break;
+                }
+                let task = &tasks[idx];
+                let st = walk_dir_stats(
+                    &task.path,
+                    &task.excluded,
+                    now,
+                    t0,
+                    global_budget,
+                    Duration::from_millis(task.per_task_budget_ms.min(600)),
+                );
+                if !st.truncated && st.bytes >= MIN_ENTRY_BYTES {
+                    entries.lock().unwrap_or_else(|e| e.into_inner()).push(DiagnoseEntry {
+                        name: task.name.clone(),
+                        path: task.path.to_string_lossy().to_string(),
+                        bytes: st.bytes,
+                        size_text: fmt_size(st.bytes),
+                        recent_7d_bytes: st.recent_7d,
+                        recent_30d_bytes: st.recent_30d,
+                        delta_bytes: None,
+                        tag: task.tag.clone(),
+                        note: String::new(),
+                        can_open: true,
+                        locked: false,
+                        hardlink_note: false,
+                        group_id: task.group_id.into(),
+                    });
+                }
+            });
+        }
+    });
+
+    let mut collected = entries.into_inner().unwrap_or_else(|e| e.into_inner());
+    let mut group_totals: HashMap<String, u64> = HashMap::new();
+    for e in &collected {
+        *group_totals.entry(e.group_id.clone()).or_insert(0) += e.bytes;
+    }
+    collected.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    let snap_dirs: Vec<SnapshotDirRecord> = collected
+        .into_iter()
+        .take(400)
+        .map(|e| SnapshotDirRecord {
+            path: e.path,
+            name: e.name,
+            group_id: e.group_id,
+            bytes: e.bytes,
+        })
+        .collect();
+    let cur_snap = DiskSnapshot {
+        scanned_at: now,
+        used_bytes,
+        free_bytes,
+        groups: group_totals,
+        dirs: snap_dirs,
+    };
+    let (_, count) = record_snapshot(&snap_path, cur_snap);
+    crate::logger::info(&format!(
+        "weekly C: snapshot captured silently in {}ms (total snapshots={count})",
+        t0.elapsed().as_millis()
+    ));
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weekly_snapshot_gate_respects_7_day_interval() {
+        assert!(needs_weekly_snapshot(&[], 1_000_000));
+        let recent = DiskSnapshot {
+            scanned_at: 1_000_000 - 3 * 86_400,
+            used_bytes: 100,
+            free_bytes: 100,
+            groups: HashMap::new(),
+            dirs: vec![],
+        };
+        assert!(!needs_weekly_snapshot(&[recent], 1_000_000));
+        let old = DiskSnapshot {
+            scanned_at: 1_000_000 - 8 * 86_400,
+            used_bytes: 100,
+            free_bytes: 100,
+            groups: HashMap::new(),
+            dirs: vec![],
+        };
+        assert!(needs_weekly_snapshot(&[old], 1_000_000));
+    }
 
     #[test]
     fn vssadmin_parser_reads_english_and_chinese_units() {

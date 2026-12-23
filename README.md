@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>干净、透明、让人敢点下去的 Windows 全盘清理与内存加速工具</b><br/>
-  <sub>免费开源 · 零广告零捆绑 · 13 MB 单文件免安装 · 默认无需管理员权限 · 简体中文 / English</sub>
+  <sub>免费开源 · 零广告零捆绑 · 11 MB 单文件免安装 · 默认无需管理员权限 · 简体中文 / English</sub>
 </p>
 
 <p align="center">
@@ -18,7 +18,7 @@
   <a href="https://github.com/privatevoidyou/Cleara/releases"><img src="https://img.shields.io/github/v/release/privatevoidyou/Cleara?display_name=tag&style=flat-square&color=111827" alt="Release" /></a>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-0ea5e9?style=flat-square" alt="Platform" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-22c55e?style=flat-square" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/Portable-~13%20MB%20Single%20EXE-6366f1?style=flat-square" alt="Portable" />
+  <img src="https://img.shields.io/badge/Portable-~11%20MB%20Single%20EXE-6366f1?style=flat-square" alt="Portable" />
 </p>
 
 <p align="center">
@@ -42,7 +42,7 @@
 
 我们想做一款**自己每天都放心装在电脑里、也敢直接发给父母和朋友用**的清理工具：
 
-1. **永远克制干净**：完全免费、MIT 开源、零广告、零静默后台扫盘；一个 13 MB 的单文件双击即用，平时只在右下角安静待命。
+1. **永远克制干净**：完全免费、MIT 开源、零广告、零打扰（仅在你点开主界面时轻提示新版）；一个 ~11 MB 的单文件双击即用，平时只在右下角安静待命。
 2. **把安全写死在引擎里，把选择权还给你**：Windows 系统核心、账号密码、SSH/云密钥由底层 Rust 引擎硬锁绝不触碰；其余大缓存、聊天媒体、旧安装包、手机整机备份全部用大白话写清**「它是什么、删了会怎样」**，由你勾选、确认，还支持一键临时改走回收站留后悔药。
 3. **不用 AI 也能 100% 离线畅用，接上 AI 更像随身懂电脑的朋友**：遇到不认识的文件夹或大软件，粘贴路径或截图问一句，只读 AI 帮你核实真盘大小、讲清后果并直接推到左侧待你勾选——不绑会员、不卖算力，直接复用你电脑里已有的本地 AI 或云模型。
 
@@ -63,8 +63,8 @@
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>⚡ 托盘内存加速 & 端口管理</h3>
-      <p>常驻系统托盘，左键秒弹磨砂悬浮小窗。按任务管理器一致的私有工作集统计，一键整理闲置后台内存<b>绝不关闭正在使用的软件或打断音频播放</b>；内置本地监听端口列表，方便开发者快速排查端口占用。</p>
+      <h3>⚡ 托盘内存加速 & 端口快搜秒杀</h3>
+      <p>托盘图标实时显示当前内存占比与状态条，左键或全局快捷键 <code>Ctrl+Alt+M</code> 秒弹磨砂悬浮小窗。按与任务管理器一致的口径统计内存，一键整理闲置后台内存<b>绝不关闭正在使用的软件或打断音频播放</b>；直接输入端口号（如 <code>3000</code> / <code>5173</code>）秒杀占用。</p>
     </td>
     <td width="50%" valign="top">
       <h3>📦 软件官方卸载 & 残留清扫</h3>
@@ -74,7 +74,7 @@
   <tr>
     <td width="50%" valign="top">
       <h3>🩺 C 盘体检 & 开机启动项</h3>
-      <p>直观拆解 C 盘空间去向（虚拟内存、休眠文件、隐藏目录、近 7/30 天悄悄变大的目录），支持按需迁移虚拟内存；开机启动与 Windows 任务管理器无损同步，每条都用大白话写明<b>「关掉之后会怎样」</b>。</p>
+      <p>直观拆解 C 盘空间去向（虚拟内存、休眠文件、隐藏目录），按周静默留存轻量快照追踪近 7/30 天悄悄变大的目录，支持一键三态切换虚拟内存方案；开机启动与 Windows 任务管理器无损同步，每条都用大白话写明<b>「关掉之后会怎样」</b>。</p>
     </td>
     <td width="50%" valign="top">
       <h3>🎨 7 套材质皮肤 · 中英双语</h3>

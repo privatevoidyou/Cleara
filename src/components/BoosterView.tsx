@@ -115,6 +115,7 @@ export function BoosterView({
   const rowAnimRafRef = useRef<number | null>(null);
   const unmountedRef = useRef(false);
   const listRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   boostingRef.current = boosting;
   trimmingRef.current = trimmingKey !== null;
   snapRef.current = snap;
@@ -355,6 +356,9 @@ export function BoosterView({
             setRowDeltas({});
           }
           if (listRef.current) listRef.current.scrollTop = 0;
+          window.setTimeout(() => {
+            if (!unmountedRef.current) searchInputRef.current?.focus();
+          }, 70);
           void reload(false);
         }),
       );
@@ -365,6 +369,24 @@ export function BoosterView({
       unsubs.forEach((fn) => fn());
     };
   }, [isPopup, reload]);
+
+  useEffect(() => {
+    if (!isPopup) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !ctxMenu) {
+        e.preventDefault();
+        if (query) {
+          setQuery('');
+        } else if (confirmPortKey) {
+          setConfirmPortKey(null);
+        } else {
+          void api.toggleBoosterPopup();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isPopup, ctxMenu, query, confirmPortKey]);
 
   useEffect(() => {
     if (!ctxMenu) return;
@@ -675,6 +697,7 @@ export function BoosterView({
   };
 
   const q = query.trim().toLowerCase();
+  const portQ = q.replace(/^:/, '');
 
   const appGroups = useMemo(() => {
     const list = (snap?.groups ?? []).filter((g) => g.kind !== 'background');
@@ -701,21 +724,30 @@ export function BoosterView({
 
   const { userPorts, sysPorts } = useMemo(() => {
     const all = snap?.ports ?? [];
-    const matched = q
+    const matched = portQ
       ? all.filter(
           (p) =>
-            String(p.port).includes(q) ||
-            p.localAddr.toLowerCase().includes(q) ||
-            p.name.toLowerCase().includes(q) ||
-            p.exeName.toLowerCase().includes(q) ||
-            p.parentName.toLowerCase().includes(q),
+            String(p.port).includes(portQ) ||
+            p.localAddr.toLowerCase().includes(portQ) ||
+            p.name.toLowerCase().includes(portQ) ||
+            p.exeName.toLowerCase().includes(portQ) ||
+            p.parentName.toLowerCase().includes(portQ),
         )
       : all;
     return {
       userPorts: matched.filter((p) => !p.protected),
       sysPorts: matched.filter((p) => p.protected),
     };
-  }, [snap, q]);
+  }, [snap, portQ]);
+
+  // 输入纯端口号（如 3000 / :5173）且当前标签无软件匹配但存在对应监听端口时，自动切到「端口」页秒杀
+  useEffect(() => {
+    if (tab === 'ports' || !/^:?\d{2,5}$/.test(q)) return;
+    const curEmpty = (tab === 'apps' ? appGroups : bgGroups).length === 0;
+    if (curEmpty && userPorts.length + sysPorts.length > 0) {
+      setTab('ports');
+    }
+  }, [tab, q, appGroups, bgGroups, userPorts.length, sysPorts.length]);
 
   const { checkedCount, checkedBytes } = useMemo(() => {
     let cnt = 0;
@@ -855,12 +887,13 @@ export function BoosterView({
             <div className="search-pill glass-card boost-search inline">
               <Icon name="search" />
               <input
+                ref={searchInputRef}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={
                   tab === 'ports'
-                    ? t('搜端口号或程序名…', 'Search port or process…')
-                    : t('搜软件名称（如微信、浏览器）…', 'Search running apps…')
+                    ? t('搜端口号（3000/5173）或程序名…', 'Search port (3000/5173) or process…')
+                    : t('搜软件名或端口号（如 3000）…', 'Search apps or port (e.g. 3000)…')
                 }
               />
               {query ? (
@@ -881,12 +914,13 @@ export function BoosterView({
           <div className="search-pill glass-card boost-search">
             <Icon name="search" />
             <input
+              ref={searchInputRef}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={
                 tab === 'ports'
-                  ? t('搜索端口号或服务…', 'Search port or service…')
-                  : t('搜索正在运行的软件…', 'Search running apps…')
+                  ? t('输入端口号（如 3000 / 5173）秒杀…', 'Type port (3000 / 5173) to kill…')
+                  : t('搜软件名或直接输端口号（如 3000）…', 'Search apps or type a port (3000)…')
               }
             />
             {query ? (
@@ -900,6 +934,28 @@ export function BoosterView({
               </button>
             ) : null}
           </div>
+        ) : null}
+
+        {tab !== 'ports' && q && userPorts.length > 0 ? (
+          <button
+            type="button"
+            className="port-jump-banner"
+            onClick={() => setTab('ports')}
+          >
+            <span>
+              {t(
+                `发现 ${userPorts.length} 个相关监听端口（${userPorts
+                  .slice(0, 3)
+                  .map((p) => `:${p.port}`)
+                  .join('、')}${userPorts.length > 3 ? '…' : ''}）`,
+                `${userPorts.length} matching listening port${userPorts.length > 1 ? 's' : ''} (${userPorts
+                  .slice(0, 3)
+                  .map((p) => `:${p.port}`)
+                  .join(', ')})`,
+              )}
+            </span>
+            <b>{t('切到端口释放 →', 'View Ports →')}</b>
+          </button>
         ) : null}
 
         {snap ? (
@@ -993,8 +1049,8 @@ export function BoosterView({
               title={
                 snap.elevated
                   ? t(
-                      '安全回收系统低优先级备用缓存页（Standby List），绝不打断音频播放与系统服务',
-                      'Safely purge low-priority Standby List pages without interrupting audio or services',
+                      '安全回收系统闲置的内存缓存页，绝不打断音频播放与系统服务',
+                      'Safely reclaim idle system memory cache pages without interrupting audio or services',
                     )
                   : isPopup
                     ? t(
@@ -1003,7 +1059,7 @@ export function BoosterView({
                       )
                     : t(
                         '需点右侧「按需提权」后启用（仅用于内存备用缓存回收，绝不删除系统盘文件）',
-                        'Click "Admin Mode" on the right to enable Standby List purge',
+                        'Click "Admin Mode" on the right to enable deep idle memory cache trim',
                       )
               }
             >
@@ -1017,8 +1073,8 @@ export function BoosterView({
                 disabled={boosting}
                 onClick={() => void relaunchAdmin()}
                 title={t(
-                  '以管理员身份重启以开启深度回收 Standby List（文件清理仍硬封死 C:\\Windows）',
-                  'Relaunch as Administrator for Standby List purge (C:\\Windows remains locked)',
+                  '以管理员身份重启以开启深度回收闲置系统缓存（文件清理仍硬封死 C:\\Windows）',
+                  'Relaunch as Administrator for deep idle memory cache trim (C:\\Windows remains locked)',
                 )}
               >
                 <span>{t('按需提权', 'Admin Mode')}</span>
@@ -1059,6 +1115,23 @@ export function BoosterView({
             </div>
           ) : (
             <>
+              {!q && userPorts.length > 1 ? (
+                <div className="port-quick-strip" aria-label={t('快速筛选端口', 'Quick filter ports')}>
+                  <span className="port-quick-cap">{t('快捷定位：', 'Quick jump:')}</span>
+                  {userPorts.slice(0, 6).map((p) => (
+                    <button
+                      key={`q:${p.port}:${p.pid}`}
+                      type="button"
+                      className="port-quick-chip"
+                      onClick={() => setQuery(String(p.port))}
+                      title={`${p.name} (${p.exeName})`}
+                    >
+                      <code>:{p.port}</code>
+                      <span>{p.name}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
               {userPorts.map((p, idx) => {
                 const rk = `${p.protocol}:${p.localAddr}:${p.port}:${p.pid}:${p.created100ns}`;
                 const asking = confirmPortKey === rk;
@@ -1296,8 +1369,8 @@ export function BoosterView({
                   title={
                     g.privateBytes > 0
                       ? t(
-                          `专用物理内存（与任务管理器一致）${g.sizeText} · 虚拟提交 ${fmtBytes(g.privateBytes)}`,
-                          `Private working set ${g.sizeText} · Commit ${fmtBytes(g.privateBytes)}`,
+                          `实际占用内存（与任务管理器一致）${g.sizeText} · 虚拟提交 ${fmtBytes(g.privateBytes)}`,
+                          `Active RAM usage (matches Task Manager) ${g.sizeText} · Commit ${fmtBytes(g.privateBytes)}`,
                         )
                       : undefined
                   }

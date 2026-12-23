@@ -273,6 +273,8 @@ export interface Settings {
   theme: ThemeId;
   language?: LanguagePref;
   minimizeToTray?: boolean;
+  trayRamIcon?: boolean;
+  boosterHotkeyEnabled?: boolean;
   updateMirrorUrl?: string;
   autoCheckUpdates?: boolean;
   lastUpdateCheckAt?: number;

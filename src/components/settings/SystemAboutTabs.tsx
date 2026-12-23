@@ -338,6 +338,38 @@ export function GeneralTab({
         </div>
         <div className="sg-row">
           <div className="sg-copy">
+            <b>{t('托盘图标实时显示内存占比', 'Live RAM % on Tray Icon')}</b>
+            <span>
+              {t(
+                '在右下角任务栏实时显示当前内存百分比与绿/黄/红负载条，无需点开就能一眼掌握占用',
+                'Shows live RAM percentage and color load bar directly on the taskbar tray icon',
+              )}
+            </span>
+          </div>
+          <LiquidSwitch
+            label={t('托盘图标实时显示内存占比', 'Live RAM % on Tray Icon')}
+            checked={form.trayRamIcon ?? true}
+            onChange={(v) => void updateAndSave('trayRamIcon', v)}
+          />
+        </div>
+        <div className="sg-row">
+          <div className="sg-copy">
+            <b>{t('全局快捷键秒开内存与端口小窗（Ctrl+Alt+M）', 'Global Shortcut for Booster Popover (Ctrl+Alt+M)')}</b>
+            <span>
+              {t(
+                '在任意界面按下 Ctrl+Alt+M 立即呼出或收起托盘小窗，支持直接输入端口号（如 3000 / 5173）秒杀占用',
+                'Press Ctrl+Alt+M anywhere to summon or hide the tray popover — type a port like 3000 or 5173 to kill it fast',
+              )}
+            </span>
+          </div>
+          <LiquidSwitch
+            label={t('全局快捷键秒开内存与端口小窗（Ctrl+Alt+M）', 'Global Shortcut for Booster Popover (Ctrl+Alt+M)')}
+            checked={form.boosterHotkeyEnabled ?? true}
+            onChange={(v) => void updateAndSave('boosterHotkeyEnabled', v)}
+          />
+        </div>
+        <div className="sg-row">
+          <div className="sg-copy">
             <b>{t('开机自动启动（后台静默驻留托盘）', 'Launch Silently in Tray at Boot')}</b>
             <span>
               {t(

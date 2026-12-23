@@ -30,7 +30,7 @@ use model::{
 };
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::Emitter;
 
@@ -38,6 +38,136 @@ static TRAY_READY: AtomicBool = AtomicBool::new(false);
 static JUST_UPDATED: AtomicBool = AtomicBool::new(false);
 static LAST_BOOSTER_SHOW_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_BOOSTER_HIDE_MS: AtomicU64 = AtomicU64::new(0);
+static HOTKEY_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+static LAST_TRAY_ICON_STATE: AtomicU32 = AtomicU32::new(u32::MAX);
+
+const WM_HOTKEY: u32 = 0x0312;
+const WM_QUIT: u32 = 0x0012;
+const WM_APP_HOTKEY_ENABLE: u32 = 0x8001;
+const WM_APP_HOTKEY_DISABLE: u32 = 0x8002;
+const HOTKEY_ID_BOOSTER: i32 = 0x434C;
+
+#[repr(C)]
+struct WinPoint {
+    x: i32,
+    y: i32,
+}
+
+#[repr(C)]
+struct WinMsg {
+    hwnd: *mut std::ffi::c_void,
+    message: u32,
+    w_param: usize,
+    l_param: isize,
+    time: u32,
+    pt: WinPoint,
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn RegisterHotKey(h_wnd: *mut std::ffi::c_void, id: i32, fs_modifiers: u32, vk: u32) -> i32;
+    fn UnregisterHotKey(h_wnd: *mut std::ffi::c_void, id: i32) -> i32;
+    fn GetMessageW(
+        lp_msg: *mut WinMsg,
+        h_wnd: *mut std::ffi::c_void,
+        w_msg_filter_min: u32,
+        w_msg_filter_max: u32,
+    ) -> i32;
+    fn PeekMessageW(
+        lp_msg: *mut WinMsg,
+        h_wnd: *mut std::ffi::c_void,
+        w_msg_filter_min: u32,
+        w_msg_filter_max: u32,
+        w_remove_msg: u32,
+    ) -> i32;
+    fn PostThreadMessageW(id_thread: u32, msg: u32, w_param: usize, l_param: isize) -> i32;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetCurrentThreadId() -> u32;
+}
+
+/// 启动原生 Win32 全局热键监听线程（Ctrl+Alt+M 秒开/收起托盘内存与端口小窗），零第三方依赖
+fn start_booster_hotkey_listener(app: tauri::AppHandle, initial_enabled: bool) {
+    const MOD_ALT: u32 = 0x0001;
+    const MOD_CONTROL: u32 = 0x0002;
+    const MOD_NOREPEAT: u32 = 0x4000;
+    const VK_M: u32 = 0x4D;
+
+    std::thread::spawn(move || unsafe {
+        let mut msg: WinMsg = std::mem::zeroed();
+        // 先建立线程消息队列，再发布 thread_id 供主线程动态开关热键
+        let _ = PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, 0);
+        let tid = GetCurrentThreadId();
+        HOTKEY_THREAD_ID.store(tid, Ordering::Release);
+
+        let mut registered = false;
+        let register_now = |reg: &mut bool| {
+            if *reg {
+                return;
+            }
+            if RegisterHotKey(
+                std::ptr::null_mut(),
+                HOTKEY_ID_BOOSTER,
+                MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
+                VK_M,
+            ) != 0
+            {
+                *reg = true;
+                logger::info("global hotkey Ctrl+Alt+M registered");
+            } else {
+                logger::warn("global hotkey Ctrl+Alt+M unavailable (already claimed by another app)");
+            }
+        };
+        let unregister_now = |reg: &mut bool| {
+            if *reg {
+                let _ = UnregisterHotKey(std::ptr::null_mut(), HOTKEY_ID_BOOSTER);
+                *reg = false;
+            }
+        };
+
+        if initial_enabled {
+            register_now(&mut registered);
+        }
+
+        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            match msg.message {
+                WM_HOTKEY if msg.w_param == HOTKEY_ID_BOOSTER as usize => {
+                    toggle_booster_at(&app, None);
+                }
+                WM_APP_HOTKEY_ENABLE => register_now(&mut registered),
+                WM_APP_HOTKEY_DISABLE => unregister_now(&mut registered),
+                _ => {}
+            }
+        }
+        unregister_now(&mut registered);
+        HOTKEY_THREAD_ID.store(0, Ordering::Release);
+    });
+}
+
+fn sync_booster_hotkey(enabled: bool) {
+    let tid = HOTKEY_THREAD_ID.load(Ordering::Acquire);
+    if tid != 0 {
+        let msg = if enabled {
+            WM_APP_HOTKEY_ENABLE
+        } else {
+            WM_APP_HOTKEY_DISABLE
+        };
+        unsafe {
+            let _ = PostThreadMessageW(tid, msg, 0, 0);
+        }
+    }
+}
+
+fn stop_booster_hotkey() {
+    let tid = HOTKEY_THREAD_ID.load(Ordering::Acquire);
+    if tid != 0 {
+        unsafe {
+            let _ = PostThreadMessageW(tid, WM_QUIT, 0, 0);
+        }
+    }
+}
 
 fn lock_or_recover<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -614,6 +744,7 @@ fn save_settings(
     let saved = settings::merge_and_save_from_ui(s)?;
     let _ = app.emit("theme-changed", &saved.theme);
     let _ = app.emit("language-changed", &saved.language);
+    sync_booster_hotkey(saved.booster_hotkey_enabled);
     refresh_tray_locale(&app, &saved.language);
     // 保护配置变更后立即作废尚未执行的预览快照
     lock_or_recover(&state.frozen_plans).clear();
@@ -1271,6 +1402,13 @@ async fn diagnose_c_drive(app: tauri::AppHandle) -> Result<DiskDiagnoseResult, S
 }
 
 #[tauri::command]
+async fn maybe_capture_weekly_disk_snapshot() -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(diagnose::maybe_capture_weekly_snapshot)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn open_system_tool(tool_id: String) -> Result<String, String> {
     win::open_system_tool(&tool_id)
 }
@@ -1343,10 +1481,7 @@ async fn booster_run(
     })
     .await
     .map_err(|e| e.to_string())?;
-    if let Some(tray) = app.tray_by_id("cleaner-tray") {
-        let is_en_now = util::is_english_ui(&settings::load().language);
-        let _ = tray.set_tooltip(Some(tray_tooltip_text(rep.after_percent, is_en_now)));
-    }
+    apply_tray_visual(&app, rep.after_percent, None);
     let _ = app.emit("booster-changed", ());
     Ok(rep)
 }
@@ -1378,11 +1513,46 @@ fn get_language() -> String {
     settings::load().language
 }
 
-fn tray_tooltip_text(mem_pct: u32, is_en: bool) -> String {
+fn tray_tooltip_text(mem_pct: u32, is_en: bool, hotkey_enabled: bool) -> String {
     if is_en {
-        format!("Cleara · RAM {}% (Left-click: Booster, Right-click: Menu)", mem_pct)
+        if hotkey_enabled {
+            format!("Cleara · RAM {}% (Click or Ctrl+Alt+M: Booster)", mem_pct)
+        } else {
+            format!("Cleara · RAM {}% (Left-click: Booster, Right-click: Menu)", mem_pct)
+        }
+    } else if hotkey_enabled {
+        format!("Cleara · 内存 {}%（左键或 Ctrl+Alt+M 秒开加速）", mem_pct)
     } else {
         format!("Cleara · 内存 {}%（左键打开加速，右键菜单）", mem_pct)
+    }
+}
+
+/// 同步托盘悬停提示与动态内存% 图标（仅当状态变化时重绘图标，几乎零 CPU 开销）
+fn apply_tray_visual(app: &tauri::AppHandle, mem_pct: u32, custom_tooltip: Option<String>) {
+    if !TRAY_READY.load(Ordering::Relaxed) {
+        return;
+    }
+    let Some(tray) = app.tray_by_id("cleaner-tray") else {
+        return;
+    };
+    let st = settings::load();
+    let is_en = util::is_english_ui(&st.language);
+    let tip = custom_tooltip.unwrap_or_else(|| tray_tooltip_text(mem_pct, is_en, st.booster_hotkey_enabled));
+    let _ = tray.set_tooltip(Some(tip));
+
+    let desired_state = if st.tray_ram_icon {
+        mem_pct.min(100)
+    } else {
+        1000
+    };
+    let prev = LAST_TRAY_ICON_STATE.swap(desired_state, Ordering::Relaxed);
+    if prev != desired_state {
+        if st.tray_ram_icon {
+            let rgba = booster::render_tray_ram_icon_rgba(mem_pct);
+            let _ = tray.set_icon(Some(tauri::image::Image::new_owned(rgba, 32, 32)));
+        } else if let Some(icon) = app.default_window_icon().cloned() {
+            let _ = tray.set_icon(Some(icon));
+        }
     }
 }
 
@@ -1393,14 +1563,14 @@ fn build_tray_menu(
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
     let (lbl_boost, lbl_trim, lbl_main, lbl_quit) = if is_en {
         (
-            "Open Memory Booster",
+            "Open Memory Booster (Ctrl+Alt+M)",
             "Quick Trim Background RAM",
             "Open Cleara",
             "Quit Cleara",
         )
     } else {
         (
-            "打开内存加速",
+            "打开内存与端口加速 (Ctrl+Alt+M)",
             "一键整理后台内存",
             "打开 Cleara 主窗口",
             "退出 Cleara",
@@ -1432,7 +1602,7 @@ fn refresh_tray_locale(app: &tauri::AppHandle, lang: &str) {
             let _ = tray.set_menu(Some(menu));
         }
         let pct = booster::mem_status().percent;
-        let _ = tray.set_tooltip(Some(tray_tooltip_text(pct, is_en)));
+        apply_tray_visual(app, pct, None);
     }
 }
 
@@ -1796,6 +1966,7 @@ fn try_exit_safely(app: &tauri::AppHandle) -> bool {
             c.store(true, Ordering::Relaxed);
         }
     }
+    stop_booster_hotkey();
     app.exit(0);
     true
 }
@@ -1891,8 +2062,10 @@ pub fn run() {
                 });
             }
 
-            let init_is_en = util::is_english_ui(&settings::load().language);
-            // 预创建常驻托盘的「内存加速」磨砂悬浮小窗（初始隐藏，点托盘秒弹）
+            let init_settings = settings::load();
+            let init_is_en = util::is_english_ui(&init_settings.language);
+            start_booster_hotkey_listener(app.handle().clone(), init_settings.booster_hotkey_enabled);
+            // 预创建常驻托盘的「内存加速」磨砂悬浮小窗（初始隐藏，点托盘或按 Ctrl+Alt+M 秒弹）
             if let Ok(bw) = WebviewWindowBuilder::new(
                 app,
                 "booster",
@@ -1940,7 +2113,11 @@ pub fn run() {
                 let mut tb = TrayIconBuilder::with_id("cleaner-tray")
                     .menu(&menu)
                     .show_menu_on_left_click(false)
-                    .tooltip(tray_tooltip_text(mem.percent, init_is_en))
+                    .tooltip(tray_tooltip_text(
+                        mem.percent,
+                        init_is_en,
+                        init_settings.booster_hotkey_enabled,
+                    ))
                     .on_menu_event(|app, ev| match ev.id().as_ref() {
                         "tray_booster" => toggle_booster_at(app, None),
                         "tray_quick_trim" => {
@@ -1957,18 +2134,17 @@ pub fn run() {
                                         })
                                         .await
                                         {
-                                            if let Some(tray) = h.tray_by_id("cleaner-tray") {
-                                                let is_en_now =
-                                                    util::is_english_ui(&settings::load().language);
-                                                let _ = tray.set_tooltip(Some(if is_en_now {
-                                                    format!("Cleara · RAM {}% (Trimmed)", rep.after_percent)
-                                                } else {
-                                                    format!(
-                                                        "Cleara · 内存 {}%（{}）",
-                                                        rep.after_percent, rep.summary
-                                                    )
-                                                }));
-                                            }
+                                            let is_en_now =
+                                                util::is_english_ui(&settings::load().language);
+                                            let custom_tip = if is_en_now {
+                                                format!("Cleara · RAM {}% (Trimmed)", rep.after_percent)
+                                            } else {
+                                                format!(
+                                                    "Cleara · 内存 {}%（{}）",
+                                                    rep.after_percent, rep.summary
+                                                )
+                                            };
+                                            apply_tray_visual(&h, rep.after_percent, Some(custom_tip));
                                             let _ = h.emit("booster-changed", ());
                                         }
                                     });
@@ -1995,13 +2171,18 @@ pub fn run() {
                             );
                         }
                     });
-                if let Some(icon) = app.default_window_icon().cloned() {
+                if init_settings.tray_ram_icon {
+                    let rgba = booster::render_tray_ram_icon_rgba(mem.percent);
+                    tb = tb.icon(tauri::image::Image::new_owned(rgba, 32, 32));
+                    LAST_TRAY_ICON_STATE.store(mem.percent.min(100), Ordering::Relaxed);
+                } else if let Some(icon) = app.default_window_icon().cloned() {
                     tb = tb.icon(icon);
+                    LAST_TRAY_ICON_STATE.store(1000, Ordering::Relaxed);
                 }
                 if tb.build(app).is_ok() {
                     TRAY_READY.store(true, Ordering::Relaxed);
                     log_line("tray icon installed");
-                    // 轻量后台定时刷新托盘悬停内存占比（仅占比变化时更新，避免托盘提示永远停在开机瞬间）
+                    // 轻量后台定时刷新托盘动态内存% 图标与悬停提示（仅百分比变化时才重绘，极低占用）
                     let tray_app = app.handle().clone();
                     let initial_pct = mem.percent;
                     tauri::async_runtime::spawn(async move {
@@ -2015,11 +2196,7 @@ pub fn run() {
                             let cur = booster::mem_status().percent;
                             if cur != last_pct {
                                 last_pct = cur;
-                                if let Some(tray) = tray_app.tray_by_id("cleaner-tray") {
-                                    let is_en_now =
-                                        util::is_english_ui(&settings::load().language);
-                                    let _ = tray.set_tooltip(Some(tray_tooltip_text(cur, is_en_now)));
-                                }
+                                apply_tray_visual(&tray_app, cur, None);
                             }
                         }
                     });
@@ -2082,6 +2259,7 @@ pub fn run() {
             scan_app_residuals,
             clean_app_residuals,
             diagnose_c_drive,
+            maybe_capture_weekly_disk_snapshot,
             get_virtual_memory_info,
             configure_virtual_memory,
             open_system_tool,

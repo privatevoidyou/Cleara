@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>A clean, transparent Windows disk cleaner & tray memory booster you can actually trust.</b><br/>
-  <sub>Free & Open Source · Zero Ads · ~13 MB Single Portable EXE · Runs Without Admin · English / 简体中文</sub>
+  <sub>Free & Open Source · Zero Ads · ~11 MB Single Portable EXE · Runs Without Admin · English / 简体中文</sub>
 </p>
 
 <p align="center">
@@ -18,7 +18,7 @@
   <a href="https://github.com/privatevoidyou/Cleara/releases"><img src="https://img.shields.io/github/v/release/privatevoidyou/Cleara?display_name=tag&style=flat-square&color=111827" alt="Release" /></a>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-0ea5e9?style=flat-square" alt="Platform" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-22c55e?style=flat-square" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/Portable-~13%20MB%20Single%20EXE-6366f1?style=flat-square" alt="Portable" />
+  <img src="https://img.shields.io/badge/Portable-~11%20MB%20Single%20EXE-6366f1?style=flat-square" alt="Portable" />
 </p>
 
 <p align="center">
@@ -40,7 +40,7 @@ Every Windows user knows the frustration of seeing a red `C:` drive and facing t
 
 **We built Cleara to be the cleaner we always wished existed** — something clean enough to run on our own machines every day, and safe enough to hand to non-technical friends and family:
 
-1. **Quiet, light, and honest**: 100% free, MIT open source, zero ads, zero sneaky background disk scans. One ~13 MB portable `.exe` that launches immediately without administrator prompts.
+1. **Quiet, light, and honest**: 100% free, MIT open source, zero ads, zero tray interruptions (update notices appear only when you open the main window). One ~11 MB portable `.exe` that launches immediately without administrator prompts.
 2. **Engine-level safety, user-level control**: Windows OS components, account credentials, and SSH/cloud keys are hard-locked inside the Rust deletion engine. Everything else — caches, old installers, chat media, phone backups — is explained in plain language so **you** decide what goes, with a 1-click Recycle Bin safety toggle before every clean.
 3. **100% offline-capable, smarter when paired with your AI**: Every core feature works completely offline with zero AI setup. When you run into an unfamiliar folder or app, you can optionally ask the built-in **read-only AI advisor** (reusing local tools like Claude Code, Codex, Antigravity, Ollama, or your own API key) to inspect it, explain the impact clearly, and queue suggestions for you to review.
 
@@ -61,8 +61,8 @@ Every Windows user knows the frustration of seeing a red `C:` drive and facing t
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>⚡ Quiet Tray Memory & Port Booster</h3>
-      <p>Lives quietly in the system tray with an instant frosted popover. Measures accurate Private Working Set memory matching Task Manager, trims idle background memory <b>without closing active apps or interrupting audio playback</b>, and includes a built-in listening port manager for developers.</p>
+      <h3>⚡ Live RAM% Tray & Instant Port Killer</h3>
+      <p>Displays live RAM% right on the taskbar tray icon; summon the frosted popover anytime via click or <code>Ctrl+Alt+M</code>. Matches Task Manager RAM usage, trims idle memory <b>without closing active apps or interrupting audio</b>, and lets you type a port like <code>3000</code> or <code>5173</code> to kill stuck dev servers instantly.</p>
     </td>
     <td width="50%" valign="top">
       <h3>📦 Safe Uninstaller & Residual Cleaner</h3>
@@ -72,7 +72,7 @@ Every Windows user knows the frustration of seeing a red `C:` drive and facing t
   <tr>
     <td width="50%" valign="top">
       <h3>🩺 C-Drive Health & Startup Manager</h3>
-      <p>Breaks down where <code>C:</code> space actually went (pagefile, hibernation, hidden folders, 7-day / 30-day growth trends) with safe pagefile management. Startup toggles stay cleanly synced with Windows Task Manager, paired with plain-language <b>"what happens if I turn this off?"</b> hints.</p>
+      <p>Breaks down where <code>C:</code> space actually went (pagefile, hibernation, hidden folders) and saves quiet weekly snapshots to track 7-day / 30-day growth trends, with one-click virtual memory presets. Startup toggles stay cleanly synced with Windows Task Manager, paired with plain-language <b>"what happens if I turn this off?"</b> hints.</p>
     </td>
     <td width="50%" valign="top">
       <h3>🎨 7 Crafted Themes · Bilingual UI</h3>

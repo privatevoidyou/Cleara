@@ -228,6 +228,12 @@ pub struct Settings {
     /// 关闭主窗口时是否隐藏到系统托盘以保持内存加速常驻
     #[serde(default = "default_true")]
     pub minimize_to_tray: bool,
+    /// 是否在托盘图标上实时绘制当前内存占用百分比与状态条
+    #[serde(default = "default_true")]
+    pub tray_ram_icon: bool,
+    /// 是否启用全局快捷键 Ctrl+Alt+M 秒开/收起托盘内存与端口小窗
+    #[serde(default = "default_true")]
+    pub booster_hotkey_enabled: bool,
     /// 可选：Cloudflare R2 / Pages 国内加速更新镜像域名（HTTPS）
     #[serde(default)]
     pub update_mirror_url: String,
@@ -274,6 +280,8 @@ impl Default for Settings {
             theme: default_theme(),
             language: default_language(),
             minimize_to_tray: true,
+            tray_ram_icon: true,
+            booster_hotkey_enabled: true,
             update_mirror_url: String::new(),
             auto_check_updates: true,
             last_update_check_at: 0,

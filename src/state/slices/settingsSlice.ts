@@ -307,6 +307,12 @@ export function createSettingsSlice(set: StoreSet, get: StoreGet): SettingsSlice
       );
     }
     await get().maybeAutoCheckUpdates({ onOpen: true });
+    if (!rt.weeklySnapAttempted && typeof window !== 'undefined') {
+      rt.weeklySnapAttempted = true;
+      window.setTimeout(() => {
+        api.maybeCaptureWeeklyDiskSnapshot().catch(() => {});
+      }, 5000);
+    }
   },
 
   dismissUpdateBanner(tag) {

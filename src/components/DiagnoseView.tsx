@@ -672,8 +672,8 @@ export function DiagnoseView() {
                           <span
                             className="vm-pill warn"
                             title={t(
-                              '注册表 PagefileOnOsVolume=1 会阻止直接把 C 盘设为无分页文件',
-                              'Registry PagefileOnOsVolume=1 forces a reserve pagefile on C:',
+                              'Windows 当前开启了系统盘强制保底策略，会阻止手动将 C 盘设为无分页文件（点下方一键迁离会自动解除）',
+                              'Windows currently enforces a reserve pagefile on C: (cleared automatically when moving completely off C:)',
                             )}
                           >
                             {t('系统盘强制保底已开', 'OS Reserve Enforced')}

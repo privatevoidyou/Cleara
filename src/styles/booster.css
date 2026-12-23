@@ -179,6 +179,72 @@
   place-items: center;
   color: var(--w-fg3);
 }
+
+.port-jump-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  background: var(--w-info-bg);
+  border: 1px solid color-mix(in srgb, var(--w-info) 24%, transparent);
+  color: var(--w-fg2);
+  font-size: 11.4px;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+.port-jump-banner:hover {
+  background: color-mix(in srgb, var(--w-info) 14%, transparent);
+}
+.port-jump-banner b {
+  color: var(--w-info);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.port-quick-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 6px 10px 8px;
+  border-bottom: 1px solid var(--w-hair);
+}
+.port-quick-cap {
+  font-size: 11px;
+  color: var(--w-fg3);
+  margin-right: 2px;
+}
+.port-quick-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--w-recess);
+  border: 1px solid var(--w-hair);
+  color: var(--w-fg2);
+  font-size: 11px;
+  max-width: 150px;
+  cursor: pointer;
+  transition: background 130ms ease, border-color 130ms ease, color 130ms ease;
+}
+.port-quick-chip:hover {
+  background: var(--w-hover);
+  border-color: var(--w-border);
+  color: var(--w-fg);
+}
+.port-quick-chip code {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--w-fg);
+}
+.port-quick-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .boost-wl-chip svg {
   width: 10px;
   height: 10px;

@@ -1003,7 +1003,7 @@ export function locDiagnoseCaveat(text: string, en = isEnglish()): string {
   if (text.includes('管理员') && text.includes('还原点')) {
     return 'Run as Administrator to read System Volume Information (Restore Points) size accurately.';
   }
-  if (text.includes('WinSxS') || text.includes('硬链接')) {
+  if (text.includes('WinSxS') || text.includes('硬链接') || text.includes('系统组件库')) {
     return 'Windows component files share disk storage with system binaries and are not double-counted.';
   }
   return translateKnownPhrases(text);
