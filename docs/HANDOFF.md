@@ -1,7 +1,7 @@
 # Cleara 项目接手与运维指南（Handoff）
 
 > 更新日期：2026-12-23  
-> 当前已发版版本：**`v0.8.1`**（已推送 `origin/main` + 标签 `v0.8.1`，触发 GitHub Actions 自动构建 Release 并已部署至 Cloudflare Pages `https://cleara-app.pages.dev` 供客户端原地热更新）  
+> 当前已发版版本：**`v0.8.2`**（已推送 `origin/main` + 标签 `v0.8.2`，触发 GitHub Actions 自动构建 Release 并已部署至 Cloudflare Pages `https://cleara-app.pages.dev` 供客户端原地热更新）  
 > 配套路线图：[`docs/ROADMAP.md`](./ROADMAP.md) · 发版命令速查：[`docs/DEPLOY_CLOUDFLARE_GITHUB.md`](./DEPLOY_CLOUDFLARE_GITHUB.md) · 一键发版脚本：[`scripts/release.ps1`](../scripts/release.ps1)
 
 这份文档用于任意新会话或新协作者**零上下文直接接手 Cleara 的开发、安全底线、架构不变量、版本演进路线与远端热更发布**。
@@ -47,8 +47,8 @@
 - **工作目录**：`f:\computer_cleaner`
 - **技术栈**：Tauri 2 + Rust (`src-tauri/`) + React 19 + TypeScript + Vite (`src/`)，默认零管理员权限（`asInvoker`），单文件绿色便携版约 **11.3 MB**（含 `http2` + 动态 `system-proxy` + 内嵌赞赏码与完整双语，开启 `opt-level = "z"` + LTO + strip）。
 - **线上三源架构**：
-  - **官网与当前热更主源（Cloudflare Pages）**：`https://cleara-app.pages.dev`（项目名 `cleara-app`，Account ID `9e3a06857bfe06fd9992d9913c809967`）→ **当前线上版本 `v0.8.1`**（`11,896,832` 字节，SHA-256 `24f8fbd2d5bc4c7425fd1502438d0fe02c3eb13217ec55544242200d39a2c6f0`）。
-  - **GitHub 开源主仓**：`https://github.com/privatevoidyou/Cleara`（远程名 `origin`，`main` 与 `v0.8.1` 已同步；`.github/workflows/release.yml` 已上线自动构建并发布 GitHub Releases 附便携包 + `SHA256SUMS.txt` + `latest.json`）。
+  - **官网与当前热更主源（Cloudflare Pages）**：`https://cleara-app.pages.dev`（项目名 `cleara-app`，Account ID `9e3a06857bfe06fd9992d9913c809967`）→ **当前线上版本 `v0.8.2`**（`11,899,392` 字节，SHA-256 `73fd9f2c8280df5106e0596e6b0fcafabcf116595dd36ad8e078122e53a083f1`）。
+  - **GitHub 开源主仓**：`https://github.com/privatevoidyou/Cleara`（远程名 `origin`，`main` 与 `v0.8.2` 已同步；`.github/workflows/release.yml` 已上线自动构建并发布 GitHub Releases 附便携包 + `SHA256SUMS.txt` + `latest.json`）。
   - **腾讯 CNB 镜像**：`https://cnb.cool/mitumao/Cleara`（远程名 `cnb`，客户端 `v0.7.11` 已原生接入 CNB 三源直连检测；配置 `$env:CNB_TOKEN` 后可由 `scripts/release.ps1 -PublishCnb` 一键同步 CNB 代码、Release 与 `latest.json` `cnbUrl`）。
 
 ### 关键代码与资产索引
@@ -68,7 +68,7 @@
 
 ---
 
-## 3. 已完成里程碑速览（`v0.7.2` → `v0.8.1`）
+## 3. 已完成里程碑速览（`v0.7.2` → `v0.8.2`）
 
 - **`v0.7.2` (`c60c538`)**：核心安全承诺对齐（全局默认 `permanent` + 确认窗秒切回收站 + 高影响数据红叹号分层）、内存加速 1A（Private Working Set + 120fps 弹簧差值）、AI 面板 3A（磁吸拖拽折叠 + `Ctrl+J`）。
 - **`v0.7.3` (`6d80902`)**：全代码库 4 路双重自检两批修复（30+ 项前后端/安全/AI CLI 沙箱/官网防 404 修复）。
@@ -98,6 +98,9 @@
 - **`v0.8.1`**：Antigravity（`agy`）本机 AI 助手热修复与聊天气泡修正版——
   - 修复 `run_agy_readonly` 向 `agy --settings` 写入其 schema 不接受的 `"mcpServers"` 字段导致 `unknown setting "mcpServers"` 退出码 1 的回归（`permissions.deny` 的 `"*"` 与 `"mcp(*)"` 已完整禁用全部工具与 MCP，并新增 Rust 单测锁定该结构、本机实测 `agy.exe` 返回 `EXIT=0 / SUCCESS`）。
   - 修复 AI 回复报错时把用户刚发出的提问气泡一并染红的 CSS 样式问题（`.msg.err` 收窄为 `.msg.ai.err`），**108 项 Rust 单测全绿、0 编译告警**。
+- **`v0.8.2`**：本机 AI CLI 兼容性加固与「空间清理」渐进合一边界修复版——
+  - 修复 Antigravity（如 `Orchestrator` 等不支持 `--effort` 的模型）与 Codex 传入思考强度参数时直接退出报错的隐患：保留全部只读沙箱与 MCP 隔离不变，支持自动去掉 `--effort` / `model_reasoning_effort` 重试；并阻止 Antigravity 专属带档位后缀的 Claude 模型 ID（`claude-*-high` 等）在 `auto` 模式下串到 Claude / Codex。
+  - 修复 `v0.8.0` 渐进合一「空间清理」4 处边界问题：清理第 1 阶段时作废未扫完的第 2 阶段旧快照防覆盖、`toggleAllInCat` 排除已去重隐藏项、`TopBar` 仅深度扫描时副标题不留空、`DeepCleanView` 嵌入模式下「清空勾选」仅在实际有勾选项时显示（**108 项 Rust 单测 + 全部前端单测全绿、0 编译告警**）。
 
 ---
 
@@ -139,4 +142,4 @@ powershell -ExecutionPolicy Bypass -File scripts/release.ps1 -Version 0.8.0 -Ski
 
 新窗口里直接发这一句即可无缝接力：
 
-> 请先阅读 `docs/HANDOFF.md` 和 `docs/ROADMAP.md` 接手上下文。当前已发布并上线 `v0.8.1`（渐进合一「空间清理」中心 + 托盘双击动作自由定制 + 修复 Antigravity CLI 只读配置 + GitHub Actions 自动发版已上线 + SignPath 申请已提交），接下来按优先级推进 **SignPath.io 过审后接入自动签名**、**GitHub 门面实机截图** 或用户的新需求。
+> 请先阅读 `docs/HANDOFF.md` 和 `docs/ROADMAP.md` 接手上下文。当前已发布并上线 `v0.8.2`（渐进合一「空间清理」中心 + 托盘双击动作自由定制 + 全量本机 AI CLI 兼容加固 + GitHub Actions 自动发版已上线 + SignPath 申请已提交），接下来按优先级推进 **SignPath.io 过审后接入自动签名**、**GitHub 门面实机截图** 或用户的新需求。

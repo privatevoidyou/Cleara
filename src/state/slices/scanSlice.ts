@@ -362,11 +362,20 @@ export function createScanSlice(set: StoreSet, get: StoreGet): ScanSliceActions 
 
   toggleAllInCat(catId, on) {
     if (LOCKED_CATS.has(catId)) return;
-    const cat = get().scan?.categories.find((c) => c.id === catId);
-    if (!cat) return;
+    const scan = get().scan;
+    const cat = scan?.categories.find((c) => c.id === catId);
+    if (!scan || !cat) return;
+    const visibleIds =
+      catId === 'agent'
+        ? null
+        : new Set(getVisibleQuickItems(scan, get().deepScan).map((x) => x.id));
     const checked = { ...get().checked };
     for (const item of cat.items) {
       if (item.pending) continue;
+      if (visibleIds && !visibleIds.has(item.id)) {
+        delete checked[item.id];
+        continue;
+      }
       if (on) checked[item.id] = true;
       else delete checked[item.id];
     }

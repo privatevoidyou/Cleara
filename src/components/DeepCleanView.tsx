@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { api } from '../api';
+import { getVisibleQuickItems } from '../lib/cleanHub';
 import { useI18n } from '../lib/i18n';
 import {
   locDeepAppName,
@@ -583,6 +584,8 @@ export function DeepCleanView({ embedded = false }: { embedded?: boolean }) {
   const { t, isEn } = useI18n();
   const ageOptions = getAgeOptions(t);
   const {
+    scan,
+    checked,
     deepScan,
     deepScanning,
     deepProgress,
@@ -611,6 +614,8 @@ export function DeepCleanView({ embedded = false }: { embedded?: boolean }) {
     toast_,
   } = useStore(
     useShallow((s) => ({
+      scan: s.scan,
+      checked: s.checked,
       deepScan: s.deepScan,
       deepScanning: s.deepScanning,
       deepProgress: s.deepProgress,
@@ -801,6 +806,11 @@ export function DeepCleanView({ embedded = false }: { embedded?: boolean }) {
         allRecommendedChecked: recTotal > 0 && recChecked === recTotal,
       };
     }, [deepScan, deepChecked, deepUnlocked, deepAgeDays, driveFilter]);
+
+  const quickSelectedCount = useMemo(() => {
+    if (!embedded || !scan) return 0;
+    return getVisibleQuickItems(scan, deepScan).filter((it) => !!checked[it.id]).length;
+  }, [embedded, scan, deepScan, checked]);
 
   const cacheSectionIds = useMemo(() => cacheItems.map((it) => it.id), [cacheItems]);
   const allCacheSectionChecked =
@@ -1347,7 +1357,7 @@ export function DeepCleanView({ embedded = false }: { embedded?: boolean }) {
                     </span>
                   </button>
                 ) : null}
-                {selectedCount > 0 || embedded ? (
+                {selectedCount > 0 || (embedded && quickSelectedCount > 0) ? (
                   <button
                     type="button"
                     className="link-btn"

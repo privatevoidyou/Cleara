@@ -288,7 +288,7 @@ export function TopBar() {
               ) : (
                 t('可安全清理的垃圾已全部清空', 'All safe junk items have been cleaned')
               )
-            ) : scan ? (
+            ) : scan || deepScan || deepScanning ? (
               <>
                 {lastClean && lastClean.deletedFiles > 0 ? (
                   <>

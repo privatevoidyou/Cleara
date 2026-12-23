@@ -940,6 +940,11 @@ fn is_agy_exclusive_model_id(low: &str) -> bool {
         || bare.starts_with("gemini-helium")
         || bare.starts_with("gemini-4-hydrogen")
         || bare.starts_with("gemini-pro-orchestrator")
+        || (bare.starts_with("claude-")
+            && (bare.ends_with("-low")
+                || bare.ends_with("-medium")
+                || bare.ends_with("-high")
+                || bare.ends_with("-xhigh")))
 }
 
 /// 识别明显的国内云端模型 ID（在 `auto` 切到本机 CLI 时自动忽略，避免直接报 model not found）
@@ -2017,6 +2022,9 @@ claude-opus-5-5-high\tClaude Opus 5.5 (High)
         assert!(!is_model_compatible_in_auto("antigravity", "deepseek-chat"));
         assert!(!is_model_compatible_in_auto("codex", "doubao-seed-1-6-250615"));
         assert!(!is_model_compatible_in_auto("codex", "truesota/claude-opus-5-5[1m]"));
+        assert!(!is_model_compatible_in_auto("claude", "claude-opus-5-5-high"));
+        assert!(!is_model_compatible_in_auto("codex", "claude-sonnet-5-5-medium"));
+        assert!(is_model_compatible_in_auto("antigravity", "claude-opus-5-5-high"));
         assert!(is_model_compatible_in_auto("antigravity", "gemini-4-neon"));
         assert!(is_model_compatible_in_auto("codex", "openai/gpt-6.3-astra"));
         assert!(is_model_compatible_in_auto("claude", "truesota/claude-opus-5-5[1m]"));

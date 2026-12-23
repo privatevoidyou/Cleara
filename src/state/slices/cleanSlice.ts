@@ -567,6 +567,11 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
     const myClean = ++rt.cleanSeq;
     window.clearTimeout(rt.catFollowTimer);
     rt.userPickedCatDuringClean = false;
+    // 若第 2 阶段全盘深挖仍在后台扫盘，立即作废该次清理前快照，避免清完后被旧扫描结果覆写
+    const cancelInflightDeep = get().deepScanning;
+    if (cancelInflightDeep) {
+      rt.deepScanSeq++;
+    }
 
     const cFreeBeforeGb = get().disks.find((d) => d.drive.toUpperCase() === 'C:')?.freeGb;
     const queued = get().pendingQueuedItems ?? [];
@@ -579,6 +584,7 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
       source === 'agent' ? 'agent' : 'sys';
 
     set({
+      ...(cancelInflightDeep ? { deepScanning: false } : {}),
       sheet: false,
       open: {},
       cleaning: true,

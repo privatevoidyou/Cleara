@@ -370,7 +370,7 @@ pub(super) async fn run_codex_readonly(
         let heavy = is_heavy_effort(&effective_effort);
         let timeout_secs = if heavy { 300 } else { 180 };
 
-        let build_args = |disable_hooks: bool, disable_mcp: bool, use_json: bool| -> Vec<String> {
+        let build_args = |disable_hooks: bool, disable_mcp: bool, use_json: bool, use_effort: bool| -> Vec<String> {
             // 使用相对工作目录路径，彻底免疫 Windows 用户名含 & % ! ^ 时 .cmd 参数拒绝的问题
             let mut args = vec![
                 "exec".into(),
@@ -400,7 +400,7 @@ pub(super) async fn run_codex_readonly(
                 args.push("-m".into());
                 args.push(preferred_model.trim().to_string());
             }
-            if is_safe_effort(&preferred_effort) {
+            if use_effort && is_safe_effort(&preferred_effort) {
                 let eff_low = preferred_effort.trim().to_ascii_lowercase();
                 let eff = match eff_low.as_str() {
                     "none" | "minimal" => "low",
@@ -417,8 +417,8 @@ pub(super) async fn run_codex_readonly(
             args
         };
 
-        let run_once = |disable_hooks: bool, disable_mcp: bool, use_json: bool| -> Result<(i32, String, String), String> {
-            let args = build_args(disable_hooks, disable_mcp, use_json);
+        let run_once = |disable_hooks: bool, disable_mcp: bool, use_json: bool, use_effort: bool| -> Result<(i32, String, String), String> {
+            let args = build_args(disable_hooks, disable_mcp, use_json, use_effort);
             let on_line: Option<Box<dyn FnMut(&str) + Send>> = if use_json {
                 live_tx.clone().map(|tx| {
                     let mut emitter = CodexLiveEmitter::new(heavy);
@@ -439,7 +439,9 @@ pub(super) async fn run_codex_readonly(
         let mut use_disable_hooks = true;
         let use_disable_mcp = true;
         let mut used_json = true;
-        let (mut code, mut stdout, mut stderr) = run_once(use_disable_hooks, use_disable_mcp, used_json)?;
+        let mut use_effort = is_safe_effort(&preferred_effort);
+        let (mut code, mut stdout, mut stderr) =
+            run_once(use_disable_hooks, use_disable_mcp, used_json, use_effort)?;
         if code != 0 {
             // 安全底线：严禁在重试时放开 mcp_servers={} 隔离（防止只读会话意外调用用户可写 MCP 工具）
             let err_low_h = stderr.to_ascii_lowercase();
@@ -451,10 +453,27 @@ pub(super) async fn run_codex_readonly(
             {
                 use_disable_hooks = false;
                 let _ = std::fs::remove_file(&out_file);
-                let retry = run_once(use_disable_hooks, use_disable_mcp, used_json)?;
+                let retry = run_once(use_disable_hooks, use_disable_mcp, used_json, use_effort)?;
                 code = retry.0;
                 stdout = retry.1;
                 stderr = retry.2;
+            }
+            if code != 0 && use_effort {
+                let combined_low = format!("{stderr}\n{stdout}").to_ascii_lowercase();
+                if combined_low.contains("reasoning_effort")
+                    || combined_low.contains("reasoning.effort")
+                    || (combined_low.contains("effort")
+                        && (combined_low.contains("unsupported")
+                            || combined_low.contains("invalid")
+                            || combined_low.contains("not supported")))
+                {
+                    use_effort = false;
+                    let _ = std::fs::remove_file(&out_file);
+                    let retry = run_once(use_disable_hooks, use_disable_mcp, used_json, use_effort)?;
+                    code = retry.0;
+                    stdout = retry.1;
+                    stderr = retry.2;
+                }
             }
             if code != 0 {
                 let err_low2 = stderr.to_ascii_lowercase();
@@ -463,7 +482,7 @@ pub(super) async fn run_codex_readonly(
                 {
                     let _ = std::fs::remove_file(&out_file);
                     used_json = false;
-                    let retry = run_once(use_disable_hooks, use_disable_mcp, used_json)?;
+                    let retry = run_once(use_disable_hooks, use_disable_mcp, used_json, use_effort)?;
                     code = retry.0;
                     stdout = retry.1;
                     stderr = retry.2;
@@ -672,56 +691,81 @@ pub(super) async fn run_agy_readonly(
             agents::resolve_agy_model_for_run(&bin, &preferred_model, &preferred_effort);
         let heavy = is_heavy_effort(&resolved_effort) || is_heavy_effort(&preferred_effort);
         let timeout_secs: u64 = if heavy { 300 } else { 180 };
-        let mut args = vec![
-            "--input-format".into(),
-            "stream-json".into(),
-            "--output-format".into(),
-            "stream-json".into(),
-            "--disable-slash-commands".into(),
-            "--sandbox".into(),
-            "--print-timeout".into(),
-            format!("{timeout_secs}s"),
-            "--settings".into(),
-            "agy-ro.json".into(),
-        ];
-        if is_safe_cli_model_id(&resolved_model) {
-            args.push("--model".into());
-            args.push(resolved_model);
-        }
-        if is_safe_effort(&resolved_effort) {
-            let eff_low = resolved_effort.trim().to_ascii_lowercase();
-            let eff = match eff_low.as_str() {
-                "minimal" => "low",
-                "ultra" | "persistent" => "max",
-                other => other,
-            };
-            args.push("--effort".into());
-            args.push(eff.to_string());
-        }
+        let build_agy_args = |with_effort: bool| -> Vec<String> {
+            let mut args = vec![
+                "--input-format".into(),
+                "stream-json".into(),
+                "--output-format".into(),
+                "stream-json".into(),
+                "--disable-slash-commands".into(),
+                "--sandbox".into(),
+                "--print-timeout".into(),
+                format!("{timeout_secs}s"),
+                "--settings".into(),
+                "agy-ro.json".into(),
+            ];
+            if is_safe_cli_model_id(&resolved_model) {
+                args.push("--model".into());
+                args.push(resolved_model.clone());
+            }
+            let model_rejects_effort = resolved_model.to_ascii_lowercase().contains("orchestrator");
+            if with_effort && !model_rejects_effort && is_safe_effort(&resolved_effort) {
+                let eff_low = resolved_effort.trim().to_ascii_lowercase();
+                let eff = match eff_low.as_str() {
+                    "minimal" => "low",
+                    "ultra" | "persistent" => "max",
+                    other => other,
+                };
+                args.push("--effort".into());
+                args.push(eff.to_string());
+            }
+            args
+        };
         let ndjson = format!(
             "{}\n",
             json!({ "event": "user", "message": { "content": prompt } })
         );
-        let on_line: Option<Box<dyn FnMut(&str) + Send>> = live_tx.map(|tx| {
-            let mut emitter = AgyLiveEmitter::default();
-            let cb: Box<dyn FnMut(&str) + Send> = Box::new(move |line: &str| {
-                for ev in emitter.feed_line(line) {
-                    let _ = tx.send(ev);
-                }
+        let run_agy_once = |with_effort: bool| -> Result<(i32, String, String), String> {
+            let args = build_agy_args(with_effort);
+            let on_line: Option<Box<dyn FnMut(&str) + Send>> = live_tx.clone().map(|tx| {
+                let mut emitter = AgyLiveEmitter::default();
+                let cb: Box<dyn FnMut(&str) + Send> = Box::new(move |line: &str| {
+                    for ev in emitter.feed_line(line) {
+                        let _ = tx.send(ev);
+                    }
+                });
+                cb
             });
-            cb
-        });
-        let (code, stdout, stderr) = spawn_cli_stdin_with_lines(
-            &bin,
-            &args,
-            &work_dir,
-            &ndjson,
-            false,
-            timeout_secs + 12,
-            &cancel,
-            on_line,
-        )
-        .map_err(|e| format_cli_timeout_err(e, heavy))?;
+            spawn_cli_stdin_with_lines(
+                &bin,
+                &args,
+                &work_dir,
+                &ndjson,
+                false,
+                timeout_secs + 12,
+                &cancel,
+                on_line,
+            )
+            .map_err(|e| format_cli_timeout_err(e, heavy))
+        };
+        let initial_with_effort =
+            is_safe_effort(&resolved_effort) && !resolved_model.to_ascii_lowercase().contains("orchestrator");
+        let (mut code, mut stdout, mut stderr) = run_agy_once(initial_with_effort)?;
+        // 若所选模型不支持 --effort（如 Orchestrator 或未知新模型），保留全部只读沙箱配置并去掉 --effort 重试一次
+        if code != 0 && initial_with_effort {
+            let combined_low = format!("{stderr}\n{stdout}").to_ascii_lowercase();
+            if combined_low.contains("--effort")
+                && (combined_low.contains("not supported")
+                    || combined_low.contains("invalid model selection")
+                    || combined_low.contains("unknown flag")
+                    || combined_low.contains("unknown option"))
+            {
+                let retry = run_agy_once(false)?;
+                code = retry.0;
+                stdout = retry.1;
+                stderr = retry.2;
+            }
+        }
         let parsed = parse_agy_stream_json(&stdout);
         match parsed {
             Ok(_) if stdout.contains("\"print_timeout\"") || stderr.contains("print timeout") => {
