@@ -29,8 +29,7 @@ We aim to acknowledge reports within 72 hours and ship a verified fix with relea
 
 Cleara publishes standalone Windows x64 portable binaries built strictly from this public MIT-licensed repository.
 
-- **Signing Provider (Application / Integration)**: Cleara integrates with **[SignPath.io](https://signpath.io)** for automated CI code signing. Once enrolled in the SignPath Foundation open-source program, official release binaries are signed with:
-  > Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+- **Current Status**: Official portable builds are currently **unsigned** (Cleara is an independent free MIT project without a paid EV certificate; we plan to reapply for SignPath Foundation open-source code signing once the repository reaches broader community adoption). Every release ships with `SHA256SUMS.txt` and `latest.json` built transparently on GitHub-hosted runners.
 - **Build & Artifact Scope**:
   - Only first-party Cleara binaries compiled directly from tagged commits of `https://github.com/privatevoidyou/Cleara` on **GitHub-hosted runners** (`windows-latest`) are eligible for signing.
   - No third-party proprietary binaries, adware, installers, or bundled PUPs are ever signed or distributed.
