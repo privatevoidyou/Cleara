@@ -1,6 +1,6 @@
 {
   "name": "cleara",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Clean, ad-free Windows disk cleaner, C-drive diagnostics, app uninstaller, and resident memory & port booster",
   "license": "MIT",
   "private": true,

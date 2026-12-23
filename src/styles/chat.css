@@ -186,7 +186,7 @@
   color: var(--w-msg-me-fg);
 }
 
-.msg.err {
+.msg.ai.err {
   background: var(--w-bad-bg);
   color: var(--w-bad);
   border-color: transparent;

@@ -639,6 +639,9 @@ pub(super) async fn run_claude_readonly(
     .map_err(|e| e.to_string())?
 }
 
+pub(super) const AGY_RO_SETTINGS_JSON: &str =
+    r#"{"permissions":{"deny":["*","command(*)","write_file(*)","edit_file(*)","mcp(*)"]}}"#;
+
 pub(super) async fn run_agy_readonly(
     bin: std::path::PathBuf,
     prompt: String,
@@ -660,10 +663,10 @@ pub(super) async fn run_agy_readonly(
                 .create_new(true)
                 .open(&ro_settings)
                 .map_err(|e| format!("写入 Antigravity 只读配置失败：{e}"))?;
-            f.write_all(
-                br#"{"permissions":{"deny":["*","command(*)","write_file(*)","edit_file(*)","mcp(*)"]},"mcpServers":{}}"#,
-            )
-            .map_err(|e| format!("写入 Antigravity 只读配置失败：{e}"))?;
+            // Antigravity CLI --settings 严格校验 settings.json 字段，不接受 mcpServers；
+            // permissions.deny 已通过 "*" 与 "mcp(*)" 全面禁用所有工具与 MCP 调用。
+            f.write_all(AGY_RO_SETTINGS_JSON.as_bytes())
+                .map_err(|e| format!("写入 Antigravity 只读配置失败：{e}"))?;
         }
         let (resolved_model, resolved_effort) =
             agents::resolve_agy_model_for_run(&bin, &preferred_model, &preferred_effort);

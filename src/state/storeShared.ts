@@ -34,7 +34,7 @@ import type {
   UpdateProgress,
 } from '../types';
 import { fmtSize } from '../types';
-export const APP_FALLBACK_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.8.0';
+export const APP_FALLBACK_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.8.1';
 
 /** 区分「用户已运行过一键扫描」与「仅启动恢复了持久化 AI 推荐」 */
 export function hasQuickScanResult(scan: ScanResult | null): boolean {

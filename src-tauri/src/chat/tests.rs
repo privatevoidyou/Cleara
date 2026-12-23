@@ -607,3 +607,14 @@ fn chat_safety_blocks_ancestor_bypass_and_broad_nt_qq_while_english_intent_works
     let (full_narrow, hot_narrow, _) = super::tools::classify_cli_query_intent("Is this startup item safe to disable?");
     assert!(!full_narrow && !hot_narrow);
 }
+
+#[test]
+fn agy_ro_settings_json_uses_valid_schema_and_denies_all_tools() {
+    let v: serde_json::Value = serde_json::from_str(super::cli::AGY_RO_SETTINGS_JSON).unwrap();
+    let obj = v.as_object().unwrap();
+    // agy --settings 会拒绝未知顶层字段 mcpServers
+    assert!(!obj.contains_key("mcpServers"));
+    let deny = obj["permissions"]["deny"].as_array().unwrap();
+    assert!(deny.iter().any(|x| x.as_str() == Some("*")));
+    assert!(deny.iter().any(|x| x.as_str() == Some("mcp(*)")));
+}
