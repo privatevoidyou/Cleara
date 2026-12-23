@@ -1479,6 +1479,23 @@ button {
 .footer-links a:hover,
 .footer-btn:hover { color: var(--ink); }
 
+.closing-sign-note {
+  margin: 18px 0 0;
+  font-size: 12px;
+  color: var(--ink-3);
+  line-height: 1.6;
+}
+
+.closing-sign-note a {
+  color: var(--ink-2);
+  border-bottom: 1px solid var(--line-strong);
+  padding-bottom: 1px;
+}
+
+.closing-sign-note a:hover {
+  color: var(--ink);
+}
+
 /* ==================== Modal ==================== */
 .modal-backdrop {
   position: fixed;
