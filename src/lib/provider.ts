@@ -212,5 +212,5 @@ export function providerSupportsImages(prov: {
   connected: boolean;
 }): boolean {
   if (!prov.connected) return false;
-  return prov.kind === 'http' || prov.id === 'codex';
+  return prov.id !== 'offline' && prov.id !== 'none';
 }

@@ -282,6 +282,15 @@ run('resolveActiveProvider follows local CLI priority and custom key check', () 
   assert.equal(codex.id, 'codex');
   assert.equal(codex.connected, true);
   assert.equal(providerSupportsImages(codex), true);
+  assert.equal(providerSupportsImages(none), false);
+
+  for (const cliId of ['antigravity', 'claude', 'opencode', 'workbuddy'] as const) {
+    const cliProv = resolveActiveProvider({ mode: cliId, baseUrl: '' }, [mkAgent(cliId, true)]);
+    assert.equal(cliProv.connected, true);
+    assert.equal(providerSupportsImages(cliProv), true, `${cliId} should support screenshots`);
+  }
+  const offline = resolveActiveProvider({ mode: 'offline', baseUrl: '' }, [mkAgent('antigravity', true)]);
+  assert.equal(providerSupportsImages(offline), false);
 
   const customNoKey = resolveActiveProvider(
     { mode: 'custom', baseUrl: 'https://api.deepseek.com/v1', apiKey: '', hasApiKey: false },

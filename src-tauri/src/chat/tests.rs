@@ -618,3 +618,65 @@ fn agy_ro_settings_json_uses_valid_schema_and_denies_all_tools() {
     assert!(deny.iter().any(|x| x.as_str() == Some("*")));
     assert!(deny.iter().any(|x| x.as_str() == Some("mcp(*)")));
 }
+
+#[test]
+fn agy_image_ro_settings_scopes_read_file_and_denies_mutations() {
+    let work_dir = std::path::Path::new(r"C:\Users\demo\AppData\Local\cleaner\run\cleaner-ai-ro-abc");
+    let raw = super::cli::build_agy_image_ro_settings(work_dir);
+    let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(v["agentMode"], "");
+    assert_eq!(v["toolPermission"], "request-review");
+    let allow = v["permissions"]["allow"].as_array().unwrap();
+    assert!(allow.iter().any(|x| x.as_str() == Some("read_file(/Users/demo/AppData/Local/cleaner/run/cleaner-ai-ro-abc)")));
+    assert!(allow.iter().any(|x| x.as_str() == Some("read_file(C:/Users/demo/AppData/Local/cleaner/run/cleaner-ai-ro-abc)")));
+    let deny = v["permissions"]["deny"].as_array().unwrap();
+    for must_deny in ["command(*)", "write_file(*)", "edit_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)"] {
+        assert!(deny.iter().any(|x| x.as_str() == Some(must_deny)), "missing deny rule: {must_deny}");
+    }
+    assert!(!deny.iter().any(|x| x.as_str() == Some("*")));
+    assert!(!deny.iter().any(|x| x.as_str() == Some("unsandboxed(*)")));
+
+    let mut em = AgyLiveEmitter::default();
+    let ev = em.feed_line(r#"{"event":"step_update","step_update":{"step_type":"tool","tool_name":"read_file","state":"ACTIVE"}}"#);
+    assert_eq!(ev.len(), 1);
+    assert_eq!(ev[0].0, "status");
+    assert!(ev[0].1.contains("截图"));
+
+    let denied_only = r#"{"event":"result","result":{"status":"SUCCESS","response":"","denied_actions":[{"action":"read_file"}]}}"#;
+    assert!(parse_agy_stream_json(denied_only).is_err());
+}
+
+#[test]
+fn claude_stream_json_multimodal_encode_and_parse_work() {
+    let img = CliImage {
+        mime: "image/png",
+        ext: "png",
+        base64: "iVBORw0KGgo=".into(),
+        bytes: vec![0x89, b'P', b'N', b'G'],
+    };
+    let line = build_claude_stream_json_user_input("分析截图", &[img]);
+    let v: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+    assert_eq!(v["type"], "user");
+    assert_eq!(v["message"]["role"], "user");
+    let content = v["message"]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 2);
+    assert_eq!(content[0]["type"], "image");
+    assert_eq!(content[0]["source"]["type"], "base64");
+    assert_eq!(content[0]["source"]["media_type"], "image/png");
+    assert_eq!(content[0]["source"]["data"], "iVBORw0KGgo=");
+    assert_eq!(content[1]["type"], "text");
+    assert_eq!(content[1]["text"], "分析截图");
+
+    let ok_stream = concat!(
+        r#"{"type":"system","subtype":"init"}"#, "\n",
+        r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"草稿"}]}}"#, "\n",
+        r#"{"type":"result","subtype":"success","is_error":false,"result":"🟢 放心删：浏览器缓存"}"#, "\n",
+    );
+    assert_eq!(parse_claude_stream_json(ok_stream).unwrap(), "🟢 放心删：浏览器缓存");
+
+    let fallback_stream = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"来自 assistant 文本"}]}}"#;
+    assert_eq!(parse_claude_stream_json(fallback_stream).unwrap(), "来自 assistant 文本");
+
+    let err_stream = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Image input unsupported"}"#;
+    assert!(parse_claude_stream_json(err_stream).unwrap_err().contains("Image input unsupported"));
+}

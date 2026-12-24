@@ -1,7 +1,7 @@
 # Cleara 项目接手与运维指南（Handoff）
 
 > 更新日期：2026-12-24  
-> 当前已发版版本：**`v0.8.3`**（已推送 `origin/main` + 标签 `v0.8.3`，触发 GitHub Actions 自动构建 Release 并已部署至 Cloudflare Pages `https://cleara-app.pages.dev` 供客户端原地热更新）  
+> 当前已发版版本：**`v0.8.4`**（已推送 `origin/main` + 标签 `v0.8.4`，触发 GitHub Actions 自动构建 Release 并已部署至 Cloudflare Pages `https://cleara-app.pages.dev` 供客户端原地热更新）  
 > 配套路线图：[`docs/ROADMAP.md`](./ROADMAP.md) · 发版命令速查：[`docs/DEPLOY_CLOUDFLARE_GITHUB.md`](./DEPLOY_CLOUDFLARE_GITHUB.md) · 一键发版脚本：[`scripts/release.ps1`](../scripts/release.ps1)
 
 这份文档用于任意新会话或新协作者**零上下文直接接手 Cleara 的开发、安全底线、架构不变量、版本演进路线与远端热更发布**。
@@ -47,8 +47,8 @@
 - **工作目录**：`f:\computer_cleaner`
 - **技术栈**：Tauri 2 + Rust (`src-tauri/`) + React 19 + TypeScript + Vite (`src/`)，默认零管理员权限（`asInvoker`），单文件绿色便携版约 **11.3 MB**（含 `http2` + 动态 `system-proxy` + 内嵌赞赏码与完整双语，开启 `opt-level = "z"` + LTO + strip）。
 - **线上三源架构**：
-  - **官网与当前热更主源（Cloudflare Pages）**：`https://cleara-app.pages.dev`（项目名 `cleara-app`，Account ID `9e3a06857bfe06fd9992d9913c809967`）→ **当前线上版本 `v0.8.3`**（`11,958,272` 字节，SHA-256 `76964c0b3d458963937c1d5beab06e4936ad7b7a1a520707ce39775157961b66`）。
-  - **GitHub 开源主仓**：`https://github.com/privatevoidyou/Cleara`（远程名 `origin`，`main` 与 `v0.8.3` 已同步；`.github/workflows/release.yml` 已上线自动构建并发布 GitHub Releases 附便携包 + `SHA256SUMS.txt` + `latest.json`）。
+  - **官网与当前热更主源（Cloudflare Pages）**：`https://cleara-app.pages.dev`（项目名 `cleara-app`，Account ID `9e3a06857bfe06fd9992d9913c809967`）→ **当前线上版本 `v0.8.4`**（`11,993,088` 字节，SHA-256 `d568b741483db8112661291f92c5f695023133f8f86091a385ea831ca2ad6de1`）。
+  - **GitHub 开源主仓**：`https://github.com/privatevoidyou/Cleara`（远程名 `origin`，`main` 与 `v0.8.4` 已同步；`.github/workflows/release.yml` 已上线自动构建并发布 GitHub Releases 附便携包 + `SHA256SUMS.txt` + `latest.json`）。
   - **腾讯 CNB 镜像**：`https://cnb.cool/mitumao/Cleara`（远程名 `cnb`，客户端 `v0.7.11` 已原生接入 CNB 三源直连检测；配置 `$env:CNB_TOKEN` 后可由 `scripts/release.ps1 -PublishCnb` 一键同步 CNB 代码、Release 与 `latest.json` `cnbUrl`）。
 
 ### 关键代码与资产索引
@@ -68,7 +68,7 @@
 
 ---
 
-## 3. 已完成里程碑速览（`v0.7.2` → `v0.8.2`）
+## 3. 已完成里程碑速览（`v0.7.2` → `v0.8.4`）
 
 - **`v0.7.2` (`c60c538`)**：核心安全承诺对齐（全局默认 `permanent` + 确认窗秒切回收站 + 高影响数据红叹号分层）、内存加速 1A（Private Working Set + 120fps 弹簧差值）、AI 面板 3A（磁吸拖拽折叠 + `Ctrl+J`）。
 - **`v0.7.3` (`6d80902`)**：全代码库 4 路双重自检两批修复（30+ 项前后端/安全/AI CLI 沙箱/官网防 404 修复）。
@@ -104,6 +104,9 @@
 - **`v0.8.3`**：内存 ≥ 90% 自动释放（带冷却 CD）与「空间清理 ↔ AI 推荐」重合项实盘同步版——
   - **内存 ≥ 90% 自动释放（带 CD）**：新增后台纯 Rust 轻监测状态机（`booster/auto_trim.rs`），每 15 秒执行单次 `GlobalMemoryStatusEx` 采样；启动 30 秒宽限期后，当内存持续 2 次采样 ≥ 90% 且已过冷却 CD（默认 **5 分钟**，可在「设置 → 通用」与「内存加速 → 高级选项」切换 `关闭 / 5 分钟 CD / 10 分钟 CD`，手动整理也会刷新 CD），自动在后台执行无损闲置内存整理（绝不关闭任何软件，自动豁免前台活跃窗口、音视频放音与白名单，托盘翠绿闪光轻提示、零弹窗打扰）。
   - **AI 推荐与空间清理重合项无感同步**：`run_cleanup` 结束后立即按本次触达目录边界对现存 AI 推荐做实盘复检（已清空的重合目录或空目录壳自动剔除、部分缩减项实时刷新剩余体积并回写 `ai_session.json`，通过 `JobResult.syncedProposals` 权威同步前端）；`ai_session` 启动加载同步过滤空目录壳；`plan_cleanup` 对核对时已为空的条目归入 `emptyItemIds` 供前端静默移出确认窗与列表，彻底消除先清空间再去 AI 推荐弹空提示或快照拒绝报错（**113 项 Rust 单测 + 全部前端单测全绿、0 编译告警**）。
+- **`v0.8.4`**：全来源 AI 只读识图打通版——
+  - **全来源发图放行**：`providerSupportsImages` 放行全部已连接 AI 来源（Antigravity / Codex / Claude Code / OpenCode / WorkBuddy 及全部 HTTP 网关/云端模型），移除此前对非 Codex 本机 CLI 的硬性禁用。
+  - **严格只读沙箱下的多 CLI 看图**：Antigravity CLI 仅在消息含截图时以 `agentMode: ""` + `toolPermission: "request-review"` + 仅限临时空目录 `read_file` 放行看图，继续 `deny` 全部命令、写文件、联网与 MCP（纯文本仍保持 `deny: ["*"]`）；Claude Code / WorkBuddy 走 `--tools ""` 零工具 `stream-json` base64 多模态协议；OpenCode 走零工具 `-f` 附件模式；新增看图流式状态提示与纯文本模型报错引导（**115 项 Rust 单测 + 全部前端单测全绿、0 编译告警**）。
 
 ---
 

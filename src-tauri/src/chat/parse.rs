@@ -395,6 +395,14 @@ pub(super) fn parse_image_data_url(raw: &str) -> Result<(&'static str, &'static 
     Ok((mime, ext, bytes))
 }
 
+#[derive(Clone)]
+pub(super) struct CliImage {
+    pub(super) mime: &'static str,
+    pub(super) ext: &'static str,
+    pub(super) base64: String,
+    pub(super) bytes: Vec<u8>,
+}
+
 pub(super) fn validate_msg_images(raw_list: &[String]) -> Result<Vec<(String, &'static str, Vec<u8>)>, String> {
     if raw_list.len() > MAX_IMAGES_PER_MSG {
         return Err(format!("单条消息最多附加 {} 张图片", MAX_IMAGES_PER_MSG));
@@ -402,11 +410,183 @@ pub(super) fn validate_msg_images(raw_list: &[String]) -> Result<Vec<(String, &'
     let mut out = Vec::with_capacity(raw_list.len());
     for raw in raw_list {
         let (mime, ext, bytes) = parse_image_data_url(raw)?;
-        let payload = raw.trim().split_once(',').map(|(_, b)| b).unwrap_or("");
+        let payload: String = raw
+            .trim()
+            .split_once(',')
+            .map(|(_, b)| b.chars().filter(|c| !c.is_ascii_whitespace()).collect())
+            .unwrap_or_default();
         let normalized_url = format!("data:{};base64,{}", mime, payload);
         out.push((normalized_url, ext, bytes));
     }
     Ok(out)
+}
+
+pub(super) fn extract_latest_cli_images(msgs: &[crate::model::ChatMsg]) -> Result<Vec<CliImage>, String> {
+    let Some(last_user) = msgs
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .filter(|m| !m.images.is_empty())
+    else {
+        return Ok(Vec::new());
+    };
+    if last_user.images.len() > MAX_IMAGES_PER_MSG {
+        return Err(format!("单条消息最多附加 {} 张图片", MAX_IMAGES_PER_MSG));
+    }
+    let mut out = Vec::with_capacity(last_user.images.len());
+    for raw in &last_user.images {
+        let (mime, ext, bytes) = parse_image_data_url(raw)?;
+        let base64: String = raw
+            .trim()
+            .split_once(',')
+            .map(|(_, b)| b.chars().filter(|c| !c.is_ascii_whitespace()).collect())
+            .unwrap_or_default();
+        out.push(CliImage {
+            mime,
+            ext,
+            base64,
+            bytes,
+        });
+    }
+    Ok(out)
+}
+
+/// 构造 Claude Code / CodeBuddy `--input-format stream-json` 多模态用户输入行（NDJSON）
+pub(super) fn build_claude_stream_json_user_input(prompt: &str, images: &[CliImage]) -> String {
+    let mut content: Vec<Value> = Vec::with_capacity(images.len() + 1);
+    for img in images.iter().take(MAX_IMAGES_PER_MSG) {
+        content.push(json!({
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": img.mime,
+                "data": img.base64
+            }
+        }));
+    }
+    content.push(json!({
+        "type": "text",
+        "text": prompt
+    }));
+    format!(
+        "{}\n",
+        json!({
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": content
+            }
+        })
+    )
+}
+
+/// 解析 Claude Code / CodeBuddy `--output-format stream-json` 响应，提取最终文本或明确错误
+pub(super) fn parse_claude_stream_json(stdout: &str) -> Result<String, String> {
+    let mut saw_json = false;
+    let mut final_result = String::new();
+    let mut assistant_parts: Vec<String> = Vec::new();
+    let mut err_msg = String::new();
+
+    for line in stdout.lines() {
+        let t = line.trim();
+        if !t.starts_with('{') {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(t) else {
+            continue;
+        };
+        saw_json = true;
+        match v.get("type").and_then(|s| s.as_str()).unwrap_or("") {
+            "result" => {
+                let is_err = v.get("is_error").and_then(|b| b.as_bool()).unwrap_or(false)
+                    || v.get("subtype")
+                        .and_then(|s| s.as_str())
+                        .map(|s| s.starts_with("error"))
+                        .unwrap_or(false);
+                if is_err {
+                    let msg = v
+                        .get("error")
+                        .and_then(|s| s.as_str())
+                        .or_else(|| {
+                            v.get("errors")
+                                .and_then(|a| a.as_array())
+                                .and_then(|a| a.first())
+                                .and_then(|s| s.as_str())
+                        })
+                        .or_else(|| v.get("result").and_then(|s| s.as_str()))
+                        .unwrap_or("")
+                        .trim();
+                    if !msg.is_empty() {
+                        err_msg = msg.to_string();
+                    }
+                } else if let Some(res) = v.get("result").and_then(|s| s.as_str()) {
+                    if !res.trim().is_empty() {
+                        final_result = res.trim().to_string();
+                    }
+                }
+            }
+            "assistant" => {
+                if let Some(arr) = v
+                    .get("message")
+                    .and_then(|m| m.get("content"))
+                    .and_then(|c| c.as_array())
+                {
+                    for blk in arr {
+                        if blk.get("type").and_then(|s| s.as_str()) == Some("text") {
+                            if let Some(txt) = blk.get("text").and_then(|s| s.as_str()) {
+                                if !txt.trim().is_empty() {
+                                    assistant_parts.push(txt.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            "error" => {
+                let msg = v
+                    .get("error")
+                    .and_then(|e| e.get("message").and_then(|s| s.as_str()).or_else(|| e.as_str()))
+                    .or_else(|| v.get("message").and_then(|s| s.as_str()))
+                    .unwrap_or("")
+                    .trim();
+                if !msg.is_empty() {
+                    err_msg = msg.to_string();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if !err_msg.is_empty() {
+        return Err(err_msg);
+    }
+    if !final_result.is_empty() {
+        return Ok(strip_ansi(&final_result).trim().to_string());
+    }
+    if !assistant_parts.is_empty() {
+        return Ok(strip_ansi(&assistant_parts.join("\n")).trim().to_string());
+    }
+    if !saw_json {
+        return Ok(strip_ansi(stdout).trim().to_string());
+    }
+    Ok(String::new())
+}
+
+pub(super) fn cli_vision_unsupported_hint(has_images: bool, raw_err: &str) -> &'static str {
+    if !has_images {
+        return "";
+    }
+    let low = raw_err.to_ascii_lowercase();
+    if low.contains("image")
+        || low.contains("vision")
+        || low.contains("multimodal")
+        || low.contains("unsupported")
+        || low.contains("media_type")
+    {
+        "（当前所选模型可能不支持识图，请在对话框顶部切换支持图片的视觉模型后再试）"
+    } else {
+        ""
+    }
 }
 
 pub(super) fn build_http_user_content(text: &str, data_urls: &[String]) -> Value {
@@ -748,6 +928,7 @@ pub(super) fn parse_agy_stream_json(stdout: &str) -> Result<String, String> {
     let mut final_resp = String::new();
     let mut deltas = String::new();
     let mut err_msg = String::new();
+    let mut had_denied = false;
     for line in stdout.lines() {
         let t = line.trim();
         if !t.starts_with('{') {
@@ -774,6 +955,14 @@ pub(super) fn parse_agy_stream_json(stdout: &str) -> Result<String, String> {
                             err_msg = e.trim().to_string();
                         }
                     }
+                    if res
+                        .get("denied_actions")
+                        .and_then(|a| a.as_array())
+                        .map(|a| !a.is_empty())
+                        .unwrap_or(false)
+                    {
+                        had_denied = true;
+                    }
                     if let Some(r) = res.get("response").and_then(|s| s.as_str()) {
                         if !r.trim().is_empty() {
                             final_resp = r.trim().to_string();
@@ -793,6 +982,9 @@ pub(super) fn parse_agy_stream_json(stdout: &str) -> Result<String, String> {
     if !deltas.trim().is_empty() {
         return Ok(deltas.trim().to_string());
     }
+    if had_denied {
+        return Err("Antigravity CLI 尝试调用受限工具已被只读安全策略拦截，请重试或换用其他模型".into());
+    }
     Ok(String::new())
 }
 
@@ -802,6 +994,7 @@ pub(super) struct AgyLiveEmitter {
     emitted_len: usize,
     hit_fence: bool,
     sent_thinking: bool,
+    sent_reading_image: bool,
 }
 
 impl AgyLiveEmitter {
@@ -874,6 +1067,16 @@ impl AgyLiveEmitter {
                     }
                 }
             }
+        } else if !self.sent_reading_image
+            && self.emitted_len == 0
+            && step.get("step_type").and_then(|s| s.as_str()) == Some("tool")
+            && matches!(
+                step.get("tool_name").and_then(|s| s.as_str()).unwrap_or(""),
+                "read_file" | "view_file"
+            )
+        {
+            self.sent_reading_image = true;
+            out.push(("status", "正在查看你发来的截图…".into()));
         } else if !self.sent_thinking && self.emitted_len == 0 {
             let has_thought = step.get("thinking_delta").is_some()
                 || step.get("thought_delta").is_some()

@@ -21,20 +21,23 @@ use cli::{
     run_workbuddy_readonly, wait_until_cancelled,
 };
 use parse::{
-    build_http_user_content, http_endpoint_rejects_effort, is_heavy_effort,
-    is_tools_unsupported_http_error, normalize_http_effort, parse_proposal_json_array,
-    preferred_model_for_provider, read_turn_response, strip_fenced_proposals,
-    strip_fenced_uninstalls, validate_msg_images, MAX_HISTORY_IMAGE_TURNS, MAX_IMAGES_PER_MSG,
+    build_http_user_content, extract_latest_cli_images, http_endpoint_rejects_effort,
+    is_heavy_effort, is_tools_unsupported_http_error, normalize_http_effort,
+    parse_proposal_json_array, preferred_model_for_provider, read_turn_response,
+    strip_fenced_proposals, strip_fenced_uninstalls, validate_msg_images, MAX_HISTORY_IMAGE_TURNS,
+    MAX_IMAGES_PER_MSG,
 };
 use safety::short_path_label;
 use tools::{
-    build_cli_prompt, propose_items, propose_uninstall_apps, run_tool, tools_schema,
+    build_cli_prompt, build_cli_prompt_with_image_read, propose_items, propose_uninstall_apps,
+    run_tool, tools_schema,
 };
 #[cfg(test)]
 use parse::{
-    extract_cli_error_hint, is_safe_cli_model_id, merge_sse_tool_call, parse_agy_stream_json,
-    parse_codex_json_output, parse_image_data_url, process_sse_line, strip_ansi,
-    strip_fenced_block, AgyLiveEmitter, CodexLiveEmitter,
+    build_claude_stream_json_user_input, extract_cli_error_hint, is_safe_cli_model_id,
+    merge_sse_tool_call, parse_agy_stream_json, parse_claude_stream_json, parse_codex_json_output,
+    parse_image_data_url, process_sse_line, strip_ansi, strip_fenced_block, AgyLiveEmitter,
+    CliImage, CodexLiveEmitter,
 };
 #[cfg(test)]
 use safety::{
@@ -259,6 +262,7 @@ pub async fn extract_proposals_from_text(
                     full,
                     model,
                     "low".into(),
+                    Vec::new(),
                     Arc::new(AtomicBool::new(false)),
                     None,
                 )
@@ -286,6 +290,7 @@ pub async fn extract_proposals_from_text(
                     full,
                     model,
                     "low".into(),
+                    Vec::new(),
                     Arc::new(AtomicBool::new(false)),
                 )
                 .await?
@@ -298,13 +303,14 @@ pub async fn extract_proposals_from_text(
                     full,
                     model,
                     "low".into(),
+                    Vec::new(),
                     Arc::new(AtomicBool::new(false)),
                 )
                 .await?
             }
             ResolvedProvider::WorkBuddyCli { bin } => {
                 let full = format!("{extract_sys}\n\n{user_prompt}");
-                run_workbuddy_readonly(bin, full, Arc::new(AtomicBool::new(false))).await?
+                run_workbuddy_readonly(bin, full, Vec::new(), Arc::new(AtomicBool::new(false))).await?
             }
         };
         raw_items = parse_proposal_json_array(&raw_out);
@@ -403,26 +409,8 @@ where
             });
         }
         ResolvedProvider::AntigravityCli { bin, default_model } => {
-            let latest_has_img = msgs
-                .last()
-                .map(|m| m.role == "user" && !m.images.is_empty())
-                .unwrap_or(false);
-            if latest_has_img {
-                let msg = "当前连接的 Antigravity CLI 只读模式暂不支持直接附带截图。你可以在「设置 → AI 助手」切换到 Magpie 网关、Codex CLI 或支持识图的云模型（如豆包视觉/通义千问），或者直接粘贴文件夹路径与目录名发给我。".to_string();
-                emit("delta", &msg, "Antigravity CLI");
-                emit("done", "", "Antigravity CLI");
-                return Ok(ChatReply {
-                    content: msg,
-                    tools: vec![],
-                    offline: false,
-                    model: "Antigravity CLI".into(),
-                    provider: "antigravity".into(),
-                    proposals: vec![],
-                    uninstall_proposals: vec![],
-                    updated_scan: None,
-                    updated_deep_scan: None,
-                });
-            }
+            let cli_images = extract_latest_cli_images(&msgs)?;
+            let allow_img_read = !cli_images.is_empty();
             let preferred = preferred_model_for_provider(st, "antigravity");
             let preferred_effort = if st.mode == "antigravity" || st.mode == "auto" {
                 st.reasoning_effort.trim().to_string()
@@ -444,7 +432,7 @@ where
                 .map(|m| ChatMsg {
                     role: m.role.clone(),
                     content: m.content.clone(),
-                    images: vec![],
+                    images: vec![String::new(); m.images.len().min(MAX_IMAGES_PER_MSG)],
                 })
                 .collect();
             let (prompt, next_scan, changed, next_deep, d_changed) = tokio::task::spawn_blocking(move || {
@@ -452,7 +440,15 @@ where
                 let mut ch = false;
                 let mut ds = deep_slot;
                 let mut dch = false;
-                let p = build_cli_prompt(&msgs_lite, &mut sc, &mut ch, &mut ds, &mut dch, &st_clone);
+                let p = build_cli_prompt_with_image_read(
+                    &msgs_lite,
+                    &mut sc,
+                    &mut ch,
+                    &mut ds,
+                    &mut dch,
+                    &st_clone,
+                    allow_img_read,
+                );
                 (p, sc, ch, ds, dch)
             })
             .await
@@ -468,7 +464,9 @@ where
             emit("tool", "antigravity_cli", &label);
             emit(
                 "status",
-                if agy_heavy_hint {
+                if allow_img_read {
+                    "正在读取截图并分析哪些能放心删…"
+                } else if agy_heavy_hint {
                     "当前为极高推理档位，AI 正在深度核对（约 30～90 秒，调至「中/高」更快）…"
                 } else {
                     "AI 正在分析哪些能放心删、哪些别碰…"
@@ -481,6 +479,7 @@ where
                 prompt,
                 preferred,
                 preferred_effort,
+                cli_images,
                 cancel.clone(),
                 Some(tx),
             ));
@@ -538,26 +537,7 @@ where
             });
         }
         ResolvedProvider::OpenCodeCli { bin } => {
-            let latest_has_img = msgs
-                .last()
-                .map(|m| m.role == "user" && !m.images.is_empty())
-                .unwrap_or(false);
-            if latest_has_img {
-                let msg = "当前连接的 OpenCode CLI 只读模式暂不支持直接附带截图。你可以在「设置 → AI 助手」切换到 Codex CLI、本地网关或支持识图的云模型，或者直接把文件夹路径粘贴发给我。".to_string();
-                emit("delta", &msg, "OpenCode CLI");
-                emit("done", "", "OpenCode CLI");
-                return Ok(ChatReply {
-                    content: msg,
-                    tools: vec![],
-                    offline: false,
-                    model: "OpenCode CLI".into(),
-                    provider: "opencode".into(),
-                    proposals: vec![],
-                    uninstall_proposals: vec![],
-                    updated_scan: None,
-                    updated_deep_scan: None,
-                });
-            }
+            let cli_images = extract_latest_cli_images(&msgs)?;
             let preferred = preferred_model_for_provider(st, "opencode");
             let preferred_effort = if st.mode == "opencode" || st.mode == "auto" {
                 st.reasoning_effort.trim().to_string()
@@ -577,7 +557,7 @@ where
                 .map(|m| ChatMsg {
                     role: m.role.clone(),
                     content: m.content.clone(),
-                    images: vec![],
+                    images: vec![String::new(); m.images.len().min(MAX_IMAGES_PER_MSG)],
                 })
                 .collect();
             let (prompt, next_scan, changed, next_deep, d_changed) = tokio::task::spawn_blocking(move || {
@@ -595,7 +575,15 @@ where
             }
             emit("tool", "opencode_cli", &label);
             emit("status", "AI 正在分析哪些能放心删、哪些别碰…", &label);
-            let raw = run_opencode_readonly(bin, prompt, preferred, preferred_effort, cancel.clone()).await?;
+            let raw = run_opencode_readonly(
+                bin,
+                prompt,
+                preferred,
+                preferred_effort,
+                cli_images,
+                cancel.clone(),
+            )
+            .await?;
             let (content0, raw_items) = strip_fenced_proposals(&raw);
             let (content, raw_uninst) = strip_fenced_uninstalls(&content0);
             let mut proposals = Vec::new();
@@ -640,18 +628,7 @@ where
             });
         }
         ResolvedProvider::CodexCli { bin, default_model } => {
-            let cli_images: Vec<(&'static str, Vec<u8>)> = match msgs
-                .iter()
-                .rev()
-                .find(|m| m.role == "user")
-                .filter(|m| !m.images.is_empty())
-            {
-                Some(m) => validate_msg_images(&m.images)?
-                    .into_iter()
-                    .map(|(_, ext, bytes)| (ext, bytes))
-                    .collect(),
-                None => Vec::new(),
-            };
+            let cli_images = extract_latest_cli_images(&msgs)?;
             let preferred = preferred_model_for_provider(st, "codex");
             let preferred_effort = if st.mode == "codex" || st.mode == "auto" {
                 st.reasoning_effort.trim().to_string()
@@ -764,26 +741,7 @@ where
             });
         }
         ResolvedProvider::ClaudeCli { bin } => {
-            let latest_has_img = msgs
-                .last()
-                .map(|m| m.role == "user" && !m.images.is_empty())
-                .unwrap_or(false);
-            if latest_has_img {
-                let msg = "当前连接的 Claude Code 只读命令行模式暂不支持直接接收图片附件。你可以在「设置 → AI 助手」切换到 Codex CLI 或支持识图的云模型（如豆包视觉/通义千问），或者直接把截图里的文件夹路径/网站域名粘贴发给我。".to_string();
-                emit("delta", &msg, "Claude Code");
-                emit("done", "", "Claude Code");
-                return Ok(ChatReply {
-                    content: msg,
-                    tools: vec![],
-                    offline: false,
-                    model: "Claude Code".into(),
-                    provider: "claude".into(),
-                    proposals: vec![],
-                    uninstall_proposals: vec![],
-                    updated_scan: None,
-                    updated_deep_scan: None,
-                });
-            }
+            let cli_images = extract_latest_cli_images(&msgs)?;
             let preferred = preferred_model_for_provider(st, "claude");
             let label = if !preferred.is_empty() {
                 preferred.clone()
@@ -798,7 +756,7 @@ where
                 .map(|m| ChatMsg {
                     role: m.role.clone(),
                     content: m.content.clone(),
-                    images: vec![],
+                    images: vec![String::new(); m.images.len().min(MAX_IMAGES_PER_MSG)],
                 })
                 .collect();
             let (prompt, next_scan, changed, next_deep, d_changed) = tokio::task::spawn_blocking(move || {
@@ -829,8 +787,15 @@ where
                 },
                 &label,
             );
-            let raw =
-                run_claude_readonly(bin, prompt, preferred, preferred_effort, cancel.clone()).await?;
+            let raw = run_claude_readonly(
+                bin,
+                prompt,
+                preferred,
+                preferred_effort,
+                cli_images,
+                cancel.clone(),
+            )
+            .await?;
             let (content0, raw_items) = strip_fenced_proposals(&raw);
             let (content, raw_uninst) = strip_fenced_uninstalls(&content0);
             let mut proposals = Vec::new();
@@ -875,26 +840,7 @@ where
             });
         }
         ResolvedProvider::WorkBuddyCli { bin } => {
-            let latest_has_img = msgs
-                .last()
-                .map(|m| m.role == "user" && !m.images.is_empty())
-                .unwrap_or(false);
-            if latest_has_img {
-                let msg = "当前连接的 WorkBuddy / CodeBuddy 只读模式暂不支持直接附带截图。你可以在「设置 → AI 助手」切换到 Codex CLI、本地网关或支持识图的云模型，或者直接把文件夹路径粘贴发给我。".to_string();
-                emit("delta", &msg, "WorkBuddy / CodeBuddy");
-                emit("done", "", "WorkBuddy / CodeBuddy");
-                return Ok(ChatReply {
-                    content: msg,
-                    tools: vec![],
-                    offline: false,
-                    model: "WorkBuddy / CodeBuddy".into(),
-                    provider: "workbuddy".into(),
-                    proposals: vec![],
-                    uninstall_proposals: vec![],
-                    updated_scan: None,
-                    updated_deep_scan: None,
-                });
-            }
+            let cli_images = extract_latest_cli_images(&msgs)?;
             let label = "WorkBuddy / CodeBuddy".to_string();
             emit("tool", "cli_snapshot", &label);
             emit("status", "正在读取目录与磁盘占用…", &label);
@@ -904,7 +850,7 @@ where
                 .map(|m| ChatMsg {
                     role: m.role.clone(),
                     content: m.content.clone(),
-                    images: vec![],
+                    images: vec![String::new(); m.images.len().min(MAX_IMAGES_PER_MSG)],
                 })
                 .collect();
             let (prompt, next_scan, changed, next_deep, d_changed) = tokio::task::spawn_blocking(move || {
@@ -922,7 +868,7 @@ where
             }
             emit("tool", "workbuddy_cli", &label);
             emit("status", "AI 正在分析哪些能放心删、哪些别碰…", &label);
-            let raw = run_workbuddy_readonly(bin, prompt, cancel.clone()).await?;
+            let raw = run_workbuddy_readonly(bin, prompt, cli_images, cancel.clone()).await?;
             let (content0, raw_items) = strip_fenced_proposals(&raw);
             let (content, raw_uninst) = strip_fenced_uninstalls(&content0);
             let mut proposals = Vec::new();

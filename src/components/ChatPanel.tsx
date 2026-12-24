@@ -819,10 +819,10 @@ export function ChatPanel() {
       toast_(
         curProv.connected
           ? tx(
-              `当前连接的 ${curProv.label} 只读模式暂不支持看图，直接复制粘贴文件夹路径或名称发给我就行`,
-              `${curProv.label} read-only mode doesn't support images — paste the folder path or name instead`,
+              `当前连接的 ${curProv.label} 暂不支持看图，直接复制粘贴文件夹路径或名称发给我就行`,
+              `${curProv.label} doesn't support images — paste the folder path or name instead`,
             )
-          : tx('请先连接支持识图的 AI 助手后再发送截图', 'Connect a vision-capable AI provider first'),
+          : tx('请先连接 AI 助手后再发送截图', 'Connect an AI provider first to send screenshots'),
       );
       return;
     }
@@ -1370,8 +1370,8 @@ export function ChatPanel() {
                   supportsImages
                     ? t(`添加截图或图片（最多 ${MAX_IMAGES} 张，也支持 Ctrl+V 直接粘贴）`, `Attach screenshots (up to ${MAX_IMAGES}, or press Ctrl+V)`)
                     : active.connected
-                      ? t(`当前 ${active.label} 只读模式暂不支持看图，可直接粘贴路径提问，或在设置中切换支持识图的模型`, `${active.label} read-only mode doesn't support images`)
-                      : t('连接支持识图的 AI 助手后可附加截图', 'Connect a vision-capable AI to attach screenshots')
+                      ? t(`当前 ${active.label} 暂不支持看图，可直接粘贴路径提问，或在设置中切换支持识图的模型`, `${active.label} doesn't support images`)
+                      : t('连接 AI 助手后可附加截图', 'Connect an AI provider to attach screenshots')
                 }
                 aria-label={t('添加截图', 'Attach image')}
               >
