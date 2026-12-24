@@ -4,6 +4,8 @@ import {
   mergeProposalsIntoScan,
   readExplicitChatCollapsedPref,
   recalcScanTotals,
+  removeChatMessage,
+  removeChatTurnForRetry,
   toPersistedChatMessages,
   WELCOME_CHAT,
   writeExplicitChatCollapsedPref,
@@ -28,6 +30,8 @@ export type ChatSliceActions = Pick<
   | 'setChatCollapsed'
   | 'toggleChatCollapsed'
   | 'sendChat'
+  | 'deleteChatMessage'
+  | 'retryChatMessage'
   | 'clearChat'
   | 'extractProposalsForMessage'
   | 'clearAgentProposals'
@@ -303,9 +307,62 @@ export function createChatSlice(set: StoreSet, get: StoreGet): ChatSliceActions 
     }
   },
 
+  deleteChatMessage(msgId) {
+    if (get().sending || !msgId || msgId === 'welcome') return;
+    const prevChat = get().chat;
+    const nextChat = removeChatMessage(prevChat, msgId);
+    if (nextChat.length === prevChat.length) return;
+    const snapSeq = ++rt.chatSeq;
+    const wasExtracting = get().extractingMsgId === msgId;
+    if (wasExtracting) {
+      rt.extractSeq++;
+    }
+    set({
+      chat: nextChat,
+      ...(wasExtracting ? { extractingMsgId: null } : {}),
+    });
+    const persisted = toPersistedChatMessages(nextChat);
+    if (persisted.length === 0) {
+      void api.clearAiChatHistory();
+    } else {
+      void api.saveAiChatHistory(persisted);
+    }
+    get().toast_(tx('已删除该条消息', 'Message deleted'), {
+      label: tx('撤销', 'Undo'),
+      onClick: () => {
+        if (get().sending || rt.chatSeq !== snapSeq) return;
+        set({ chat: prevChat });
+        void api.saveAiChatHistory(toPersistedChatMessages(prevChat));
+        get().toast_(tx('已恢复该条消息', 'Message restored'));
+      },
+    });
+  },
+
+  async retryChatMessage(aiMsgId) {
+    if (get().sending) return;
+    const cur = get().chat;
+    const idx = cur.findIndex((m) => m.id === aiMsgId && m.role === 'ai' && !m.streaming);
+    if (idx <= 0) return;
+    const prevUser = cur[idx - 1];
+    if (!prevUser || prevUser.role !== 'me') return;
+    const promptText = prevUser.content;
+    const promptImages = prevUser.images ?? [];
+    const activeProv = resolveActiveProvider(get().settings, get().agents);
+    if (!activeProv.connected) {
+      await get().sendChat(promptText, promptImages);
+      return;
+    }
+    const cleaned = removeChatTurnForRetry(cur, aiMsgId);
+    set({ chat: cleaned });
+    await get().sendChat(promptText, promptImages);
+  },
+
   clearChat() {
     if (get().sending) return;
-    rt.chatSeq++;
+    const prevChat = get().chat;
+    const removedCount = prevChat.filter((m) => m.id !== 'welcome').length;
+    if (removedCount === 0) return;
+    const snapSeq = ++rt.chatSeq;
     rt.extractSeq++;
     void api.clearAiChatHistory();
     set({
@@ -315,7 +372,18 @@ export function createChatSlice(set: StoreSet, get: StoreGet): ChatSliceActions 
       activeChatReqId: null,
       extractingMsgId: null,
     });
-    get().toast_(tx('对话记录已清空', 'Chat history cleared'));
+    get().toast_(
+      tx(`已清空 ${removedCount} 条对话记录`, `Cleared ${removedCount} message${removedCount > 1 ? 's' : ''}`),
+      {
+        label: tx('撤销', 'Undo'),
+        onClick: () => {
+          if (get().sending || rt.chatSeq !== snapSeq) return;
+          set({ chat: prevChat });
+          void api.saveAiChatHistory(toPersistedChatMessages(prevChat));
+          get().toast_(tx('已恢复对话记录', 'Chat history restored'));
+        },
+      },
+    );
   },
 
   async extractProposalsForMessage(msgId) {

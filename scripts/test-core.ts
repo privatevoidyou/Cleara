@@ -4,6 +4,8 @@ import {
   MAX_PERSISTED_CHAT_MESSAGES,
   mergeProposalsIntoScan,
   pruneEmptyItemsFromScan,
+  removeChatMessage,
+  removeChatTurnForRetry,
   shouldAutoCollapseAiPanel,
   syncAgentProposalsInScan,
   toPersistedChatMessages,
@@ -112,6 +114,33 @@ run('chat persistence strips welcome/streaming/base64 and caps at 40 messages', 
   assert.equal(restored.length, MAX_PERSISTED_CHAT_MESSAGES + 1);
   assert.equal(restored[restored.length - 1].imageCount, 2);
   assert.equal(restored[restored.length - 1].noForwardImages, true);
+
+  // Per-message deletion protects welcome/streaming and keeps remaining order
+  const sampleChat: ChatEntry[] = [
+    WELCOME_CHAT,
+    { id: 'u1', role: 'me', content: 'Q1' },
+    { id: 'a1', role: 'ai', content: 'Err1', error: true },
+    { id: 'u2', role: 'me', content: 'Q2' },
+    { id: 'a2', role: 'ai', content: 'Ok2' },
+    { id: 'a3', role: 'ai', content: '...', streaming: true },
+  ];
+  assert.equal(removeChatMessage(sampleChat, 'welcome').length, sampleChat.length);
+  assert.equal(removeChatMessage(sampleChat, 'a3').length, sampleChat.length);
+  const afterDelErr = removeChatMessage(sampleChat, 'a1');
+  assert.deepEqual(
+    afterDelErr.map((m) => m.id),
+    ['welcome', 'u1', 'u2', 'a2', 'a3'],
+  );
+
+  // Retry cleanup removes failed AI bubble + paired preceding user prompt only
+  const afterRetry = removeChatTurnForRetry(sampleChat, 'a1');
+  assert.deepEqual(
+    afterRetry.map((m) => m.id),
+    ['welcome', 'u2', 'a2', 'a3'],
+  );
+  // Deleting the last remaining non-welcome message leaves WELCOME_CHAT intact
+  const onlyWelcome = removeChatMessage([WELCOME_CHAT, { id: 'u1', role: 'me', content: 'hi' }], 'u1');
+  assert.deepEqual(onlyWelcome.map((m) => m.id), ['welcome']);
 });
 
 run('mergeProposalsIntoScan updates same-path proposal IDs and leaves items unchecked', () => {

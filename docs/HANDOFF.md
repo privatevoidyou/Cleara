@@ -1,7 +1,7 @@
 # Cleara 项目接手与运维指南（Handoff）
 
 > 更新日期：2026-12-24  
-> 当前已发版版本：**`v0.8.4`**（已推送 `origin/main` + 标签 `v0.8.4`，触发 GitHub Actions 自动构建 Release 并已部署至 Cloudflare Pages `https://cleara-app.pages.dev` 供客户端原地热更新）  
+> 当前已发版版本：**`v0.8.5`**（已推送 `origin/main` + 标签 `v0.8.5`，触发 GitHub Actions 自动构建 Release 并已部署至 Cloudflare Pages `https://cleara-app.pages.dev` 供客户端原地热更新）  
 > 配套路线图：[`docs/ROADMAP.md`](./ROADMAP.md) · 发版命令速查：[`docs/DEPLOY_CLOUDFLARE_GITHUB.md`](./DEPLOY_CLOUDFLARE_GITHUB.md) · 一键发版脚本：[`scripts/release.ps1`](../scripts/release.ps1)
 
 这份文档用于任意新会话或新协作者**零上下文直接接手 Cleara 的开发、安全底线、架构不变量、版本演进路线与远端热更发布**。
@@ -47,8 +47,8 @@
 - **工作目录**：`f:\computer_cleaner`
 - **技术栈**：Tauri 2 + Rust (`src-tauri/`) + React 19 + TypeScript + Vite (`src/`)，默认零管理员权限（`asInvoker`），单文件绿色便携版约 **11.3 MB**（含 `http2` + 动态 `system-proxy` + 内嵌赞赏码与完整双语，开启 `opt-level = "z"` + LTO + strip）。
 - **线上三源架构**：
-  - **官网与当前热更主源（Cloudflare Pages）**：`https://cleara-app.pages.dev`（项目名 `cleara-app`，Account ID `9e3a06857bfe06fd9992d9913c809967`）→ **当前线上版本 `v0.8.4`**（`11,993,088` 字节，SHA-256 `d568b741483db8112661291f92c5f695023133f8f86091a385ea831ca2ad6de1`）。
-  - **GitHub 开源主仓**：`https://github.com/privatevoidyou/Cleara`（远程名 `origin`，`main` 与 `v0.8.4` 已同步；`.github/workflows/release.yml` 已上线自动构建并发布 GitHub Releases 附便携包 + `SHA256SUMS.txt` + `latest.json`）。
+  - **官网与当前热更主源（Cloudflare Pages）**：`https://cleara-app.pages.dev`（项目名 `cleara-app`，Account ID `9e3a06857bfe06fd9992d9913c809967`）→ **当前线上版本 `v0.8.5`**（`11,993,600` 字节，SHA-256 `dbfae6d6cc915aa809176d3a06fa1d2e723b8d105150e11cbf7627ab0c3bf955`）。
+  - **GitHub 开源主仓**：`https://github.com/privatevoidyou/Cleara`（远程名 `origin`，`main` 与 `v0.8.5` 已同步；`.github/workflows/release.yml` 已上线自动构建并发布 GitHub Releases 附便携包 + `SHA256SUMS.txt` + `latest.json`）。
   - **腾讯 CNB 镜像**：`https://cnb.cool/mitumao/Cleara`（远程名 `cnb`，客户端 `v0.7.11` 已原生接入 CNB 三源直连检测；配置 `$env:CNB_TOKEN` 后可由 `scripts/release.ps1 -PublishCnb` 一键同步 CNB 代码、Release 与 `latest.json` `cnbUrl`）。
 
 ### 关键代码与资产索引
@@ -68,7 +68,7 @@
 
 ---
 
-## 3. 已完成里程碑速览（`v0.7.2` → `v0.8.4`）
+## 3. 已完成里程碑速览（`v0.7.2` → `v0.8.5`）
 
 - **`v0.7.2` (`c60c538`)**：核心安全承诺对齐（全局默认 `permanent` + 确认窗秒切回收站 + 高影响数据红叹号分层）、内存加速 1A（Private Working Set + 120fps 弹簧差值）、AI 面板 3A（磁吸拖拽折叠 + `Ctrl+J`）。
 - **`v0.7.3` (`6d80902`)**：全代码库 4 路双重自检两批修复（30+ 项前后端/安全/AI CLI 沙箱/官网防 404 修复）。
@@ -107,6 +107,9 @@
 - **`v0.8.4`**：全来源 AI 只读识图打通版——
   - **全来源发图放行**：`providerSupportsImages` 放行全部已连接 AI 来源（Antigravity / Codex / Claude Code / OpenCode / WorkBuddy 及全部 HTTP 网关/云端模型），移除此前对非 Codex 本机 CLI 的硬性禁用。
   - **严格只读沙箱下的多 CLI 看图**：Antigravity CLI 仅在消息含截图时以 `agentMode: ""` + `toolPermission: "request-review"` + 仅限临时空目录 `read_file` 放行看图，继续 `deny` 全部命令、写文件、联网与 MCP（纯文本仍保持 `deny: ["*"]`）；Claude Code / WorkBuddy 走 `--tools ""` 零工具 `stream-json` base64 多模态协议；OpenCode 走零工具 `-f` 附件模式；新增看图流式状态提示与纯文本模型报错引导（**115 项 Rust 单测 + 全部前端单测全绿、0 编译告警**）。
+- **`v0.8.5`**：AI 对话单条删除与清理体验打磨版——
+  - **单条消息删除 + 撤销**：每条非欢迎/非流式消息（含历史报错气泡、深色提问气泡与纯截图气泡）均提供「删除」按钮并即时同步落盘 `ai_session.json`，误删可点击 Toast 一键「撤销」恢复；重试失败回复时自动移除旧红框与重复提问防堆积。
+  - **顶部「清空」升级 + 对比度修复**：将聊天顶栏「清空」升级为带垃圾桶图标的胶囊按钮并支持一键「撤销」全部恢复；修复深色用户提问气泡底部「复制 / 删除」操作按钮文字对比度过低看不清的问题（**115 项 Rust 单测 + 全部前端单测全绿、0 编译告警**）。
 
 ---
 

@@ -67,6 +67,25 @@ export function toPersistedChatMessages(chat: readonly ChatEntry[]): PersistedCh
   return out;
 }
 
+/** 从对话记录中删除单条非欢迎、非流式消息（始终保留顶部欢迎语） */
+export function removeChatMessage(chat: readonly ChatEntry[], msgId: string): ChatEntry[] {
+  if (!msgId || msgId === 'welcome') return [...chat];
+  const next = chat.filter((m) => !(m.id === msgId && m.id !== 'welcome' && !m.streaming));
+  return next.length > 0 ? next : [WELCOME_CHAT];
+}
+
+/** 重试失败/已中止的 AI 回复前，先移除该条失败回复及其紧邻的重复提问，避免对话里堆积红框和重复提问 */
+export function removeChatTurnForRetry(chat: readonly ChatEntry[], aiMsgId: string): ChatEntry[] {
+  const idx = chat.findIndex((m) => m.id === aiMsgId && m.role === 'ai' && !m.streaming);
+  if (idx < 0) return [...chat];
+  const dropIds = new Set<string>([aiMsgId]);
+  if (idx > 0 && chat[idx - 1]?.role === 'me' && chat[idx - 1]?.id !== 'welcome') {
+    dropIds.add(chat[idx - 1].id);
+  }
+  const next = chat.filter((m) => !dropIds.has(m.id));
+  return next.length > 0 ? next : [WELCOME_CHAT];
+}
+
 /** 将落盘的轻量对话记录还原为前端 ChatEntry 列表（始终保留欢迎语在顶部） */
 export function fromPersistedChatMessages(saved: readonly PersistedChatMsg[]): ChatEntry[] {
   if (!saved || saved.length === 0) return [WELCOME_CHAT];

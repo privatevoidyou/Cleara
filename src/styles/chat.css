@@ -30,6 +30,37 @@
   transform: scale(0.92);
 }
 
+.chat-clear-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--w-fg2);
+  background: var(--w-pill-bg);
+  border: 1px solid var(--w-hair);
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease, transform 120ms ease;
+}
+
+.chat-clear-btn svg {
+  width: 11.5px;
+  height: 11.5px;
+  flex-shrink: 0;
+}
+
+.chat-clear-btn:hover {
+  background: var(--w-bad-bg);
+  color: var(--w-bad);
+  border-color: color-mix(in srgb, var(--w-bad) 28%, transparent);
+}
+
+.chat-clear-btn:active {
+  transform: scale(0.95);
+}
+
 .chat.resizing {
   user-select: none;
 }
@@ -536,6 +567,27 @@
 .msg-act-btn.retry {
   color: var(--w-accent);
   border-color: var(--w-accent-soft);
+}
+.msg-act-btn.del:hover {
+  background: var(--w-bad-bg);
+  border-color: color-mix(in srgb, var(--w-bad) 26%, transparent);
+  color: var(--w-bad);
+}
+.msg.me .msg-acts {
+  opacity: 0.78;
+}
+.msg.me .msg-act-btn {
+  color: color-mix(in srgb, var(--w-msg-me-fg) 76%, transparent);
+}
+.msg.me .msg-act-btn:hover {
+  background: color-mix(in srgb, var(--w-msg-me-fg) 15%, transparent);
+  border-color: color-mix(in srgb, var(--w-msg-me-fg) 26%, transparent);
+  color: var(--w-msg-me-fg);
+}
+.msg.me .msg-act-btn.del:hover {
+  background: rgba(239, 68, 68, 0.24);
+  border-color: rgba(252, 165, 165, 0.42);
+  color: #fecaca;
 }
 
 .chat-foot {

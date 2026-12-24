@@ -410,6 +410,7 @@ interface ChatMessageItemProps {
   onJumpAgent: () => void;
   onJumpApps: () => void;
   onCopy: (content: string) => void;
+  onDelete: (msgId: string) => void;
   onRetry?: () => void;
 }
 
@@ -431,6 +432,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
   onJumpAgent,
   onJumpApps,
   onCopy,
+  onDelete,
   onRetry,
 }: ChatMessageItemProps) {
   const { t, isEn } = useI18n();
@@ -640,24 +642,36 @@ const ChatMessageItem = memo(function ChatMessageItem({
           ) : null}
         </>
       ) : null}
-      {m.id !== 'welcome' && !m.streaming && m.content.trim() ? (
+      {m.id !== 'welcome' && !m.streaming ? (
         <div className="msg-acts">
-          <button
-            type="button"
-            className="msg-act-btn"
-            onClick={() => onCopy(m.content)}
-            title={t('复制消息内容', 'Copy message')}
-          >
-            {t('复制', 'Copy')}
-          </button>
+          {m.content.trim() ? (
+            <button
+              type="button"
+              className="msg-act-btn"
+              onClick={() => onCopy(m.content)}
+              title={t('复制消息内容', 'Copy message')}
+            >
+              {t('复制', 'Copy')}
+            </button>
+          ) : null}
           {onRetry && !sending ? (
             <button
               type="button"
               className="msg-act-btn retry"
               onClick={onRetry}
-              title={t('使用原提问重新生成', 'Retry')}
+              title={t('移除此条失败回复并使用原提问重新生成', 'Retry with original prompt')}
             >
               {t('重试', 'Retry')}
+            </button>
+          ) : null}
+          {!sending ? (
+            <button
+              type="button"
+              className="msg-act-btn del"
+              onClick={() => onDelete(m.id)}
+              title={t('删除这条消息（可撤销）', 'Delete this message (undoable)')}
+            >
+              {t('删除', 'Delete')}
             </button>
           ) : null}
         </div>
@@ -680,6 +694,8 @@ export function ChatPanel() {
     models,
     sendChat,
     stopChat,
+    deleteChatMessage,
+    retryChatMessage,
     clearChat,
     extractProposalsForMessage,
     setModel,
@@ -700,6 +716,8 @@ export function ChatPanel() {
       models: s.models,
       sendChat: s.sendChat,
       stopChat: s.stopChat,
+      deleteChatMessage: s.deleteChatMessage,
+      retryChatMessage: s.retryChatMessage,
       clearChat: s.clearChat,
       extractProposalsForMessage: s.extractProposalsForMessage,
       setModel: s.setModel,
@@ -1087,14 +1105,15 @@ export function ChatPanel() {
             {chat.length > 1 && !sending ? (
               <button
                 type="button"
-                className="link-btn"
+                className="chat-clear-btn"
                 onClick={() => {
                   setImages([]);
                   clearChat();
                 }}
-                title={t('清空当前对话记录', 'Clear chat history')}
+                title={t('清空全部对话记录（不影响左侧 AI 推荐，支持一键撤销）', 'Clear all chat messages (keeps AI Picks; undoable)')}
               >
-                {t('清空', 'Clear')}
+                <Icon name="trash" />
+                <span>{t('清空', 'Clear')}</span>
               </button>
             ) : null}
             <button
@@ -1238,12 +1257,13 @@ export function ChatPanel() {
                 onJumpAgent={onJumpAgent}
                 onJumpApps={onJumpApps}
                 onCopy={onCopyMsg}
+                onDelete={deleteChatMessage}
                 onRetry={
                   canRetryMsg && prevUser
                     ? () => {
                         nearBottomRef.current = true;
                         setShowScrollBottom(false);
-                        void sendChat(prevUser.content, prevUser.images ?? []);
+                        void retryChatMessage(m.id);
                       }
                     : undefined
                 }
