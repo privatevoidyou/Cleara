@@ -37,6 +37,7 @@ pub fn sanitize_for_ui(mut s: Settings) -> Settings {
     s.api_key_hint = if has { mask_key_hint(&s.api_key) } else { String::new() };
     s.api_key.clear();
     s.clear_api_key = false;
+    s.auto_trim_ram_cd_mins = crate::booster::normalize_auto_trim_cd_mins(s.auto_trim_ram_cd_mins);
     s
 }
 
@@ -214,6 +215,16 @@ pub fn patch_ui_prefs(
     if let Some(e) = reasoning_effort {
         st.reasoning_effort = e;
     }
+    save_unlocked_with_preserved(&st, preserved_dpapi.as_deref())?;
+    Ok(sanitize_for_ui(st))
+}
+
+/// 单锁原子更新「内存 ≥ 90% 自动整理」冷却 CD（分钟：0=关闭 | 5 | 10），绝不破坏白名单或 DPAPI 密文
+pub fn set_auto_trim_ram_cd_mins(mins: u32) -> Result<Settings, String> {
+    let norm = crate::booster::normalize_auto_trim_cd_mins(mins);
+    let _g = SETTINGS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut st, preserved_dpapi) = load_strict_with_preserved_unlocked()?;
+    st.auto_trim_ram_cd_mins = norm;
     save_unlocked_with_preserved(&st, preserved_dpapi.as_deref())?;
     Ok(sanitize_for_ui(st))
 }

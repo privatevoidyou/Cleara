@@ -340,6 +340,13 @@ export function BoosterView({
         }
       }),
     );
+    sub(
+      api.onAutoTrimChanged((mins) => {
+        if (disposed) return;
+        const norm: 0 | 5 | 10 = mins === 0 ? 0 : mins <= 7 ? 5 : 10;
+        setSnap((cur) => (cur ? { ...cur, autoTrimRamCdMins: norm } : cur));
+      }),
+    );
     if (isPopup) {
       sub(
         api.onBoosterOpened(() => {
@@ -459,6 +466,31 @@ export function BoosterView({
       if ('killTree' in patch) {
         void reload(true);
       }
+    } catch (e) {
+      notify(tx(`保存选项失败：${String(e)}`, `Failed to save option: ${String(e)}`));
+      void reload(true);
+    }
+  };
+
+  const autoTrimCd: 0 | 5 | 10 =
+    snap?.autoTrimRamCdMins === 0 ? 0 : (snap?.autoTrimRamCdMins ?? 5) <= 7 ? 5 : 10;
+
+  const cycleAutoTrimCd = async () => {
+    if (!snap || boosting) return;
+    const next: 0 | 5 | 10 = autoTrimCd === 5 ? 10 : autoTrimCd === 10 ? 0 : 5;
+    setSnap((cur) => (cur ? { ...cur, autoTrimRamCdMins: next } : cur));
+    try {
+      const saved = await api.setAutoTrimRamCd(next);
+      const norm: 0 | 5 | 10 = saved === 0 ? 0 : saved <= 7 ? 5 : 10;
+      setSnap((cur) => (cur ? { ...cur, autoTrimRamCdMins: norm } : cur));
+      notify(
+        norm === 0
+          ? tx('已关闭内存 ≥90% 自动释放', 'Disabled auto-trim RAM at ≥90%')
+          : tx(
+              `已开启内存 ≥90% 自动释放（冷却 CD ${norm} 分钟，绝不关闭软件）`,
+              `Auto-trim RAM at ≥90% enabled (${norm}m cooldown, keeps apps open)`,
+            ),
+      );
     } catch (e) {
       notify(tx(`保存选项失败：${String(e)}`, `Failed to save option: ${String(e)}`));
       void reload(true);
@@ -1015,6 +1047,23 @@ export function BoosterView({
 
         {showAdv && snap ? (
           <div className="boost-pills">
+            <button
+              type="button"
+              className={`boost-pill ${autoTrimCd > 0 ? 'on' : ''}`}
+              disabled={boosting}
+              onClick={() => void cycleAutoTrimCd()}
+              title={t(
+                '内存持续达到 90% 时后台自动无损整理闲置内存（绝不关闭软件、自动跳过当前窗口与放音程序）；点击切换：5 分钟 CD / 10 分钟 CD / 关闭',
+                'Automatically trims idle RAM when usage stays ≥90% (keeps apps open, skips active windows & audio). Click to cycle: 5m CD / 10m CD / Off',
+              )}
+            >
+              <i aria-hidden="true" />
+              <span>
+                {autoTrimCd > 0
+                  ? t(`≥90% 自动释放（${autoTrimCd} 分钟 CD）`, `Auto-trim ≥90% (${autoTrimCd}m CD)`)
+                  : t('≥90% 自动释放：关', 'Auto-trim ≥90%: Off')}
+              </span>
+            </button>
             <button
               type="button"
               className={`boost-pill ${snap.config.trimMemory ? 'on' : ''}`}

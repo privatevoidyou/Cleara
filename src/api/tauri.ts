@@ -94,6 +94,7 @@ export const tauriApi = {
   getLanguage: () => invoke<string>('get_language').catch(() => 'auto'),
   settingsPath: () => invoke<string>('settings_path'),
   saveSettings: (settings: Settings) => invoke<Settings>('save_settings', { s: settings }),
+  setAutoTrimRamCd: (mins: 0 | 5 | 10) => invoke<number>('set_auto_trim_ram_cd', { mins }),
   patchUiPrefs: (patch: {
     theme?: Settings['theme'];
     language?: Settings['language'];
@@ -209,6 +210,8 @@ export const tauriApi = {
   onBoosterChanged: (cb: () => void) => listen<void>('booster-changed', () => cb()),
   onBoosterConfigChanged: (cb: (cfg: BoosterConfig) => void) =>
     listen<BoosterConfig>('booster-config-changed', (e) => cb(e.payload)),
+  onAutoTrimChanged: (cb: (mins: number) => void) =>
+    listen<number>('auto-trim-changed', (e) => cb(e.payload)),
   onThemeChanged: (cb: (theme: string) => void) =>
     listen<string>('theme-changed', (e) => cb(e.payload)),
   onLanguageChanged: (cb: (lang: string) => void) =>

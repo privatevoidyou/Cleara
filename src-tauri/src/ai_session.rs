@@ -71,6 +71,29 @@ fn sanitize_messages(raw: Vec<PersistedChatMsg>) -> Vec<PersistedChatMsg> {
     cleaned
 }
 
+/// 快速判断目录下是否存在至少 1 个普通非符号链接文件（命中首个文件立即返回，上限遍历 256 项防卡顿）
+pub fn dir_has_any_regular_file(root: &Path, max_depth: usize) -> bool {
+    let mut visited = 0usize;
+    for entry in walkdir::WalkDir::new(root)
+        .max_depth(max_depth)
+        .follow_links(false)
+        .follow_root_links(false)
+        .into_iter()
+        .filter_entry(|e| !crate::util::entry_is_reparse(e))
+        .filter_map(|e| e.ok())
+    {
+        visited += 1;
+        if visited > 256 {
+            // 目录层级很深且尚未见底，保守视作非空避免启动扫描耗时
+            return true;
+        }
+        if entry.file_type().is_file() && !entry.path_is_symlink() {
+            return true;
+        }
+    }
+    false
+}
+
 fn sanitize_proposals_for_load(raw: Vec<Proposal>, whitelist: &[String]) -> Vec<Proposal> {
     let matcher = WhitelistMatcher::compile(whitelist);
     let mut seen: HashSet<String> = HashSet::new();
@@ -85,6 +108,9 @@ fn sanitize_proposals_for_load(raw: Vec<Proposal>, whitelist: &[String]) -> Vec<
         }
         let path_obj = Path::new(&path_trim);
         if !path_obj.exists() || has_reparse_ancestor_or_self(path_obj) {
+            continue;
+        }
+        if path_obj.is_dir() && !dir_has_any_regular_file(path_obj, 6) {
             continue;
         }
         if matcher.matches_strict(path_obj) {
@@ -284,15 +310,21 @@ mod tests {
         let dir = mk_temp_dir("reval");
         let file = dir.join("ai_session.json");
         let valid_cache = dir.join("AppData").join("Cache").join("sub");
+        let empty_cache = dir.join("AppData").join("Cache").join("empty_after_clean");
         let whitelisted_cache = dir.join("AppData").join("Cache").join("keep_me");
         let git_project = dir.join("MyUnknownProject");
         std::fs::create_dir_all(&valid_cache).unwrap();
+        std::fs::write(valid_cache.join("a.tmp"), b"hello").unwrap();
+        std::fs::create_dir_all(&empty_cache).unwrap();
         std::fs::create_dir_all(&whitelisted_cache).unwrap();
+        std::fs::write(whitelisted_cache.join("k.tmp"), b"keep").unwrap();
         std::fs::create_dir_all(git_project.join(".git")).unwrap();
+        std::fs::write(git_project.join("README.md"), b"doc").unwrap();
         let missing = dir.join("AppData").join("Cache").join("deleted_already");
 
         let props = vec![
             sample_proposal("p_ok", &valid_cache.to_string_lossy(), "safe"),
+            sample_proposal("p_empty", &empty_cache.to_string_lossy(), "safe"),
             sample_proposal("p_wl", &whitelisted_cache.to_string_lossy(), "safe"),
             sample_proposal("p_missing", &missing.to_string_lossy(), "safe"),
             sample_proposal("p_win", r"C:\Windows\System32", "safe"),
@@ -303,6 +335,7 @@ mod tests {
         let wl = vec![whitelisted_cache.to_string_lossy().to_string()];
         let loaded = load_sanitized_at(&file, &wl);
         assert_eq!(loaded.proposals.len(), 2);
+        assert!(loaded.proposals.iter().all(|p| p.id != "p_empty"));
         let p_ok = loaded.proposals.iter().find(|p| p.id == "p_ok").unwrap();
         assert_eq!(p_ok.risk, "safe");
         // 含 .git 的项目目录即使历史落盘标了 safe，加载时也强制降级为 caution

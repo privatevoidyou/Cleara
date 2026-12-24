@@ -3,6 +3,7 @@
 //! - 严格遵循系统与杀软硬保护红线、前台与音频播放免打扰保护以及温和关闭优先原则
 
 mod actions;
+mod auto_trim;
 mod config;
 mod ffi;
 mod pe_icon;
@@ -13,9 +14,12 @@ mod tray_icon;
 mod tests;
 
 pub use actions::{close_blocking_apps, kill_port_process, run_boost, trim_group_memory};
+pub use auto_trim::{
+    normalize_auto_trim_cd_mins, AutoTrimMonitor, AUTO_TRIM_POLL_SECS, AUTO_TRIM_THRESHOLD_PCT,
+};
 pub use config::{
-    clear_checked_on_startup, mem_status, patch_options, save_config, set_group_checked,
-    update_whitelist, work_area_for_point,
+    clear_checked_on_startup, load_config_strict, mem_status, patch_options, save_config,
+    set_group_checked, update_whitelist, work_area_for_point,
 };
 pub(crate) use pe_icon::{extract_icon_spec_data_url, pe_display_name_cached};
 pub use process::scan_booster;

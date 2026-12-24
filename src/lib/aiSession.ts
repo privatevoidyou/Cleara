@@ -168,3 +168,130 @@ export function mergeProposalsIntoScan(
     idx >= 0 ? [...rest.slice(0, idx), agentCat, ...rest.slice(idx)] : [...rest, agentCat];
   return { scan: recalcScanTotals({ ...baseScan, categories }), checked, addedCount };
 }
+
+/**
+ * 按后端实盘复检结果权威同步左侧「AI 推荐」列表：
+ * - 自动移除已在空间清理或外部清理中清空的重合项
+ * - 实时刷新部分缩减项的剩余体积与文件数
+ * - 同步清理已被移除项的勾选状态，保持保留项原有勾选不丢失
+ */
+export function syncAgentProposalsInScan(
+  curScan: ScanResult | null,
+  curChecked: Record<string, boolean>,
+  syncedProposals: readonly Proposal[],
+): {
+  scan: ScanResult | null;
+  checked: Record<string, boolean>;
+  removedCount: number;
+  updatedCount: number;
+} {
+  if (!curScan && syncedProposals.length === 0) {
+    return { scan: curScan, checked: curChecked, removedCount: 0, updatedCount: 0 };
+  }
+  const baseScan: ScanResult = curScan ?? {
+    categories: [],
+    totalMb: 0,
+    defaultMb: 0,
+    elapsedMs: 0,
+    scannedPaths: 0,
+    truncated: false,
+  };
+  const prevAgentItems = baseScan.categories.find((c) => c.id === 'agent')?.items ?? [];
+  const prevById = new Map(prevAgentItems.map((it) => [it.id, it]));
+  const nextIds = new Set(syncedProposals.map((p) => p.id));
+  const checked = { ...curChecked };
+
+  let removedCount = 0;
+  for (const prev of prevAgentItems) {
+    if (!nextIds.has(prev.id)) {
+      removedCount += 1;
+      delete checked[prev.id];
+    }
+  }
+
+  let updatedCount = 0;
+  const nextItems: ScanItem[] = syncedProposals.map((p) => {
+    const prev = prevById.get(p.id);
+    if (prev && (prev.files !== p.files || Math.abs(prev.mb - p.mb) > 0.05)) {
+      updatedCount += 1;
+    }
+    return {
+      id: p.id,
+      cat: 'agent',
+      name: p.name,
+      tot: p.tot,
+      mb: p.mb,
+      files: p.files,
+      risk: p.risk,
+      path: p.path,
+      acc: prev?.acc ?? '—',
+      lock: prev?.lock ?? '展开后实时检测',
+      why: p.why,
+      defaultOn: false,
+      pending: false,
+      source: 'agent' as const,
+    };
+  });
+
+  const rest = baseScan.categories.filter((c) => c.id !== 'agent');
+  if (nextItems.length === 0) {
+    return {
+      scan: recalcScanTotals({ ...baseScan, categories: rest }),
+      checked,
+      removedCount,
+      updatedCount,
+    };
+  }
+  const agentCat = {
+    id: 'agent',
+    name: 'AI 推荐',
+    icon: 'spark',
+    group: 1,
+    items: nextItems,
+  };
+  const idx = rest.findIndex((c) => c.group === 2);
+  const categories =
+    idx >= 0 ? [...rest.slice(0, idx), agentCat, ...rest.slice(idx)] : [...rest, agentCat];
+  return {
+    scan: recalcScanTotals({ ...baseScan, categories }),
+    checked,
+    removedCount,
+    updatedCount,
+  };
+}
+
+/** 从当前扫描结果中移除核对阶段发现已为空（0 文件）的条目，避免幽灵条目残留或反复弹空清理提示 */
+export function pruneEmptyItemsFromScan(
+  curScan: ScanResult | null,
+  curChecked: Record<string, boolean>,
+  emptyIds: readonly string[],
+): { scan: ScanResult | null; checked: Record<string, boolean>; removedCount: number } {
+  if (!curScan || emptyIds.length === 0) {
+    return { scan: curScan, checked: curChecked, removedCount: 0 };
+  }
+  const emptySet = new Set(emptyIds);
+  const checked = { ...curChecked };
+  let removedCount = 0;
+  const nextCats = curScan.categories
+    .map((c) => {
+      if (LOCKED_CATS.has(c.id)) return c;
+      const kept = c.items.filter((it) => {
+        if (emptySet.has(it.id)) {
+          removedCount += 1;
+          delete checked[it.id];
+          return false;
+        }
+        return true;
+      });
+      return kept.length === c.items.length ? c : { ...c, items: kept };
+    })
+    .filter((c) => !(c.id === 'agent' && c.items.length === 0));
+  if (removedCount === 0) {
+    return { scan: curScan, checked: curChecked, removedCount: 0 };
+  }
+  return {
+    scan: recalcScanTotals({ ...curScan, categories: nextCats }),
+    checked,
+    removedCount,
+  };
+}

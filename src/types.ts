@@ -275,6 +275,7 @@ export interface Settings {
   minimizeToTray?: boolean;
   trayRamIcon?: boolean;
   trayDoubleClick?: 'quick_trim' | 'open_main' | 'disabled';
+  autoTrimRamCdMins?: 0 | 5 | 10;
   updateMirrorUrl?: string;
   autoCheckUpdates?: boolean;
   lastUpdateCheckAt?: number;
@@ -425,6 +426,7 @@ export interface JobResult {
   lockedBy: string[];
   elevated: boolean;
   error: string;
+  syncedProposals?: Proposal[];
 }
 
 export interface BlockingApp {
@@ -461,6 +463,7 @@ export interface Plan {
   blockingApps?: BlockingApp[];
   blocked: [string, string][];
   unsupported: string[];
+  emptyItemIds?: string[];
 }
 
 export interface StartupItem {
@@ -650,6 +653,7 @@ export interface BoosterSnapshot {
   ports: ListeningPort[];
   whitelist: string[];
   config: BoosterConfig;
+  autoTrimRamCdMins?: number;
 }
 
 export interface BoostReport {

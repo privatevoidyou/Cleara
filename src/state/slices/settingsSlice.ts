@@ -92,6 +92,7 @@ export function createSettingsSlice(set: StoreSet, get: StoreGet): SettingsSlice
         settings: {
           ...settings,
           customRules: settings.customRules ?? [],
+          autoTrimRamCdMins: settings.autoTrimRamCdMins ?? 5,
           autoCheckUpdates: settings.autoCheckUpdates ?? true,
           lastUpdateCheckAt: settings.lastUpdateCheckAt ?? 0,
           theme,
@@ -131,6 +132,7 @@ export function createSettingsSlice(set: StoreSet, get: StoreGet): SettingsSlice
           redactPaths: true,
           scanBigFiles: true,
           minimizeToTray: true,
+          autoTrimRamCdMins: 5,
           updateMirrorUrl: '',
           autoCheckUpdates: true,
           lastUpdateCheckAt: 0,

@@ -248,6 +248,7 @@ export function SettingsPage() {
         ...settings,
         theme: normalizeTheme(settings.theme),
         minimizeToTray: settings.minimizeToTray ?? true,
+        autoTrimRamCdMins: settings.autoTrimRamCdMins ?? 5,
         updateMirrorUrl: settings.updateMirrorUrl ?? '',
         autoCheckUpdates: settings.autoCheckUpdates ?? true,
         lastUpdateCheckAt: settings.lastUpdateCheckAt ?? 0,
@@ -271,6 +272,16 @@ export function SettingsPage() {
       return next;
     });
   }, [on, theme]);
+
+  useEffect(() => {
+    if (!on || settings?.autoTrimRamCdMins === undefined) return;
+    setForm((f) => {
+      if (f.autoTrimRamCdMins === settings.autoTrimRamCdMins) return f;
+      const next = { ...f, autoTrimRamCdMins: settings.autoTrimRamCdMins };
+      formRef.current = next;
+      return next;
+    });
+  }, [on, settings?.autoTrimRamCdMins]);
 
   // 仅在设置弹窗打开或外部显式指定 settingsTab 变更时初始化页签与探测
   useEffect(() => {

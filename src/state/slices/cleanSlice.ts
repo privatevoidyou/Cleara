@@ -1,5 +1,10 @@
 import { api } from '../../api';
-import { LOCKED_CATS, recalcScanTotals } from '../../lib/aiSession';
+import {
+  LOCKED_CATS,
+  pruneEmptyItemsFromScan,
+  recalcScanTotals,
+  syncAgentProposalsInScan,
+} from '../../lib/aiSession';
 import { getVisibleQuickItems } from '../../lib/cleanHub';
 import { isEnglish, tx } from '../../lib/i18n';
 import { locDeepItemName, locItemNameForConfirm } from '../../lib/localizeData';
@@ -52,6 +57,45 @@ export type CleanSliceActions = Pick<
 >;
 
 export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceActions {
+  const pruneEmptyIdsFromStore = (emptyIds: readonly string[]): number => {
+    if (!emptyIds || emptyIds.length === 0) return 0;
+    const emptySet = new Set(emptyIds);
+    const st = get();
+    const scanRes = pruneEmptyItemsFromScan(st.scan, st.checked, emptyIds);
+    let nextDeep = st.deepScan;
+    const nextDeepChecked = { ...st.deepChecked };
+    const nextDeepUnlocked = { ...st.deepUnlocked };
+    let deepRemoved = 0;
+    if (nextDeep) {
+      const kept = nextDeep.items.filter((it) => {
+        if (emptySet.has(it.id)) {
+          deepRemoved += 1;
+          delete nextDeepChecked[it.id];
+          delete nextDeepUnlocked[it.id];
+          return false;
+        }
+        return true;
+      });
+      if (deepRemoved > 0) {
+        nextDeep = recalcDeepTotals({ ...nextDeep, items: kept });
+      }
+    }
+    const totalRemoved = scanRes.removedCount + deepRemoved;
+    if (totalRemoved > 0) {
+      const remainingAgent =
+        scanRes.scan?.categories.find((c) => c.id === 'agent')?.items.length ?? 0;
+      set({
+        scan: scanRes.scan,
+        deepScan: nextDeep,
+        checked: scanRes.checked,
+        deepChecked: nextDeepChecked,
+        deepUnlocked: nextDeepUnlocked,
+        unreadProposals: Math.min(st.unreadProposals, remainingAgent),
+      });
+    }
+    return totalRemoved;
+  };
+
   return {
   async openDeepConfirm(modeOverride) {
     if (get().planning || get().cleaning || get().deepScanning) return;
@@ -141,17 +185,37 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
     try {
       const plan = await api.planCleanup(jobItems, mode);
       if (mySeq !== rt.planSeq) return;
+      const emptyIds = plan.emptyItemIds ?? [];
+      if (emptyIds.length > 0) {
+        pruneEmptyIdsFromStore(emptyIds);
+      }
+      const emptySet = new Set(emptyIds);
+      const activePending =
+        emptyIds.length > 0
+          ? pendingAsScan.filter((it) => !emptySet.has(it.id))
+          : pendingAsScan;
       if (plan.files === 0 || !plan.planId) {
         set({ planning: false, planProgress: null, plan: null, pendingQueuedItems: null });
         const reason =
           plan.blocked.length > 0
             ? plan.blocked[0][1]
-            : tx('所选项目当前已无需清理', 'Nothing left to clean for the selected items');
+            : emptyIds.length > 0
+              ? tx(
+                  `所选的 ${emptyIds.length} 项此前已清理完毕，已自动从列表移除`,
+                  `Removed ${emptyIds.length} already-cleaned item(s) from the list`,
+                )
+              : tx('所选项目当前已无需清理', 'Nothing left to clean for the selected items');
         get().toast_(reason);
         return;
       }
       // 深度清理始终弹出确认核对窗，让用户看清文件数、空间与回收站/彻底删除模式后再执行
-      set({ plan, planning: false, planProgress: null, sheet: true });
+      set({
+        plan,
+        pendingQueuedItems: activePending,
+        planning: false,
+        planProgress: null,
+        sheet: true,
+      });
     } catch (e) {
       if (mySeq !== rt.planSeq) return;
       set({ planning: false, planProgress: null, plan: null, pendingQueuedItems: null });
@@ -285,16 +349,36 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
     try {
       const plan = await api.planCleanup(jobItems, mode);
       if (mySeq !== rt.planSeq) return;
+      const emptyIds = plan.emptyItemIds ?? [];
+      if (emptyIds.length > 0) {
+        pruneEmptyIdsFromStore(emptyIds);
+      }
+      const emptySet = new Set(emptyIds);
+      const activePending =
+        emptyIds.length > 0
+          ? pendingCombined.filter((it) => !emptySet.has(it.id))
+          : pendingCombined;
       if (plan.files === 0 || !plan.planId) {
         set({ planning: false, planProgress: null, plan: null, pendingQueuedItems: null });
         const reason =
           plan.blocked.length > 0
             ? plan.blocked[0][1]
-            : tx('所选项目当前已无需清理', 'Nothing left to clean for the selected items');
+            : emptyIds.length > 0
+              ? tx(
+                  `所选的 ${emptyIds.length} 项此前已清理完毕，已自动从列表移除`,
+                  `Removed ${emptyIds.length} already-cleaned item(s) from the list`,
+                )
+              : tx('所选项目当前已无需清理', 'Nothing left to clean for the selected items');
         get().toast_(reason);
         return;
       }
-      set({ plan, planning: false, planProgress: null, sheet: true });
+      set({
+        plan,
+        pendingQueuedItems: activePending,
+        planning: false,
+        planProgress: null,
+        sheet: true,
+      });
     } catch (e) {
       if (mySeq !== rt.planSeq) return;
       set({ planning: false, planProgress: null, plan: null, pendingQueuedItems: null });
@@ -339,12 +423,26 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
     try {
       const plan = await api.planCleanup(items, modeOverride ?? null);
       if (mySeq !== rt.planSeq) return;
+      const emptyIds = plan.emptyItemIds ?? [];
+      if (emptyIds.length > 0) {
+        pruneEmptyIdsFromStore(emptyIds);
+      }
+      const emptySet = new Set(emptyIds);
+      const activePending =
+        emptyIds.length > 0
+          ? selected.filter((it) => !emptySet.has(it.id))
+          : selected;
       if (plan.files === 0 || !plan.planId) {
         set({ planning: false, planProgress: null, plan: null, pendingQueuedItems: null });
         const reason =
           plan.blocked.length > 0
             ? plan.blocked[0][1]
-            : tx('所选项目当前已无需清理', 'Nothing left to clean for the selected items');
+            : emptyIds.length > 0
+              ? tx(
+                  `所选的 ${emptyIds.length} 项此前已清理完毕，已自动从列表移除`,
+                  `Removed ${emptyIds.length} already-cleaned item(s) from the list`,
+                )
+              : tx('所选项目当前已无需清理', 'Nothing left to clean for the selected items');
         get().toast_(reason);
         return;
       }
@@ -358,9 +456,21 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
         (plan.mobileBackupCount ?? 0) > 0 ||
         (plan.lockedUnlockCount ?? 0) > 0;
       if (mustConfirm) {
-        set({ plan, planning: false, planProgress: null, sheet: true });
+        set({
+          plan,
+          pendingQueuedItems: activePending,
+          planning: false,
+          planProgress: null,
+          sheet: true,
+        });
       } else {
-        set({ plan, planning: false, planProgress: null, sheet: false });
+        set({
+          plan,
+          pendingQueuedItems: activePending,
+          planning: false,
+          planProgress: null,
+          sheet: false,
+        });
         void get().startClean(false);
       }
     } catch (e) {
@@ -383,6 +493,15 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
     try {
       const freshPlan = await api.planCleanup(items, mode);
       if (mySeq !== rt.planSeq) return;
+      const emptyIds = freshPlan.emptyItemIds ?? [];
+      if (emptyIds.length > 0) {
+        pruneEmptyIdsFromStore(emptyIds);
+      }
+      const emptySet = new Set(emptyIds);
+      const nextPending =
+        emptyIds.length > 0
+          ? st.pendingQueuedItems.filter((it) => !emptySet.has(it.id))
+          : st.pendingQueuedItems;
       if (freshPlan.files === 0 || !freshPlan.planId) {
         set({
           planning: false,
@@ -398,7 +517,7 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
         );
         return;
       }
-      set({ plan: freshPlan, planning: false });
+      set({ plan: freshPlan, pendingQueuedItems: nextPending, planning: false });
     } catch (e) {
       if (mySeq !== rt.planSeq) return;
       set({ planning: false });
@@ -730,7 +849,7 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
       const curScan = get().scan;
       const curDeep = get().deepScan;
       const removedSet = new Set(completedQueuedIds);
-      const nextChecked = { ...get().checked };
+      let nextChecked = { ...get().checked };
       const nextDeepChecked = { ...get().deepChecked };
       const nextDeepUnlocked = { ...get().deepUnlocked };
       for (const id of [...completedQueuedIds, ...Array.from(partialRemainMap.keys())]) {
@@ -913,8 +1032,10 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
       }
       if (nextScan && fullyCleanedRoots.length > 0) {
         let scanChanged = false;
+        const hasAuthoritativeProposals = Array.isArray(result.syncedProposals);
         const syncedCats = nextScan.categories.map((c) => {
           if (LOCKED_CATS.has(c.id)) return c;
+          if (hasAuthoritativeProposals && c.id === 'agent') return c;
           const items = c.items.filter((it) => {
             const covered = isCoveredByRoots(normCleanRoot(it.path), fullyCleanedRoots);
             if (covered) {
@@ -930,6 +1051,15 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
         }
       }
 
+      // 按后端实盘复检结果权威同步左侧「AI 推荐」：空间清理已清掉的重合项立即剔除，缩减项实时更新真实体积
+      let nextUnreadProposals = get().unreadProposals;
+      if (Array.isArray(result.syncedProposals)) {
+        const synced = syncAgentProposalsInScan(nextScan, nextChecked, result.syncedProposals);
+        nextScan = synced.scan;
+        nextChecked = synced.checked;
+        nextUnreadProposals = Math.min(nextUnreadProposals, result.syncedProposals.length);
+      }
+
       window.clearTimeout(rt.catFollowTimer);
       const nextCat: NavSection =
         source === 'agent' ? 'agent' : isDeep || source === 'unified' ? 'sys' : get().cat;
@@ -942,6 +1072,7 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
         checked: nextChecked,
         deepChecked: nextDeepChecked,
         deepUnlocked: nextDeepUnlocked,
+        unreadProposals: nextUnreadProposals,
         cat: nextCat,
         cleaning: false,
         cleanCancelling: false,

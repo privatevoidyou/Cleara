@@ -31,7 +31,7 @@ use model::{
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use tauri::Emitter;
 
 static TRAY_READY: AtomicBool = AtomicBool::new(false);
@@ -41,6 +41,20 @@ static LAST_BOOSTER_HIDE_MS: AtomicU64 = AtomicU64::new(0);
 static TRAY_CLICK_SEQ: AtomicU64 = AtomicU64::new(0);
 static LAST_TRAY_DBLCLICK_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_TRAY_ICON_STATE: AtomicU32 = AtomicU32::new(u32::MAX);
+static AUTO_TRIM_CD_MINS: AtomicU32 = AtomicU32::new(5);
+static LAST_MANUAL_TRIM_SECS: AtomicU64 = AtomicU64::new(u64::MAX);
+static APP_START: OnceLock<std::time::Instant> = OnceLock::new();
+
+fn app_uptime_secs() -> u64 {
+    APP_START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs()
+}
+
+fn record_manual_trim() {
+    LAST_MANUAL_TRIM_SECS.store(app_uptime_secs(), Ordering::Relaxed);
+}
 
 fn normalize_tray_double_click(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -623,13 +637,24 @@ fn save_settings(
     s.custom_rules = cleaned_rules;
     s.language = util::normalize_language(&s.language);
     s.tray_double_click = normalize_tray_double_click(&s.tray_double_click);
+    s.auto_trim_ram_cd_mins = booster::normalize_auto_trim_cd_mins(s.auto_trim_ram_cd_mins);
     let saved = settings::merge_and_save_from_ui(s)?;
+    AUTO_TRIM_CD_MINS.store(saved.auto_trim_ram_cd_mins, Ordering::Relaxed);
     let _ = app.emit("theme-changed", &saved.theme);
     let _ = app.emit("language-changed", &saved.language);
+    let _ = app.emit("auto-trim-changed", saved.auto_trim_ram_cd_mins);
     refresh_tray_locale(&app, &saved.language);
     // 保护配置变更后立即作废尚未执行的预览快照
     lock_or_recover(&state.frozen_plans).clear();
     Ok(saved)
+}
+
+#[tauri::command]
+fn set_auto_trim_ram_cd(app: tauri::AppHandle, mins: u32) -> Result<u32, String> {
+    let saved = settings::set_auto_trim_ram_cd_mins(mins)?;
+    AUTO_TRIM_CD_MINS.store(saved.auto_trim_ram_cd_mins, Ordering::Relaxed);
+    let _ = app.emit("auto-trim-changed", saved.auto_trim_ram_cd_mins);
+    Ok(saved.auto_trim_ram_cd_mins)
 }
 
 /// 仅局部更新界面/模型偏好（单锁原子改写，绝不覆盖白名单或抹掉不可解密的 DPAPI 密文）
@@ -784,6 +809,7 @@ async fn plan_cleanup(
     // 严格核对每条前端入参必须源自后端已颁发的扫描条目、深度扫描快照或只读顾问建议，绝不接受任意未审阅路径
     let mut verified_items: Vec<JobItem> = Vec::new();
     let mut rejected: Vec<(String, String)> = Vec::new();
+    let mut stale_empty_ids: Vec<String> = Vec::new();
     for it in items {
         let matched = match it.cat.as_str() {
             "sys" | "app" | "lnk" | "big" => last_scan
@@ -836,7 +862,22 @@ async fn plan_cleanup(
         };
         match matched {
             Some(v) => verified_items.push(v),
-            None => rejected.push((it.path, "该条目不在当前后端已审阅的扫描/建议快照中，或受保护只读，已拒绝".into())),
+            None => {
+                // 若 AI 推荐项先前已随空间清理同步移除且磁盘确实已清空，归类为已清理空项而非误报安全拦截
+                let p_obj = Path::new(it.path.trim());
+                if it.cat == "agent"
+                    && !it.id.is_empty()
+                    && (!p_obj.exists()
+                        || (p_obj.is_dir() && !ai_session::dir_has_any_regular_file(p_obj, 6)))
+                {
+                    stale_empty_ids.push(it.id);
+                } else {
+                    rejected.push((
+                        it.path,
+                        "该条目不在当前后端已审阅的扫描/建议快照中，或受保护只读，已拒绝".into(),
+                    ));
+                }
+            }
         }
     }
 
@@ -870,6 +911,28 @@ async fn plan_cleanup(
     }
     let (mut plan, frozen) = res?;
     plan.blocked.extend(rejected);
+    for id in stale_empty_ids {
+        if !plan.empty_item_ids.contains(&id) {
+            plan.empty_item_ids.push(id);
+        }
+    }
+    // 同步剔除核对阶段已确认磁盘为空的 AI 推荐项，杜绝反复提示“已无需清理”
+    if !plan.empty_item_ids.is_empty() {
+        let empty_set: HashSet<&str> = plan.empty_item_ids.iter().map(String::as_str).collect();
+        let updated_props = {
+            let mut live = lock_or_recover(&state.proposals);
+            let before = live.len();
+            live.retain(|p| !empty_set.contains(p.id.as_str()));
+            if live.len() != before {
+                Some(live.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(props) = updated_props {
+            let _ = ai_session::save_proposals(&props);
+        }
+    }
     {
         let mut cache = lock_or_recover(&state.frozen_plans);
         let now = util::now_secs();
@@ -932,6 +995,28 @@ async fn run_cleanup(
         .filter(|f| f.cat == "agent")
         .map(|f| f.item_id.clone())
         .collect();
+    // 收集本次实际触达的目录边界（含 prune_bounds 与全部待删文件父目录），用于清理后精准复检与之重合的 AI 推荐项
+    let touched_roots: Vec<String> = {
+        let mut set: HashSet<String> = HashSet::new();
+        for bounds in frozen.prune_bounds.values() {
+            for (r, _) in bounds {
+                let nr = norm_sync_path(r);
+                if nr.len() >= 4 {
+                    set.insert(nr);
+                }
+            }
+        }
+        for f in &frozen.files {
+            if let Some(parent) = Path::new(&f.path).parent().and_then(|p| p.to_str()) {
+                let np = norm_sync_path(parent);
+                if np.len() >= 4 {
+                    set.insert(np);
+                }
+            }
+        }
+        set.into_iter().collect()
+    };
+    let latest_wl_for_sync = frozen.whitelist.clone();
     let cancel = Arc::new(AtomicBool::new(false));
     {
         let mut slot = lock_or_recover(&state.clean_cancel);
@@ -951,34 +1036,54 @@ async fn run_cleanup(
             *slot = None;
         }
     }
-    let res = res?;
+    let mut res = res?;
     if res.error.is_empty() {
+        let cur_proposals = lock_or_recover(&state.proposals).clone();
+        // 记录在 AI 推荐中彻底清空的路径，同步给空间清理快照反向去重
+        let mut cleaned_agent_roots: Vec<String> = Vec::new();
         if !cleaned_agent_ids.is_empty() {
             let entry_map: HashMap<&str, &JournalEntry> =
                 res.entries.iter().map(|e| (e.item_id.as_str(), e)).collect();
-            let updated_props = {
-                let mut props = lock_or_recover(&state.proposals);
-                props.retain(|p| {
-                    if !cleaned_agent_ids.contains(&p.id) {
-                        return true;
+            for p in &cur_proposals {
+                if !cleaned_agent_ids.contains(&p.id) {
+                    continue;
+                }
+                if let Some(e) = entry_map.get(p.id.as_str()) {
+                    let freed_mb = (e.bytes as f64) / 1_048_576.0;
+                    let rem_mb = (p.mb - freed_mb).max(0.0);
+                    let rem_files = p.files.saturating_sub(e.files);
+                    if e.failed == 0
+                        && (!res.cancelled || rem_files == 0)
+                        && (e.skipped == 0 || rem_mb < 1.0 || rem_files == 0)
+                    {
+                        let np = norm_sync_path(&p.path);
+                        if np.len() >= 4 {
+                            cleaned_agent_roots.push(np);
+                        }
                     }
-                    if let Some(e) = entry_map.get(p.id.as_str()) {
-                        let freed_mb = (e.bytes as f64) / 1_048_576.0;
-                        let rem_mb = (p.mb - freed_mb).max(0.0);
-                        let rem_files = p.files.saturating_sub(e.files);
-                        // 若存在被占用跳过、失败或中途取消仍有残余文件，保留提案以便继续清理
-                        !(e.failed == 0
-                            && (!res.cancelled || rem_files == 0)
-                            && (e.skipped == 0 || rem_mb < 1.0 || rem_files == 0))
-                    } else {
-                        true
-                    }
-                });
-                props.clone()
-            };
-            let _ = ai_session::save_proposals(&updated_props);
+                }
+            }
         }
-        sync_cached_scans_after_cleanup(&state, &res, &item_min_age_days);
+        // 无论从「空间清理」还是「AI 推荐」执行清理，都对现存 AI 推荐项做实盘复检：
+        // 已清空的重合项自动移除、部分缩减的重合项实时更新真实体积与文件数，彻底避免再去 AI 推荐点击时弹空清理提示
+        if !cur_proposals.is_empty() {
+            let ids_bg = cleaned_agent_ids;
+            let wl_bg = latest_wl_for_sync;
+            let touched_bg = touched_roots;
+            let props_bg = cur_proposals;
+            if let Ok((updated_props, changed)) = tauri::async_runtime::spawn_blocking(move || {
+                reconcile_proposals_after_cleanup(&props_bg, &ids_bg, &touched_bg, &wl_bg)
+            })
+            .await
+            {
+                if changed {
+                    *lock_or_recover(&state.proposals) = updated_props.clone();
+                    let _ = ai_session::save_proposals(&updated_props);
+                }
+                res.synced_proposals = Some(updated_props);
+            }
+        }
+        sync_cached_scans_after_cleanup(&state, &res, &item_min_age_days, &cleaned_agent_roots);
     }
     logger::info(&format!(
         "cleanup done: freed={} files={} failed={} cancelled={}",
@@ -1362,6 +1467,9 @@ async fn booster_run(
     })
     .await
     .map_err(|e| e.to_string())?;
+    if trim_bg || deep_trim {
+        record_manual_trim();
+    }
     apply_tray_visual(&app, rep.after_percent, None);
     let _ = app.emit("booster-changed", ());
     Ok(rep)
@@ -1460,11 +1568,13 @@ fn trigger_tray_quick_trim(app: &tauri::AppHandle) {
     };
     let h = app.clone();
     let before_pct = booster::mem_status().percent;
+    record_manual_trim();
     apply_tray_visual_with_flash(&h, before_pct, None, true);
     tauri::async_runtime::spawn(async move {
         let _g = guard;
         if let Ok(rep) = tauri::async_runtime::spawn_blocking(|| {
-            booster::run_boost(Some(vec![]), true, false, false)
+            let kill_tree = booster::load_config_strict().map(|c| c.kill_tree).unwrap_or(true);
+            booster::run_boost(Some(vec![]), true, kill_tree, false)
         })
         .await
         {
@@ -1496,6 +1606,80 @@ fn trigger_tray_quick_trim(app: &tauri::AppHandle) {
             });
         } else {
             apply_tray_visual(&h, booster::mem_status().percent, None);
+        }
+    });
+}
+
+/// 内存持续 ≥ 90% 时触发的静默后台自动整理（绝不关闭软件、不弹窗打扰，遵循冷却 CD 与白名单/前台/音视频保护）
+fn trigger_auto_trim_ram(app: &tauri::AppHandle, before_pct: u32, cd_mins: u32) {
+    use tauri::Manager;
+    let Some(lock) = app.try_state::<AppState>().map(|s| Arc::clone(&s.booster_lock)) else {
+        return;
+    };
+    let Ok(guard) = lock.try_lock_owned() else {
+        return;
+    };
+    let h = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _g = guard;
+        let outcome = tauri::async_runtime::spawn_blocking(|| {
+            let cfg = booster::load_config_strict()?;
+            let use_deep = win::is_elevated() && cfg.deep_trim;
+            Ok::<BoostReport, String>(booster::run_boost(Some(vec![]), true, cfg.kill_tree, use_deep))
+        })
+        .await;
+        match outcome {
+            Ok(Ok(rep)) => {
+                logger::info(&format!(
+                    "auto-trim triggered (RAM {}% >= {}%, CD {}m): {}% -> {}%, trimmed {} procs, avail +{}, summary={}",
+                    before_pct,
+                    booster::AUTO_TRIM_THRESHOLD_PCT,
+                    cd_mins,
+                    rep.before_percent,
+                    rep.after_percent,
+                    rep.trimmed_procs,
+                    util::fmt_size(rep.real_avail_gain),
+                    rep.summary
+                ));
+                let is_en_now = util::is_english_ui(&settings::load().language);
+                let custom_tip = if is_en_now {
+                    if rep.before_percent != rep.after_percent {
+                        format!(
+                            "Cleara · RAM {}% → {}% (Auto-trimmed at ≥{}%)",
+                            rep.before_percent, rep.after_percent, booster::AUTO_TRIM_THRESHOLD_PCT
+                        )
+                    } else {
+                        format!(
+                            "Cleara · RAM {}% (Auto-trimmed, next CD {}m)",
+                            rep.after_percent, cd_mins
+                        )
+                    }
+                } else if rep.before_percent != rep.after_percent {
+                    format!(
+                        "Cleara · 内存 {}% → {}%（超 {}% 已自动整理）",
+                        rep.before_percent, rep.after_percent, booster::AUTO_TRIM_THRESHOLD_PCT
+                    )
+                } else {
+                    format!(
+                        "Cleara · 内存 {}%（已自动整理，{} 分钟内不再重复）",
+                        rep.after_percent, cd_mins
+                    )
+                };
+                apply_tray_visual_with_flash(&h, rep.after_percent, Some(custom_tip), true);
+                let _ = h.emit("booster-changed", ());
+                let settle_app = h.clone();
+                let after_pct = rep.after_percent;
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+                    apply_tray_visual(&settle_app, after_pct, None);
+                });
+            }
+            Ok(Err(err)) => {
+                logger::warn(&format!("auto-trim skipped (config fail-closed): {}", err));
+            }
+            Err(e) => {
+                logger::warn(&format!("auto-trim join error: {}", e));
+            }
         }
     });
 }
@@ -1603,17 +1787,124 @@ fn path_covered_by_any(p: &str, cleaned_roots: &[String]) -> bool {
     })
 }
 
+fn path_overlaps_any(p: &str, roots: &[String]) -> bool {
+    if p.len() < 4 || p.contains(';') || p.contains(',') {
+        return false;
+    }
+    roots.iter().any(|r| {
+        p == r
+            || (p.len() > r.len() && p.starts_with(r) && p.as_bytes().get(r.len()) == Some(&b'\\'))
+            || (r.len() > p.len() && r.starts_with(p) && r.as_bytes().get(p.len()) == Some(&b'\\'))
+    })
+}
+
+/// 清理完成后对现存 AI 推荐清单做实盘复检：
+/// - 与本次清理目录存在任意重合（相等/父子/兄弟交集）的推荐项实时重算剩余文件与体积；
+/// - 磁盘已消失或已无任何可清理文件的推荐项自动剔除；
+/// - 仍有剩余但体积缩小的推荐项更新为最新真实体积，避免用户稍后进入「AI 推荐」再点清理时弹空提示。
+fn reconcile_proposals_after_cleanup(
+    proposals: &[Proposal],
+    cleaned_agent_ids: &HashSet<String>,
+    touched_roots: &[String],
+    whitelist: &[String],
+) -> (Vec<Proposal>, bool) {
+    let matcher = util::WhitelistMatcher::compile(whitelist);
+    let sync = util::SyncRootMatcher::current();
+    let mut out = Vec::with_capacity(proposals.len());
+    let mut changed = false;
+
+    for orig in proposals {
+        let path_obj = Path::new(orig.path.trim());
+        if !path_obj.exists() || util::has_reparse_ancestor_or_self(path_obj) {
+            changed = true;
+            continue;
+        }
+        let p_norm = norm_sync_path(&orig.path);
+        let touched = cleaned_agent_ids.contains(&orig.id)
+            || (!touched_roots.is_empty() && path_overlaps_any(&p_norm, touched_roots));
+
+        if !touched {
+            if path_obj.is_dir() && !ai_session::dir_has_any_regular_file(path_obj, 6) {
+                changed = true;
+                continue;
+            }
+            out.push(orig.clone());
+            continue;
+        }
+
+        let Ok(md) = std::fs::symlink_metadata(path_obj) else {
+            changed = true;
+            continue;
+        };
+        if md.file_type().is_file() {
+            if matcher.matches_strict(path_obj)
+                || sync.matches_strict(path_obj)
+                || !chat::agent_descendant_allowed_fast(path_obj)
+            {
+                changed = true;
+                continue;
+            }
+            let bytes = md.len();
+            let mut next = orig.clone();
+            let next_mb = util::to_mb(bytes);
+            if next.files != 1 || (next.mb - next_mb).abs() > 0.05 {
+                next.files = 1;
+                next.mb = next_mb;
+                next.tot = util::fmt_size(bytes);
+                changed = true;
+            }
+            out.push(next);
+            continue;
+        }
+        if md.file_type().is_dir() {
+            let budget = std::time::Duration::from_millis(600);
+            let t0 = std::time::Instant::now();
+            let guard = |ep: &Path| !chat::agent_descendant_allowed_fast(ep);
+            let (files, bytes) = util::count_files_with_matcher_budget(
+                path_obj,
+                8,
+                &matcher,
+                &sync,
+                80_000,
+                budget,
+                Some(&guard),
+            );
+            let hit_budget = files >= 80_000 || t0.elapsed() >= std::time::Duration::from_millis(560);
+            if files == 0 && !hit_budget {
+                changed = true;
+                continue;
+            }
+            let mut next = orig.clone();
+            if !hit_budget {
+                let next_mb = util::to_mb(bytes);
+                if next.files != files || (next.mb - next_mb).abs() > 0.05 {
+                    next.files = files;
+                    next.mb = next_mb;
+                    next.tot = util::fmt_size(bytes);
+                    changed = true;
+                }
+            }
+            out.push(next);
+            continue;
+        }
+        changed = true;
+    }
+
+    (out, changed)
+}
+
 fn sync_cached_scans_after_cleanup(
     state: &AppState,
     res: &JobResult,
     item_min_age_days: &HashMap<String, u64>,
+    extra_cleaned_roots: &[String],
 ) {
     let entry_map: HashMap<&str, &JournalEntry> =
         res.entries.iter().map(|e| (e.item_id.as_str(), e)).collect();
-    if entry_map.is_empty() {
+    if entry_map.is_empty() && extra_cleaned_roots.is_empty() {
         return;
     }
-    let mut fully_cleaned_roots: Vec<String> = Vec::new();
+    let mut fully_cleaned_roots: Vec<String> = extra_cleaned_roots.to_vec();
 
     if let Some(ref mut sc) = *lock_or_recover(&state.scan) {
         for cat in &mut sc.categories {
@@ -2006,6 +2297,11 @@ pub fn run() {
             }
 
             let init_settings = settings::load();
+            let _ = APP_START.set(std::time::Instant::now());
+            AUTO_TRIM_CD_MINS.store(
+                booster::normalize_auto_trim_cd_mins(init_settings.auto_trim_ram_cd_mins),
+                Ordering::Relaxed,
+            );
             let init_is_en = util::is_english_ui(&init_settings.language);
             let init_dbl = normalize_tray_double_click(&init_settings.tray_double_click);
             // 预创建常驻托盘的「内存加速」磨砂悬浮小窗（初始隐藏，点托盘秒弹）
@@ -2135,25 +2431,42 @@ pub fn run() {
                 if tb.build(app).is_ok() {
                     TRAY_READY.store(true, Ordering::Relaxed);
                     log_line("tray icon installed");
-                    // 轻量后台定时刷新托盘动态内存% 图标与悬停提示（仅百分比变化时才重绘，极低占用）
-                    let tray_app = app.handle().clone();
-                    let initial_pct = mem.percent;
-                    tauri::async_runtime::spawn(async move {
-                        let mut last_pct = initial_pct;
-                        let mut ticker =
-                            tokio::time::interval(std::time::Duration::from_secs(15));
-                        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                        ticker.tick().await;
-                        loop {
-                            ticker.tick().await;
-                            let cur = booster::mem_status().percent;
-                            if cur != last_pct {
-                                last_pct = cur;
-                                apply_tray_visual(&tray_app, cur, None);
-                            }
-                        }
-                    });
                 }
+            }
+
+            // 轻量后台定时任务（每 15 秒仅做单次 GlobalMemoryStatusEx 采样）：
+            // 1) 刷新托盘实时内存% 图标与悬停提示（仅百分比变化时重绘）
+            // 2) 当内存持续 ≥ 90% 且已过冷却 CD（默认 5 分钟）时自动无损释放闲置内存（绝不关闭软件）
+            {
+                let mon_app = app.handle().clone();
+                let initial_pct = booster::mem_status().percent;
+                tauri::async_runtime::spawn(async move {
+                    let mut last_pct = initial_pct;
+                    let mut last_seen_manual = LAST_MANUAL_TRIM_SECS.load(Ordering::Relaxed);
+                    let mut auto_trim = booster::AutoTrimMonitor::new();
+                    let mut ticker = tokio::time::interval(std::time::Duration::from_secs(
+                        booster::AUTO_TRIM_POLL_SECS,
+                    ));
+                    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    ticker.tick().await;
+                    loop {
+                        ticker.tick().await;
+                        let cur = booster::mem_status().percent;
+                        if TRAY_READY.load(Ordering::Relaxed) && cur != last_pct {
+                            last_pct = cur;
+                            apply_tray_visual(&mon_app, cur, None);
+                        }
+                        let manual_ts = LAST_MANUAL_TRIM_SECS.load(Ordering::Relaxed);
+                        if manual_ts != u64::MAX && manual_ts != last_seen_manual {
+                            last_seen_manual = manual_ts;
+                            auto_trim.record_trim(manual_ts);
+                        }
+                        let cd_mins = AUTO_TRIM_CD_MINS.load(Ordering::Relaxed);
+                        if auto_trim.poll(app_uptime_secs(), cur, cd_mins) {
+                            trigger_auto_trim_ram(&mon_app, cur, cd_mins);
+                        }
+                    }
+                });
             }
 
             // 非 --tray 模式（或托盘初始化失败兜底）时正常显示主窗口；--tray 模式保持零闪窗后台驻留
@@ -2182,6 +2495,7 @@ pub fn run() {
             get_language,
             settings_path,
             save_settings,
+            set_auto_trim_ram_cd,
             patch_ui_prefs,
             add_whitelist_paths,
             remove_whitelist_paths,
@@ -2253,4 +2567,86 @@ pub fn run() {
     app.run(|_handle, _event| {});
     drop(instance_guard);
     log_line("run() returned");
+}
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn mk_temp_dir(tag: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!(
+            "cleara_sync_test_{}_{}",
+            tag,
+            util::random_token_hex()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    fn mk_prop(id: &str, path: &Path, mb: f64, files: u64) -> Proposal {
+        Proposal {
+            id: id.into(),
+            name: id.into(),
+            path: path.to_string_lossy().to_string(),
+            tot: util::fmt_size((mb * 1_048_576.0) as u64),
+            mb,
+            files,
+            risk: "safe".into(),
+            why: "AI 推荐 · 测试".into(),
+        }
+    }
+
+    #[test]
+    fn reconcile_proposals_prunes_emptied_overlaps_and_updates_partial_overlaps() {
+        let root = mk_temp_dir("reconcile");
+        let emptied_dir = root.join("Tencent").join("Logs");
+        let partial_dir = root.join("Code").join("CachedExtensionVSIXs");
+        let untouched_dir = root.join("Edge").join("WebStorage");
+        std::fs::create_dir_all(&emptied_dir).unwrap();
+        std::fs::create_dir_all(&partial_dir).unwrap();
+        std::fs::create_dir_all(&untouched_dir).unwrap();
+
+        // emptied_dir 已被空间清理清空，只剩空目录壳
+        // partial_dir 还剩 1 个 2 MB 文件（原本 10 MB / 5 文件）
+        std::fs::write(partial_dir.join("remain.vsix"), vec![0u8; 2 * 1024 * 1024]).unwrap();
+        // untouched_dir 未参与本次清理，保持原样
+        std::fs::write(untouched_dir.join("site.dat"), vec![0u8; 1024]).unwrap();
+        let vanished_dir = root.join("antigravity-updater");
+
+        let props = vec![
+            mk_prop("p_emptied", &emptied_dir, 345.3, 7),
+            mk_prop("p_partial", &partial_dir, 10.0, 5),
+            mk_prop("p_vanished", &vanished_dir, 373.8, 3),
+            mk_prop("p_untouched", &untouched_dir, 200.0, 120),
+        ];
+        let touched = vec![
+            norm_sync_path(&emptied_dir.to_string_lossy()),
+            norm_sync_path(&partial_dir.to_string_lossy()),
+            norm_sync_path(&vanished_dir.to_string_lossy()),
+        ];
+
+        let (updated, changed) =
+            reconcile_proposals_after_cleanup(&props, &HashSet::new(), &touched, &[]);
+        assert!(changed);
+        assert_eq!(updated.len(), 2, "已清空的空目录壳与已消失目录应自动移除");
+
+        let p_partial = updated.iter().find(|p| p.id == "p_partial").unwrap();
+        assert_eq!(p_partial.files, 1);
+        assert!((p_partial.mb - 2.0).abs() < 0.05, "部分重叠项应更新为真实剩余大小");
+
+        let p_untouched = updated.iter().find(|p| p.id == "p_untouched").unwrap();
+        assert_eq!(p_untouched.files, 120, "未重合项保留原有统计不被误动");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn path_overlaps_any_handles_equal_parent_and_child_boundaries() {
+        let roots = vec![r"c:\users\demo\appdata\roaming\tencent\logs".to_string()];
+        assert!(path_overlaps_any(r"c:\users\demo\appdata\roaming\tencent\logs", &roots));
+        assert!(path_overlaps_any(r"c:\users\demo\appdata\roaming\tencent\logs\sub", &roots));
+        assert!(path_overlaps_any(r"c:\users\demo\appdata\roaming\tencent", &roots));
+        assert!(!path_overlaps_any(r"c:\users\demo\appdata\roaming\tencent\logs2", &roots));
+    }
 }

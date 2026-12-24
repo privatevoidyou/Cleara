@@ -3,7 +3,9 @@ import {
   fromPersistedChatMessages,
   MAX_PERSISTED_CHAT_MESSAGES,
   mergeProposalsIntoScan,
+  pruneEmptyItemsFromScan,
   shouldAutoCollapseAiPanel,
+  syncAgentProposalsInScan,
   toPersistedChatMessages,
   WELCOME_CHAT,
 } from '../src/lib/aiSession.ts';
@@ -168,6 +170,95 @@ run('mergeProposalsIntoScan updates same-path proposal IDs and leaves items unch
   const agentItems = second.scan.categories.find((c) => c.id === 'agent')?.items ?? [];
   assert.equal(agentItems.length, 1);
   assert.equal(agentItems[0].id, 'agent_2');
+});
+
+run('syncAgentProposalsInScan removes cleaned overlaps, updates shrunk items, and clears stale checks', () => {
+  const base = mergeProposalsIntoScan(
+    {
+      categories: [
+        {
+          id: 'sys',
+          name: '系统垃圾',
+          icon: 'sys',
+          group: 1,
+          items: [
+            {
+              id: 'sys_temp',
+              cat: 'sys',
+              name: '临时文件',
+              tot: '50 MB',
+              mb: 50,
+              files: 5,
+              risk: 'safe',
+              path: 'C:\\Temp',
+              acc: '今天',
+              lock: '无',
+              why: '临时',
+              defaultOn: true,
+              pending: false,
+            },
+          ],
+        },
+      ],
+      totalMb: 50,
+      defaultMb: 50,
+      elapsedMs: 10,
+      scannedPaths: 1,
+      truncated: false,
+    },
+    { sys_temp: true },
+    [
+      {
+        id: 'agent_logs',
+        name: '腾讯软件运行日志',
+        path: 'C:\\Users\\demo\\AppData\\Roaming\\Tencent\\Logs',
+        tot: '345.3 MB',
+        mb: 345.3,
+        files: 7,
+        risk: 'safe',
+        why: 'AI 推荐',
+      },
+      {
+        id: 'agent_vsix',
+        name: 'VS Code 旧插件安装包',
+        path: 'C:\\Users\\demo\\AppData\\Roaming\\Code\\CachedExtensionVSIXs',
+        tot: '462.4 MB',
+        mb: 462.4,
+        files: 4,
+        risk: 'safe',
+        why: 'AI 推荐',
+      },
+    ],
+  );
+  const checkedBefore = { ...base.checked, agent_logs: true, agent_vsix: true };
+  // Space Clean emptied agent_logs completely and shrunk agent_vsix down to 1 file (80 MB)
+  const synced = syncAgentProposalsInScan(base.scan, checkedBefore, [
+    {
+      id: 'agent_vsix',
+      name: 'VS Code 旧插件安装包',
+      path: 'C:\\Users\\demo\\AppData\\Roaming\\Code\\CachedExtensionVSIXs',
+      tot: '80.0 MB',
+      mb: 80.0,
+      files: 1,
+      risk: 'safe',
+      why: 'AI 推荐',
+    },
+  ]);
+  assert.equal(synced.removedCount, 1);
+  assert.equal(synced.updatedCount, 1);
+  assert.equal(synced.checked.agent_logs, undefined);
+  assert.equal(synced.checked.agent_vsix, true);
+  assert.equal(synced.checked.sys_temp, true);
+  const rem = synced.scan?.categories.find((c) => c.id === 'agent')?.items ?? [];
+  assert.equal(rem.length, 1);
+  assert.equal(rem[0].files, 1);
+  assert.equal(rem[0].mb, 80.0);
+
+  // Empty-plan pruning removes already-cleaned agent item and removes empty agent category
+  const pruned = pruneEmptyItemsFromScan(synced.scan, synced.checked, ['agent_vsix']);
+  assert.equal(pruned.removedCount, 1);
+  assert.equal(pruned.checked.agent_vsix, undefined);
+  assert.equal(pruned.scan?.categories.find((c) => c.id === 'agent'), undefined);
 });
 
 run('resolveActiveProvider follows local CLI priority and custom key check', () => {

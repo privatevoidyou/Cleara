@@ -199,6 +199,10 @@ fn default_tray_double_click() -> String {
     "quick_trim".into()
 }
 
+fn default_auto_trim_ram_cd_mins() -> u32 {
+    5
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -238,6 +242,9 @@ pub struct Settings {
     /// 双击托盘图标动作：quick_trim（整理后台内存）| open_main（打开主窗口）| disabled（无动作）
     #[serde(default = "default_tray_double_click")]
     pub tray_double_click: String,
+    /// 内存占用持续达到 90% 时自动无损整理的冷却 CD（分钟）：0=关闭 | 5=5 分钟 | 10=10 分钟
+    #[serde(default = "default_auto_trim_ram_cd_mins")]
+    pub auto_trim_ram_cd_mins: u32,
     /// 可选：Cloudflare R2 / Pages 国内加速更新镜像域名（HTTPS）
     #[serde(default)]
     pub update_mirror_url: String,
@@ -286,6 +293,7 @@ impl Default for Settings {
             minimize_to_tray: true,
             tray_ram_icon: true,
             tray_double_click: default_tray_double_click(),
+            auto_trim_ram_cd_mins: default_auto_trim_ram_cd_mins(),
             update_mirror_url: String::new(),
             auto_check_updates: true,
             last_update_check_at: 0,
@@ -508,6 +516,9 @@ pub struct JobResult {
     pub locked_by: Vec<String>,
     pub elevated: bool,
     pub error: String,
+    /// 清理后后端实盘复检同步后的 AI 推荐清单（自动移除与本次清理重合且已清空的推荐项，并更新缩减后的体积）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synced_proposals: Option<Vec<Proposal>>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -559,6 +570,9 @@ pub struct Plan {
     pub blocking_apps: Vec<BlockingApp>,
     pub blocked: Vec<(String, String)>,
     pub unsupported: Vec<String>,
+    /// 核对时发现磁盘已清空（0 个可清理文件）的条目 ID，供前端平滑移出避免误弹空清理提示
+    #[serde(default)]
+    pub empty_item_ids: Vec<String>,
 }
 
 // ======================= 全盘深度清理 =======================
@@ -927,6 +941,9 @@ pub struct BoosterSnapshot {
     pub ports: Vec<ListeningPort>,
     pub whitelist: Vec<String>,
     pub config: BoosterConfig,
+    /// 当前生效的「内存 ≥ 90% 自动释放」冷却时长（分钟：0=关闭 | 5 | 10）
+    #[serde(default = "default_auto_trim_ram_cd_mins")]
+    pub auto_trim_ram_cd_mins: u32,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]

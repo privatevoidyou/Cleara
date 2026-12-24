@@ -380,6 +380,32 @@ export function GeneralTab({
         </div>
         <div className="sg-row">
           <div className="sg-copy">
+            <b>{t('内存 ≥ 90% 自动释放', 'Auto-Trim RAM at ≥ 90%')}</b>
+            <span>
+              {t(
+                '后台每 15 秒轻量检测，持续达到 90% 时自动无损整理闲置内存（绝不关闭软件、自动跳过当前窗口与放音程序），触发后按冷却 CD 避免频繁整理',
+                'Checks RAM every 15s and safely trims idle memory when usage stays ≥ 90% (never closes apps; skips active windows & audio), with cooldown to prevent thrashing',
+              )}
+            </span>
+          </div>
+          <div style={{ width: 256, flexShrink: 0 }}>
+            <LiquidSegmented
+              height={32}
+              fullWidth
+              value={String(form.autoTrimRamCdMins ?? 5) as '0' | '5' | '10'}
+              onChange={(v: '0' | '5' | '10') =>
+                void updateAndSave('autoTrimRamCdMins', Number(v) as 0 | 5 | 10)
+              }
+              options={[
+                { value: '0', label: t('关闭', 'Off') },
+                { value: '5', label: t('5 分钟 CD', '5m CD') },
+                { value: '10', label: t('10 分钟 CD', '10m CD') },
+              ]}
+            />
+          </div>
+        </div>
+        <div className="sg-row">
+          <div className="sg-copy">
             <b>{t('开机自动启动（后台静默驻留托盘）', 'Launch Silently in Tray at Boot')}</b>
             <span>
               {t(

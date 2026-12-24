@@ -59,6 +59,7 @@ let previewSettings: Settings = {
   theme: 'frost-light',
   language: 'auto',
   minimizeToTray: true,
+  autoTrimRamCdMins: 5,
 };
 let previewAutostart = false;
 let previewAiSession: AiSessionSnapshot = {
@@ -113,6 +114,7 @@ let previewStartup: StartupItem[] = [
 const previewStreamListeners = new Set<(e: ChatStreamEvent) => void>();
 const previewCleanListeners = new Set<(p: CleanProgress) => void>();
 const previewBoosterCfgListeners = new Set<(cfg: BoosterConfig) => void>();
+const previewAutoTrimListeners = new Set<(mins: number) => void>();
 const previewUpdateListeners = new Set<(p: UpdateProgress) => void>();
 const cancelledReqs = new Set<string>();
 
@@ -677,7 +679,15 @@ export const mockApi: CleanerApi = {
       apiKeyHint: hasKey ? 'sk-...****' : '',
       clearApiKey: false,
     };
+    if (typeof s.autoTrimRamCdMins === 'number') {
+      previewAutoTrimListeners.forEach((fn) => fn(s.autoTrimRamCdMins ?? 5));
+    }
     return Promise.resolve({ ...previewSettings });
+  },
+  setAutoTrimRamCd: (mins: 0 | 5 | 10) => {
+    previewSettings = { ...previewSettings, autoTrimRamCdMins: mins };
+    previewAutoTrimListeners.forEach((fn) => fn(mins));
+    return Promise.resolve(mins);
   },
   patchUiPrefs: (patch) => {
     previewSettings = { ...previewSettings, ...patch };
@@ -793,6 +803,7 @@ export const mockApi: CleanerApi = {
       runningChatApps: [],
       blocked: [],
       unsupported: [],
+      emptyItemIds: [],
     };
     previewLastPlan = plan;
     return plan;
@@ -819,6 +830,7 @@ export const mockApi: CleanerApi = {
       runningChatApps: [],
       blocked: [],
       unsupported: [],
+      emptyItemIds: [],
     };
   },
 
@@ -1048,6 +1060,7 @@ export const mockApi: CleanerApi = {
       ports: [],
       whitelist: [...previewBoosterCfg.whitelist],
       config: { ...previewBoosterCfg },
+      autoTrimRamCdMins: previewSettings.autoTrimRamCdMins ?? 5,
     }),
 
   boosterTrimGroup: () => Promise.resolve('预览模式：已整理该进程组内存'),
@@ -1140,6 +1153,12 @@ export const mockApi: CleanerApi = {
     previewBoosterCfgListeners.add(cb);
     return Promise.resolve(() => {
       previewBoosterCfgListeners.delete(cb);
+    });
+  },
+  onAutoTrimChanged: (cb) => {
+    previewAutoTrimListeners.add(cb);
+    return Promise.resolve(() => {
+      previewAutoTrimListeners.delete(cb);
     });
   },
   onThemeChanged: () => Promise.resolve(() => {}),

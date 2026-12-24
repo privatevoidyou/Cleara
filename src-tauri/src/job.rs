@@ -505,9 +505,16 @@ pub fn build_frozen_plan_with_progress(
             plan.high_risk_item_ids.push(o.item_id.clone());
         }
         if !o.prune_bounds.is_empty() && !o.item_id.is_empty() {
-            prune_bounds.entry(o.item_id).or_default().extend(o.prune_bounds);
+            prune_bounds.entry(o.item_id.clone()).or_default().extend(o.prune_bounds);
         }
         touches_chat_app |= o.touches_chat_app;
+        let item_was_empty = o.files.is_empty()
+            && !o.empty_recycle_bin
+            && o.blocked.is_empty()
+            && o.unsupported.is_empty();
+        if item_was_empty && !o.item_id.is_empty() && !plan.empty_item_ids.contains(&o.item_id) {
+            plan.empty_item_ids.push(o.item_id.clone());
+        }
         plan.unsupported.extend(o.unsupported);
         plan.blocked.extend(o.blocked);
         if o.had_recycle_item {

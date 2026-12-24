@@ -16,6 +16,7 @@ export const DEFAULTS: Settings = {
   theme: 'frost-light',
   language: 'auto',
   minimizeToTray: true,
+  autoTrimRamCdMins: 5,
   updateMirrorUrl: '',
   autoCheckUpdates: true,
   lastUpdateCheckAt: 0,

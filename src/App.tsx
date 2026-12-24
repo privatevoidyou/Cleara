@@ -272,6 +272,15 @@ function MainApp() {
         }
       }),
     );
+    sub(
+      api.onAutoTrimChanged((mins) => {
+        const norm: 0 | 5 | 10 = mins === 0 ? 0 : mins <= 7 ? 5 : 10;
+        const st = useStore.getState().settings;
+        if (st && st.autoTrimRamCdMins !== norm) {
+          useStore.setState({ settings: { ...st, autoTrimRamCdMins: norm } });
+        }
+      }),
+    );
     sub(api.onAppBusy((msg) => useStore.getState().toast_(msg)));
     sub(api.onUpdateProgress((p) => useStore.setState({ updateProg: p })));
     // 不主动骚扰原则：仅在用户打开/唤出主界面时才静默检测新版并在主界面内轻提醒，常驻托盘时完全不打扰

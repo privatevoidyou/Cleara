@@ -1099,6 +1099,9 @@ pub fn scan_booster() -> BoosterSnapshot {
         ports,
         whitelist,
         config: cfg,
+        auto_trim_ram_cd_mins: super::normalize_auto_trim_cd_mins(
+            crate::settings::load().auto_trim_ram_cd_mins,
+        ),
     }
 }
 
