@@ -1,7 +1,7 @@
 # Cleara 项目接手与运维指南（Handoff）
 
-> 更新日期：2026-12-24  
-> 当前已发版版本：**`v0.8.5`**（已推送 `origin/main` + 标签 `v0.8.5`，触发 GitHub Actions 自动构建 Release 并已部署至 Cloudflare Pages `https://cleara-app.pages.dev` 供客户端原地热更新）  
+> 更新日期：2026-12-25  
+> 当前已发版版本：**`v0.8.6`**（已推送 `origin/main` + 标签 `v0.8.6`，通过 GitHub Actions 云端自动构建、单测并发布 Release，客户端直接原地远程更新）  
 > 配套路线图：[`docs/ROADMAP.md`](./ROADMAP.md) · 发版命令速查：[`docs/DEPLOY_CLOUDFLARE_GITHUB.md`](./DEPLOY_CLOUDFLARE_GITHUB.md) · 一键发版脚本：[`scripts/release.ps1`](../scripts/release.ps1)
 
 这份文档用于任意新会话或新协作者**零上下文直接接手 Cleara 的开发、安全底线、架构不变量、版本演进路线与远端热更发布**。
@@ -21,7 +21,7 @@
    - **默认删除模式**：全局默认 **`permanent`（彻底删除即时释放空间）**，在 `ConfirmSheet` 确认弹窗内提供一键**仅本次切换为「移入回收站」**（不静默改动全局设置）。
 
 2. **协作与发版偏好**
-   - **发版方式**：用户明确要求**「以后都推送远端，我来自己热更」**——每个版本做完并通过全量测试（**0 编译告警**）后，直接编译 Release 便携包、更新 `release-assets/` & `website/releases/latest/`、提交并推送 `origin/main` + 版本标签至 GitHub、部署 Cloudflare Pages (`cleara-app`) 并实测双直链 SHA-256，用户通过客户端内热更新体验。
+   - **发版方式（云端构建零本地缓存）**：用户明确要求**「后续的构建都丢到 GitHub 上去做，不要占用本地盘符空间，我直接远程更新」**——**严禁再在本地运行 `cargo build` / `cargo test` / `tauri build` 生成动辄十几 GB 的 `src-tauri/target`**！本地仅做轻量前端检查（`node --check website\app.js`、`npm.cmd run build`、`npm.cmd test`）与版本同步（同步 9 处版本锚点 + `src-tauri/Cargo.lock` 中 `cleara` 版本），然后提交并推送 `origin/main` + `vX.Y.Z` 标签，由 GitHub Actions `.github/workflows/release.yml` 在云端完成 Rust 单测、单文件便携包编译与 GitHub Release 发布（必要时仅下载约 11 MB 的云端成品同步 Cloudflare Pages），用户直接在客户端内远程热更新。
    - **沟通风格**：用户明确要求**不要讨好、保持中肯直白**，始终从真实用户信任与长期留存角度挑刺和提建议。
    - **UI / 动效规范**：
      - 凡新增交互控件、滑块、复杂动效或页面结构重构，**先在 artifact 目录做出可交互 HTML 原型给用户实测挑选**，拍板后再改 `src/`。
@@ -110,6 +110,10 @@
 - **`v0.8.5`**：AI 对话单条删除与清理体验打磨版——
   - **单条消息删除 + 撤销**：每条非欢迎/非流式消息（含历史报错气泡、深色提问气泡与纯截图气泡）均提供「删除」按钮并即时同步落盘 `ai_session.json`，误删可点击 Toast 一键「撤销」恢复；重试失败回复时自动移除旧红框与重复提问防堆积。
   - **顶部「清空」升级 + 对比度修复**：将聊天顶栏「清空」升级为带垃圾桶图标的胶囊按钮并支持一键「撤销」全部恢复；修复深色用户提问气泡底部「复制 / 删除」操作按钮文字对比度过低看不清的问题（**115 项 Rust 单测 + 全部前端单测全绿、0 编译告警**）。
+- **`v0.8.6`**：AI 顾问指定盘符严格隔离、项目编译缓存智能识别与纯云端构建发版——
+  - **指定盘符严格范围约束**：新增中英双语盘符意图识别（`detect_requested_drives`，支持 `F盘` / `D:` / `drive E` 等且防 `app`/`src`/`http:` 误判）；当用户明确排查非 C 盘（如 F 盘）时，跳过 C 盘热点、仅对该盘大目录做二级下钻并显式探测常见编译缓存（`src-tauri\target` / `target` / `node_modules` / `.venv`），过滤快照与后端 `propose_items_scoped` 拦截跨盘路径，绝不夹带 C/D 盘条目。
+  - **项目编译缓存识别 + 源码目录防误删**：`is_known_cache_or_temp_path` 识别 Rust/Tauri `src-tauri\target`、`target\debug|release|incremental|deps|build`、`.next\cache`、`.turbo` 等编译缓存（不再误降级为「谨慎」）；`agent_path_allowed` 拦截带工程标识的源码目录（如 `<repo>\src`、`src-tauri\src`），严防误推源码。
+  - **「AI 推荐」盘符筛选与新建议置顶**：左侧「AI 推荐」新增多盘符筛选胶囊并按本轮 `focusDrives` 自动聚焦到所问盘符（支持仅清空当前盘符建议、一键勾选/清理严格限定在当前可见盘符内），新推荐置顶展示不被旧 C/D 盘历史建议掩盖。
 
 ---
 

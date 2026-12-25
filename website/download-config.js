@@ -2,7 +2,7 @@
 window.CLEARA_CONFIG = {
   githubRepo: 'privatevoidyou/Cleara',
   cnbRepo: 'mitumao/Cleara',
-  fallbackVersion: '0.8.5',
+  fallbackVersion: '0.8.6',
   // 将安装包上传到 CNB Release 后改为 true（或由 latest.json 的 portable.cnbUrl 自动启用），即切换国内高速主下载
   preferCnbDownload: false,
   preferSameOrigin: true,

@@ -1,6 +1,7 @@
 import { Fragment, memo, useCallback, useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { api } from '../api';
+import { driveOfPath } from '../lib/aiSession';
 import { resolveProviderModelControls, sanitizeEffortForLevels } from '../lib/aiModels';
 import { tx, useI18n } from '../lib/i18n';
 import { locToolName } from '../lib/localizeData';
@@ -11,7 +12,7 @@ import {
   useStore,
   type ChatEntry,
 } from '../state/store';
-import { fmtSize, type UninstallProposal } from '../types';
+import { fmtSize, type Proposal, type UninstallProposal } from '../types';
 import { EffortControl } from './EffortControl';
 import { Icon } from './Icons';
 import { ModelPicker } from './ModelPicker';
@@ -407,7 +408,7 @@ interface ChatMessageItemProps {
   onConfirmUninstKey: (key: string | null) => void;
   onLaunchUninstall: (rowKey: string, u: UninstallProposal) => void;
   onExtract: (msgId: string) => void;
-  onJumpAgent: () => void;
+  onJumpAgent: (msgProposals?: Proposal[]) => void;
   onJumpApps: () => void;
   onCopy: (content: string) => void;
   onDelete: (msgId: string) => void;
@@ -599,7 +600,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
               <div className="prop-more">{t(`另有 ${props.length - 4} 项`, `+${props.length - 4} more`)}</div>
             ) : null}
           </div>
-          <button type="button" className="proposal-link ready" onClick={onJumpAgent}>
+          <button type="button" className="proposal-link ready" onClick={() => onJumpAgent(props)}>
             <span>
               {t(`查看「AI 推荐」· ${props.length} 项`, `Open AI Picks · ${props.length} items`)}
               {propTotalMb > 0 ? ` (${fmtSize(propTotalMb)})` : ''}
@@ -701,6 +702,7 @@ export function ChatPanel() {
     setModel,
     setEffort,
     setCat,
+    setAgentDriveFilter,
     showSettings,
     toast_,
     chatCollapsed,
@@ -723,6 +725,7 @@ export function ChatPanel() {
       setModel: s.setModel,
       setEffort: s.setEffort,
       setCat: s.setCat,
+      setAgentDriveFilter: s.setAgentDriveFilter,
       showSettings: s.showSettings,
       toast_: s.toast_,
       chatCollapsed: s.chatCollapsed,
@@ -775,15 +778,26 @@ export function ChatPanel() {
     [busyUninstKey, toast_],
   );
 
-  const onJumpAgent = useCallback(() => {
-    const scan = useStore.getState().scan;
-    const hasAgentItems = (scan?.categories.find((c) => c.id === 'agent')?.items.length ?? 0) > 0;
-    if (hasAgentItems) {
-      setCat('agent');
-    } else {
-      toast_(tx('左侧「AI 推荐」已清空或已清理完成', 'AI Picks is already empty or cleaned'));
-    }
-  }, [setCat, toast_]);
+  const onJumpAgent = useCallback(
+    (msgProposals?: Proposal[]) => {
+      const scan = useStore.getState().scan;
+      const agentItems = scan?.categories.find((c) => c.id === 'agent')?.items ?? [];
+      if (agentItems.length > 0) {
+        const drives = Array.from(
+          new Set((msgProposals ?? []).map((p) => driveOfPath(p.path)).filter((d) => d.length === 2)),
+        );
+        if (drives.length === 1 && agentItems.some((it) => driveOfPath(it.path) === drives[0])) {
+          setAgentDriveFilter(drives[0]);
+        } else if (drives.length > 1) {
+          setAgentDriveFilter('ALL');
+        }
+        setCat('agent');
+      } else {
+        toast_(tx('左侧「AI 推荐」已清空或已清理完成', 'AI Picks is already empty or cleaned'));
+      }
+    },
+    [setAgentDriveFilter, setCat, toast_],
+  );
 
   const onJumpApps = useCallback(() => {
     setCat('apps');

@@ -357,6 +357,8 @@ pub struct ChatReply {
     pub proposals: Vec<Proposal>,
     #[serde(default)]
     pub uninstall_proposals: Vec<UninstallProposal>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub focus_drives: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_scan: Option<ScanResult>,
     #[serde(skip_serializing_if = "Option::is_none")]

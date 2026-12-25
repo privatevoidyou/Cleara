@@ -680,3 +680,86 @@ fn claude_stream_json_multimodal_encode_and_parse_work() {
     let err_stream = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Image input unsupported"}"#;
     assert!(parse_claude_stream_json(err_stream).unwrap_err().contains("Image input unsupported"));
 }
+
+#[test]
+fn detect_requested_drives_handles_zh_en_and_avoids_false_positives() {
+    use super::tools::detect_requested_drives;
+
+    assert_eq!(
+        detect_requested_drives("帮我看一下F盘哪些能清理，应该有很多我项目的东西"),
+        vec!['F']
+    );
+    assert_eq!(detect_requested_drives("帮我看看 f 盘和 D: 盘"), vec!['F', 'D']);
+    assert_eq!(detect_requested_drives("Check drive E for large caches"), vec!['E']);
+    assert_eq!(detect_requested_drives("My F: drive is running out of space"), vec!['F']);
+    assert_eq!(detect_requested_drives("全盘看看 F 盘和 C 盘能删啥"), Vec::<char>::new());
+    assert_eq!(
+        detect_requested_drives("My C: drive is almost full, scan all drives for large files"),
+        Vec::<char>::new()
+    );
+    // 绝不误把英文词或 URL 协议当盘符
+    assert_eq!(
+        detect_requested_drives("帮我清理 app 目录、src 目录和 https://example.com 缓存"),
+        Vec::<char>::new()
+    );
+    assert_eq!(detect_requested_drives("16:9 比例或 A:B 测试"), Vec::<char>::new());
+
+    // 非 C 盘提问必须同样触发目录热点采集
+    let (full_f, hot_f, _) =
+        super::tools::classify_cli_query_intent("帮我看一下F盘哪些能清理");
+    assert!(full_f && hot_f);
+}
+
+#[test]
+fn propose_items_scoped_filters_unrequested_drives_and_recognizes_rust_build_caches() {
+    let dir = std::env::temp_dir().join(format!("cleara-scope-{}", random_token_hex()));
+    let target_dir = dir.join("src-tauri").join("target").join("debug").join("deps");
+    let src_dir = dir.join("src-tauri").join("src");
+    std::fs::create_dir_all(&target_dir).unwrap();
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::write(dir.join("src-tauri").join("Cargo.toml"), b"[package]\nname=\"demo\"\n").unwrap();
+    std::fs::write(target_dir.join("demo.rlib"), b"compiled-cache").unwrap();
+    std::fs::write(src_dir.join("main.rs"), b"fn main() {}").unwrap();
+
+    let temp_drive = dir
+        .to_string_lossy()
+        .chars()
+        .next()
+        .unwrap_or('C')
+        .to_ascii_uppercase();
+    let other_drive = if temp_drive == 'Z' { 'Y' } else { 'Z' };
+
+    // 1) 当限定为其他盘符时，当前盘上的目录必须全部拦截
+    let mut blocked_out = vec![];
+    let rej_summary = super::tools::propose_items_scoped(
+        &json!({"items":[{"name":"编译缓存","path":target_dir.to_string_lossy(),"risk":"safe","reason":"可重建"}]}),
+        &[],
+        false,
+        &[other_drive],
+        &mut blocked_out,
+    );
+    assert!(blocked_out.is_empty());
+    assert_eq!(rej_summary["rejected"].as_array().unwrap().len(), 1);
+
+    // 2) 当限定为同盘符时，Rust/Tauri target 编译缓存通过校验且保留 safe 级别（不被误降级为 caution），而 src 源码目录被硬拦截
+    let mut ok_out = vec![];
+    let _ = super::tools::propose_items_scoped(
+        &json!({"items":[
+            {"name":"编译缓存","path":target_dir.to_string_lossy(),"risk":"safe","reason":"可重建"},
+            {"name":"项目源码","path":src_dir.to_string_lossy(),"risk":"caution","reason":"不应删"}
+        ]}),
+        &[],
+        false,
+        &[temp_drive],
+        &mut ok_out,
+    );
+    assert_eq!(ok_out.len(), 1);
+    assert_eq!(ok_out[0].risk, "safe");
+    assert!(!agent_path_allowed(&src_dir.to_string_lossy()));
+    assert!(is_known_cache_or_temp_path(&dir.join("src-tauri").join("target").to_string_lossy()));
+    assert!(is_known_cache_or_temp_path(r"F:\computer_cleaner\src-tauri\target\debug\deps"));
+    assert!(is_known_cache_or_temp_path(r"F:\computer_cleaner\src-tauri\target"));
+    assert!(!is_known_cache_or_temp_path(r"F:\computer_cleaner\src"));
+
+    let _ = crate::util::safe_remove_dir_no_follow(&dir);
+}

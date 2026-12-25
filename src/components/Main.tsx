@@ -1,6 +1,11 @@
 import { memo, useEffect, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { api } from '../api';
+import {
+  collectAgentDrives,
+  filterAgentItemsByDrive,
+  normalizeAgentDriveFilter,
+} from '../lib/aiSession';
 import { filterQuickItemsForUnified } from '../lib/cleanHub';
 import { riskLabel, useI18n } from '../lib/i18n';
 import {
@@ -426,6 +431,8 @@ export function Main() {
     startDeepScan,
     toggleAllInCat,
     selectAgentSafeOnly,
+    agentDriveFilter,
+    setAgentDriveFilter,
     clearAgentProposals,
     setCat,
     sendChat,
@@ -458,6 +465,8 @@ export function Main() {
       startDeepScan: s.startDeepScan,
       toggleAllInCat: s.toggleAllInCat,
       selectAgentSafeOnly: s.selectAgentSafeOnly,
+      agentDriveFilter: s.agentDriveFilter,
+      setAgentDriveFilter: s.setAgentDriveFilter,
       clearAgentProposals: s.clearAgentProposals,
       setCat: s.setCat,
       sendChat: s.sendChat,
@@ -479,17 +488,26 @@ export function Main() {
 
   const [agentRiskFilter, setAgentRiskFilter] = useState<'all' | 'safe' | 'suggest' | 'caution'>('all');
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
+  const normAgentDrive = normalizeAgentDriveFilter(agentDriveFilter);
+
+  useEffect(() => {
+    const agentItems = scan?.categories.find((x) => x.id === 'agent')?.items ?? [];
+    if (normAgentDrive !== 'ALL' && filterAgentItemsByDrive(agentItems, normAgentDrive).length === 0) {
+      setAgentDriveFilter('ALL');
+    }
+  }, [normAgentDrive, scan, setAgentDriveFilter]);
 
   useEffect(() => {
     if (agentRiskFilter === 'all') return;
-    const agentItems = scan?.categories.find((x) => x.id === 'agent')?.items ?? [];
+    const rawItems = scan?.categories.find((x) => x.id === 'agent')?.items ?? [];
+    const agentItems = filterAgentItemsByDrive(rawItems, normAgentDrive);
     const count = agentItems.filter((i) =>
       agentRiskFilter === 'caution' ? i.risk === 'caution' || i.risk === 'ban' : i.risk === agentRiskFilter,
     ).length;
     if (count === 0) {
       setAgentRiskFilter('all');
     }
-  }, [agentRiskFilter, scan]);
+  }, [agentRiskFilter, normAgentDrive, scan]);
 
   const renderCleanList = () => {
     const idleScopes = getIdleScopes(t);
@@ -761,7 +779,9 @@ export function Main() {
 
     if (cat === 'agent') {
       const c = scan?.categories.find((x) => x.id === 'agent');
-      const items = c?.items ?? [];
+      const allItems = c?.items ?? [];
+      const agentDrives = collectAgentDrives(allItems);
+      const items = filterAgentItemsByDrive(allItems, normAgentDrive);
       const selectable = items.filter((i) => !i.pending);
       const safeSuggestCount = selectable.filter((i) => i.risk === 'safe' || i.risk === 'suggest').length;
       const safeCount = selectable.filter((i) => i.risk === 'safe').length;
@@ -802,6 +822,9 @@ export function Main() {
             <h3>
               {locCatName('agent', c?.name ?? 'AI 推荐', isEn)}
               <span>
+                {normAgentDrive !== 'ALL'
+                  ? t(`${normAgentDrive.replace(':', '')} 盘 · `, `Drive ${normAgentDrive} · `)
+                  : ''}
                 {totalMb > 0 ? `${fmtSize(totalMb)} · ` : ''}
                 {getCatDesc('agent', t)}
               </span>
@@ -831,12 +854,42 @@ export function Main() {
                 </button>
               ) : null}
               {items.length > 0 && !busy ? (
-                <button type="button" className="link-btn danger" onClick={clearAgentProposals}>
-                  {t('清空建议', 'Clear All')}
+                <button
+                  type="button"
+                  className="link-btn danger"
+                  onClick={() => clearAgentProposals(normAgentDrive)}
+                >
+                  {normAgentDrive !== 'ALL'
+                    ? t(`清空 ${normAgentDrive.replace(':', '')} 盘建议`, `Clear ${normAgentDrive}`)
+                    : t('清空建议', 'Clear All')}
                 </button>
               ) : null}
             </div>
           </div>
+
+          {agentDrives.length > 1 || normAgentDrive !== 'ALL' ? (
+            <div className="deep-group-pills agent-drive-pills">
+              <button
+                type="button"
+                className={`deep-gpill ${normAgentDrive === 'ALL' ? 'on' : ''}`}
+                onClick={() => setAgentDriveFilter('ALL')}
+              >
+                <span>{t('全部盘', 'All Drives')}</span>
+                <em>{allItems.length}</em>
+              </button>
+              {agentDrives.map((d) => (
+                <button
+                  key={d.drive}
+                  type="button"
+                  className={`deep-gpill ${normAgentDrive === d.drive ? 'on' : ''}`}
+                  onClick={() => setAgentDriveFilter(d.drive)}
+                >
+                  <span>{t(`${d.drive.replace(':', '')} 盘`, `Drive ${d.drive}`)}</span>
+                  <em>{d.count}</em>
+                </button>
+              ))}
+            </div>
+          ) : null}
 
           {items.length > 0 ? (
             <div className="deep-group-pills agent-risk-pills">

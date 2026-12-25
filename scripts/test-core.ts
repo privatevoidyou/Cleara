@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
 import {
+  collectAgentDrives,
+  driveOfPath,
+  filterAgentItemsByDrive,
   fromPersistedChatMessages,
   MAX_PERSISTED_CHAT_MESSAGES,
   mergeProposalsIntoScan,
+  normalizeAgentDriveFilter,
   pruneEmptyItemsFromScan,
   removeChatMessage,
   removeChatTurnForRetry,
+  resolveAutoAgentDriveFilter,
   shouldAutoCollapseAiPanel,
   syncAgentProposalsInScan,
   toPersistedChatMessages,
@@ -199,6 +204,35 @@ run('mergeProposalsIntoScan updates same-path proposal IDs and leaves items unch
   const agentItems = second.scan.categories.find((c) => c.id === 'agent')?.items ?? [];
   assert.equal(agentItems.length, 1);
   assert.equal(agentItems[0].id, 'agent_2');
+
+  // New batch from another drive is prepended to the top & drive helpers isolate it cleanly
+  const pF: Proposal = {
+    id: 'agent_f1',
+    name: '编译缓存',
+    path: 'F:\\computer_cleaner\\src-tauri\\target',
+    tot: '3.25 GB',
+    mb: 3328,
+    files: 1862,
+    risk: 'safe',
+    why: 'AI 推荐',
+  };
+  const third = mergeProposalsIntoScan(second.scan, second.checked, [pF]);
+  const mergedItems = third.scan.categories.find((c) => c.id === 'agent')?.items ?? [];
+  assert.equal(mergedItems.length, 2);
+  assert.equal(mergedItems[0].id, 'agent_f1');
+  assert.equal(mergedItems[1].id, 'agent_2');
+  assert.equal(driveOfPath(pF.path), 'F:');
+  assert.equal(normalizeAgentDriveFilter('f\\'), 'F:');
+  assert.equal(normalizeAgentDriveFilter('all'), 'ALL');
+  assert.equal(filterAgentItemsByDrive(mergedItems, 'F:').length, 1);
+  assert.equal(filterAgentItemsByDrive(mergedItems, 'F:')[0].id, 'agent_f1');
+  assert.deepEqual(
+    collectAgentDrives(mergedItems).map((d) => d.drive),
+    ['D:', 'F:'],
+  );
+  assert.equal(resolveAutoAgentDriveFilter(['F:'], [pF], 'ALL'), 'F:');
+  assert.equal(resolveAutoAgentDriveFilter([], [pF], 'C:'), 'F:');
+  assert.equal(resolveAutoAgentDriveFilter(['C:', 'F:'], [pF], 'C:'), 'ALL');
 });
 
 run('syncAgentProposalsInScan removes cleaned overlaps, updates shrunk items, and clears stale checks', () => {

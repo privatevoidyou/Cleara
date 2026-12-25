@@ -1,5 +1,6 @@
 import { api } from '../../api';
 import {
+  filterAgentItemsByDrive,
   LOCKED_CATS,
   pruneEmptyItemsFromScan,
   recalcScanTotals,
@@ -82,8 +83,14 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
     }
     const totalRemoved = scanRes.removedCount + deepRemoved;
     if (totalRemoved > 0) {
-      const remainingAgent =
-        scanRes.scan?.categories.find((c) => c.id === 'agent')?.items.length ?? 0;
+      const remainingAgentItems =
+        scanRes.scan?.categories.find((c) => c.id === 'agent')?.items ?? [];
+      const remainingAgent = remainingAgentItems.length;
+      const nextAgentDriveFilter =
+        st.agentDriveFilter !== 'ALL' &&
+        filterAgentItemsByDrive(remainingAgentItems, st.agentDriveFilter).length === 0
+          ? 'ALL'
+          : st.agentDriveFilter;
       set({
         scan: scanRes.scan,
         deepScan: nextDeep,
@@ -91,6 +98,7 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
         deepChecked: nextDeepChecked,
         deepUnlocked: nextDeepUnlocked,
         unreadProposals: Math.min(st.unreadProposals, remainingAgent),
+        agentDriveFilter: nextAgentDriveFilter,
       });
     }
     return totalRemoved;
@@ -395,7 +403,7 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
     }
     if (get().planning || get().cleaning || get().scanning) return;
     const scope: 'quick' | 'agent' = 'agent';
-    const selected = collectCheckedItems(get(), scope);
+    const selected = collectCheckedItems(get(), scope, get().agentDriveFilter);
     if (selected.length === 0) return;
     const items: JobItem[] = selected.map((i) => ({
       id: i.id,
@@ -1059,6 +1067,14 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
         nextChecked = synced.checked;
         nextUnreadProposals = Math.min(nextUnreadProposals, result.syncedProposals.length);
       }
+      const curAgentDrive = get().agentDriveFilter;
+      const remainingAgentAfter =
+        nextScan?.categories.find((c) => c.id === 'agent')?.items ?? [];
+      const nextAgentDriveFilter =
+        curAgentDrive !== 'ALL' &&
+        filterAgentItemsByDrive(remainingAgentAfter, curAgentDrive).length === 0
+          ? 'ALL'
+          : curAgentDrive;
 
       window.clearTimeout(rt.catFollowTimer);
       const nextCat: NavSection =
@@ -1073,6 +1089,7 @@ export function createCleanSlice(set: StoreSet, get: StoreGet): CleanSliceAction
         deepChecked: nextDeepChecked,
         deepUnlocked: nextDeepUnlocked,
         unreadProposals: nextUnreadProposals,
+        agentDriveFilter: nextAgentDriveFilter,
         cat: nextCat,
         cleaning: false,
         cleanCancelling: false,

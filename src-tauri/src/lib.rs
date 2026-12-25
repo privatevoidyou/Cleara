@@ -680,10 +680,29 @@ fn patch_ui_prefs(
 }
 
 #[tauri::command]
-fn clear_agent_proposals(state: tauri::State<'_, AppState>) {
-    lock_or_recover(&state.proposals).clear();
+fn clear_agent_proposals(state: tauri::State<'_, AppState>, drive: Option<String>) {
+    let norm_drive = drive
+        .as_deref()
+        .map(|s| s.trim().trim_end_matches(['\\', '/']).to_ascii_uppercase())
+        .filter(|s| s.len() == 2 && s.ends_with(':') && s.as_bytes()[0].is_ascii_alphabetic());
+    let snap = {
+        let mut store = lock_or_recover(&state.proposals);
+        if let Some(ref drv) = norm_drive {
+            let prefix = format!("{drv}\\");
+            store.retain(|p| {
+                !p.path
+                    .trim()
+                    .replace('/', "\\")
+                    .to_ascii_uppercase()
+                    .starts_with(&prefix)
+            });
+        } else {
+            store.clear();
+        }
+        store.clone()
+    };
     lock_or_recover(&state.frozen_plans).clear();
-    let _ = ai_session::save_proposals(&[]);
+    let _ = ai_session::save_proposals(&snap);
 }
 
 #[tauri::command]

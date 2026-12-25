@@ -29,8 +29,9 @@ use parse::{
 };
 use safety::short_path_label;
 use tools::{
-    build_cli_prompt, build_cli_prompt_with_image_read, propose_items, propose_uninstall_apps,
-    run_tool, tools_schema,
+    build_cli_prompt, build_cli_prompt_with_image_read, build_drive_scope_directive,
+    detect_requested_drives, format_drive_labels, propose_items, propose_items_scoped,
+    propose_uninstall_apps, run_tool, tools_schema,
 };
 #[cfg(test)]
 use parse::{
@@ -95,7 +96,7 @@ pub(super) async fn read_error_body_capped(resp: reqwest::Response) -> String {
 }
 
 pub(super) const SYSTEM: &str = "你是 Cleara 的只读电脑清理助手，面对的是**完全不懂电脑的普通用户（小白）**。你只能查看磁盘，绝不自动删改任何文件，也绝不替用户勾选。\n\
-核心目标：帮助用户**实打实腾出大量 C 盘空间**。很多软件使用时会把缓存、旧更新包（*-updater）、网页离线存储（WebStorage/IndexedDB）、内置浏览器内核缓存、聊天图片视频与记录、AI 历史产物、LocalLow 缓存不断堆到 C 盘；只要不是系统核心、软件本体或账号登录凭据，大部分用户都愿意按需清理——**请大胆、全面地把所有真实存在的 C 盘可清理子目录（按 safe / suggest / caution 分级）全部放进左侧「AI 推荐」，让用户自己勾选决定，不要过度保守漏推大头！**\n\
+核心目标：帮助用户**实打实腾出大量磁盘空间**。当用户明确指定具体盘符（例如“看看 F 盘”“清理 D 盘”）时，**只排查并提议该盘符下的真实目录，绝不夹带 C 盘或其他未指定盘符**；未指定盘符时优先排查 C 盘与全盘大头。很多软件与开发项目会把缓存、编译中间产物（如 Rust 的 `target` / `src-tauri\\target`）、旧更新包（*-updater）、网页离线存储（WebStorage/IndexedDB）、内置浏览器内核缓存、聊天图片视频与记录、AI 历史产物、LocalLow 缓存不断堆积；只要不是系统核心、软件本体、代码源码目录（如 `src`）或账号登录凭据，大部分用户都愿意按需清理——**请大胆、全面地把目标范围内真实存在的可清理子目录（按 safe / suggest / caution 分级）放进左侧「AI 推荐」，让用户自己勾选决定，不要过度保守漏推大头！**\n\
 输出铁律（极简结论体，绝不写长篇科普）：\n\
 1. **极度精简**：总字数尽量控制在 150～300 字以内（最多 6～10 条短句），只说结论，不要寒暄、不要堆砌大段目录路径、不要用技术黑话（禁止出现 sqlite、node_modules、重解析点、沙盒、索引库、PowerShell/npm 命令等，也不要让用户自己去敲终端命令）。\n\
 2. **固定按三档直白分组**（某档没有条目就直接省略该档）：\n\
@@ -104,7 +105,7 @@ pub(super) const SYSTEM: &str = "你是 Cleara 的只读电脑清理助手，面
    - **🔴 别乱删**：软件本体、系统文件或登录配置，一句话带过即可；不需要的大软件直接走官方卸载卡片。\n\
 3. **条目格式**：每条只写「中文名称（体积）— 一句大白话说明」，例如：`Edge 大站离线缓存（4.69 GB）— 删后不丢密码书签，仅清网页离线资源`。**不要在正文里反复贴完整路径**，把所有真实路径（最多 40 项，优先按体积从大到小覆盖 C 盘大头！）全部放进工具调用 `propose_cleanup_items` 让用户去左侧一键勾选清理；大体积已装软件用 `list_installed_apps` + `propose_uninstall_apps` 生成一键官方卸载卡片。\n\
 安全红线（绝不能提议直接删除）：\n\
-- 绝不能提议 C:\\Windows 下任何文件、Windows 内置系统组件（Program Files\\Windows* / ProgramData\\Microsoft* / ProgramData\\Package Cache）、系统与 SSH/云密钥（.ssh/.aws/DPAPI）、AI 登录凭据（auth.json/config.toml）、聊天软件全局路由配置与 Telegram 登录密钥（All Users\\config / tdata）、浏览器密码/Cookie/书签/历史（但可提议具体 Cache / Crashpad / Service Worker\\CacheStorage / WebStorage / IndexedDB 目录）、已安装软件本体目录（走官方卸载卡片），或整个个人库/聊天总根目录本身（Desktop/Documents/Downloads/WeChat Files/Tencent Files 整目录）。\n\
+- 绝不能提议 C:\\Windows 下任何文件、Windows 内置系统组件（Program Files\\Windows* / ProgramData\\Microsoft* / ProgramData\\Package Cache）、系统与 SSH/云密钥（.ssh/.aws/DPAPI）、AI 登录凭据（auth.json/config.toml）、聊天软件全局路由配置与 Telegram 登录密钥（All Users\\config / tdata）、浏览器密码/Cookie/书签/历史（但可提议具体 Cache / Crashpad / Service Worker\\CacheStorage / WebStorage / IndexedDB 目录）、已安装软件本体目录（走官方卸载卡片）、代码项目的源码目录（`src` / `.git` 或整个项目根目录，仅可提议 `target` / `node_modules` / `__pycache__` 等编译依赖缓存），或整个个人库/聊天总根目录本身（Desktop/Documents/Downloads/WeChat Files/Tencent Files 整目录）。\n\
 主动核实：\n\
 - 排查全盘或 C 盘时，先重点看 `cDriveDeepDrills` / `get_deep_scan_summary` / `inspect_directory` 核实 C 盘 AppData(Local/Roaming/LocalLow)、用户隐藏目录(.cache/.codex/.workbuddy/.gemini)与各软件缓存子目录的真实体积，再一次性把全部可删子目录通过 `propose_cleanup_items` 注入左侧「AI 推荐」；收到截图时，用 inspect_directory 核实真实路径后直接给极简结论与推荐卡片。";
 
@@ -388,6 +389,14 @@ where
     if cancel.load(Ordering::Relaxed) {
         return Err("已停止生成".into());
     }
+    let latest_user_text = msgs
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .map(|m| m.content.as_str())
+        .unwrap_or("");
+    let requested_drives = detect_requested_drives(latest_user_text);
+    let focus_drives = format_drive_labels(&requested_drives);
     let mut scan_slot = scan;
     let mut scan_changed = false;
     let mut deep_slot = deep_scan;
@@ -404,6 +413,7 @@ where
                 provider: "offline".into(),
                 proposals: vec![],
                 uninstall_proposals: vec![],
+                focus_drives: vec![],
                 updated_scan: None,
                 updated_deep_scan: None,
             });
@@ -499,11 +509,18 @@ where
                 emit("status", "正在核验路径安全与实测体积…", &label);
                 let wl = st.whitelist.clone();
                 let redact_on = st.redact_paths;
+                let allowed_drives = requested_drives.clone();
                 let pair = tokio::task::spawn_blocking(move || {
                     let mut out = Vec::new();
                     let mut u_out = Vec::new();
                     if !raw_items.is_empty() {
-                        propose_items(&json!({ "items": raw_items }), &wl, redact_on, &mut out);
+                        propose_items_scoped(
+                            &json!({ "items": raw_items }),
+                            &wl,
+                            redact_on,
+                            &allowed_drives,
+                            &mut out,
+                        );
                     }
                     if !raw_uninst.is_empty() {
                         propose_uninstall_apps(&json!({ "items": raw_uninst }), &mut u_out);
@@ -532,6 +549,7 @@ where
                 provider: "antigravity".into(),
                 proposals,
                 uninstall_proposals,
+                focus_drives,
                 updated_scan: if changed { next_scan } else { None },
                 updated_deep_scan: if d_changed { next_deep } else { None },
             });
@@ -592,11 +610,18 @@ where
                 emit("status", "正在核验路径安全与实测体积…", &label);
                 let wl = st.whitelist.clone();
                 let redact_on = st.redact_paths;
+                let allowed_drives = requested_drives.clone();
                 let pair = tokio::task::spawn_blocking(move || {
                     let mut out = Vec::new();
                     let mut u_out = Vec::new();
                     if !raw_items.is_empty() {
-                        propose_items(&json!({ "items": raw_items }), &wl, redact_on, &mut out);
+                        propose_items_scoped(
+                            &json!({ "items": raw_items }),
+                            &wl,
+                            redact_on,
+                            &allowed_drives,
+                            &mut out,
+                        );
                     }
                     if !raw_uninst.is_empty() {
                         propose_uninstall_apps(&json!({ "items": raw_uninst }), &mut u_out);
@@ -623,6 +648,7 @@ where
                 provider: "opencode".into(),
                 proposals,
                 uninstall_proposals,
+                focus_drives,
                 updated_scan: if changed { next_scan } else { None },
                 updated_deep_scan: if d_changed { next_deep } else { None },
             });
@@ -705,11 +731,18 @@ where
                 emit("status", "正在核验路径安全与实测体积…", &label);
                 let wl = st.whitelist.clone();
                 let redact_on = st.redact_paths;
+                let allowed_drives = requested_drives.clone();
                 let pair = tokio::task::spawn_blocking(move || {
                     let mut out = Vec::new();
                     let mut u_out = Vec::new();
                     if !raw_items.is_empty() {
-                        propose_items(&json!({ "items": raw_items }), &wl, redact_on, &mut out);
+                        propose_items_scoped(
+                            &json!({ "items": raw_items }),
+                            &wl,
+                            redact_on,
+                            &allowed_drives,
+                            &mut out,
+                        );
                     }
                     if !raw_uninst.is_empty() {
                         propose_uninstall_apps(&json!({ "items": raw_uninst }), &mut u_out);
@@ -736,6 +769,7 @@ where
                 provider: "codex".into(),
                 proposals,
                 uninstall_proposals,
+                focus_drives,
                 updated_scan: if changed { next_scan } else { None },
                 updated_deep_scan: if d_changed { next_deep } else { None },
             });
@@ -804,11 +838,18 @@ where
                 emit("status", "正在核验路径安全与实测体积…", &label);
                 let wl = st.whitelist.clone();
                 let redact_on = st.redact_paths;
+                let allowed_drives = requested_drives.clone();
                 let pair = tokio::task::spawn_blocking(move || {
                     let mut out = Vec::new();
                     let mut u_out = Vec::new();
                     if !raw_items.is_empty() {
-                        propose_items(&json!({ "items": raw_items }), &wl, redact_on, &mut out);
+                        propose_items_scoped(
+                            &json!({ "items": raw_items }),
+                            &wl,
+                            redact_on,
+                            &allowed_drives,
+                            &mut out,
+                        );
                     }
                     if !raw_uninst.is_empty() {
                         propose_uninstall_apps(&json!({ "items": raw_uninst }), &mut u_out);
@@ -835,6 +876,7 @@ where
                 provider: "claude".into(),
                 proposals,
                 uninstall_proposals,
+                focus_drives,
                 updated_scan: if changed { next_scan } else { None },
                 updated_deep_scan: if d_changed { next_deep } else { None },
             });
@@ -876,11 +918,18 @@ where
             if !raw_items.is_empty() || !raw_uninst.is_empty() {
                 let wl = st.whitelist.clone();
                 let redact_on = st.redact_paths;
+                let allowed_drives = requested_drives.clone();
                 let pair = tokio::task::spawn_blocking(move || {
                     let mut out = Vec::new();
                     let mut u_out = Vec::new();
                     if !raw_items.is_empty() {
-                        propose_items(&json!({ "items": raw_items }), &wl, redact_on, &mut out);
+                        propose_items_scoped(
+                            &json!({ "items": raw_items }),
+                            &wl,
+                            redact_on,
+                            &allowed_drives,
+                            &mut out,
+                        );
                     }
                     if !raw_uninst.is_empty() {
                         propose_uninstall_apps(&json!({ "items": raw_uninst }), &mut u_out);
@@ -907,6 +956,7 @@ where
                 provider: "workbuddy".into(),
                 proposals,
                 uninstall_proposals,
+                focus_drives,
                 updated_scan: if changed { next_scan } else { None },
                 updated_deep_scan: if d_changed { next_deep } else { None },
             });
@@ -944,7 +994,11 @@ where
     let request_has_images = !keep_img_indices.is_empty();
     let mut latest_img_urls: Vec<String> = Vec::new();
 
-    let sys_prompt = system_prompt_for_lang(&st.language);
+    let mut sys_prompt = system_prompt_for_lang(&st.language);
+    let http_scope = build_drive_scope_directive(&requested_drives, crate::util::is_english_ui(&st.language));
+    if !http_scope.is_empty() {
+        sys_prompt.push_str(&http_scope);
+    }
     let mut messages: Vec<Value> = vec![json!({"role":"system","content": sys_prompt})];
     for (idx, m) in recent_msgs.iter().enumerate() {
         let role = match m.role.as_str() {
@@ -1102,11 +1156,18 @@ where
                 emit("status", "正在核验路径安全与实测体积…", &model);
                 let wl = st.whitelist.clone();
                 let redact_on = st.redact_paths;
+                let allowed_drives = requested_drives.clone();
                 let mut moved_props = std::mem::take(&mut proposals);
                 let mut moved_uninst = std::mem::take(&mut uninstall_proposals);
                 let pair = tokio::task::spawn_blocking(move || {
                     if should_import_items {
-                        propose_items(&json!({ "items": raw_items }), &wl, redact_on, &mut moved_props);
+                        propose_items_scoped(
+                            &json!({ "items": raw_items }),
+                            &wl,
+                            redact_on,
+                            &allowed_drives,
+                            &mut moved_props,
+                        );
                     }
                     if should_import_uninst {
                         propose_uninstall_apps(&json!({ "items": raw_uninst }), &mut moved_uninst);
@@ -1132,6 +1193,7 @@ where
                 provider: provider_id.into(),
                 proposals,
                 uninstall_proposals,
+                focus_drives,
                 updated_scan: if scan_changed { scan_slot } else { None },
                 updated_deep_scan: if deep_changed { deep_slot } else { None },
             });
@@ -1204,6 +1266,7 @@ where
             let tool_name = name.to_string();
             let tool_args = args;
             let st_clone = st.clone();
+            let allowed_drives = requested_drives.clone();
             let mut moved_scan = scan_slot.take();
             let mut moved_changed = scan_changed;
             let mut moved_deep = deep_slot.take();
@@ -1220,6 +1283,7 @@ where
                         &mut moved_deep,
                         &mut moved_deep_changed,
                         &st_clone,
+                        &allowed_drives,
                         &mut moved_props,
                         &mut moved_uninst,
                     );
@@ -1265,6 +1329,7 @@ where
         provider: provider_id.into(),
         proposals,
         uninstall_proposals,
+        focus_drives,
         updated_scan: if scan_changed { scan_slot } else { None },
         updated_deep_scan: if deep_changed { deep_slot } else { None },
     })

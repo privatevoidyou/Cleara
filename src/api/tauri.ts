@@ -112,7 +112,8 @@ export const tauriApi = {
   removeWhitelistPaths: (paths: string[]) =>
     invoke<Settings>('remove_whitelist_paths', { paths }),
 
-  clearAgentProposals: () => invoke<void>('clear_agent_proposals').catch(() => {}),
+  clearAgentProposals: (drive?: string) =>
+    invoke<void>('clear_agent_proposals', drive ? { drive } : {}).catch(() => {}),
   getAiSession: () => invoke<AiSessionSnapshot>('get_ai_session'),
   saveAiChatHistory: (messages: PersistedChatMsg[]) =>
     invoke<void>('save_ai_chat_history', { messages }).catch(() => {}),

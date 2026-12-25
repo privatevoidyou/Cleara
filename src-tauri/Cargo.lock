@@ -371,7 +371,7 @@ dependencies = [
 
 [[package]]
 name = "cleara"
-version = "0.8.5"
+version = "0.8.6"
 dependencies = [
  "dirs",
  "futures-util",

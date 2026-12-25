@@ -312,6 +312,16 @@ pub(super) fn is_known_cache_or_temp_path(clean: &str) -> bool {
         "\\updater\\",
         "\\updates\\",
         "\\node_modules\\",
+        "\\src-tauri\\target\\",
+        "\\target\\debug\\",
+        "\\target\\release\\",
+        "\\target\\incremental\\",
+        "\\target\\deps\\",
+        "\\target\\build\\",
+        "\\.next\\cache\\",
+        "\\.turbo\\",
+        "\\.ruff_cache\\",
+        "\\.gradle\\caches\\",
         "\\__pycache__\\",
         "\\.pytest_cache\\",
         "\\.mypy_cache\\",
@@ -319,7 +329,47 @@ pub(super) fn is_known_cache_or_temp_path(clean: &str) -> bool {
         "\\.parcel-cache\\",
         "\\nvidia corporation\\downloader\\",
     ];
-    CACHE_MARKERS.iter().any(|m| low.contains(m))
+    if CACHE_MARKERS.iter().any(|m| low.contains(m)) {
+        return true;
+    }
+    let p = Path::new(clean);
+    if p.file_name()
+        .and_then(|s| s.to_str())
+        .map(|s| s.eq_ignore_ascii_case("target"))
+        .unwrap_or(false)
+    {
+        if let Some(parent) = p.parent() {
+            if parent.join("Cargo.toml").is_file() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 拦截代码项目的源码目录（如 <project>\src、src-tauri\src），防止 AI 误把源码目录当缓存提议删除。
+/// 仅当路径本身或祖先名为 `src` 且其父目录包含明确项目工程标记（Cargo.toml / package.json / pyproject.toml / go.mod / pom.xml / .git）时拦截。
+pub(super) fn is_project_source_dir(clean: &str) -> bool {
+    let p = Path::new(clean);
+    for anc in p.ancestors() {
+        let Some(name) = anc.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("src") {
+            if let Some(parent) = anc.parent() {
+                if parent.join("Cargo.toml").is_file()
+                    || parent.join("package.json").is_file()
+                    || parent.join("pyproject.toml").is_file()
+                    || parent.join("go.mod").is_file()
+                    || parent.join("pom.xml").is_file()
+                    || parent.join(".git").exists()
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// 规范化 AI 提议条目的风险等级：对聊天库、AI 记忆、大模型缓存、虚拟磁盘、含 .git 仓库与未知非缓存目录强制降级为 caution
@@ -347,6 +397,9 @@ pub fn agent_path_allowed(path: &str) -> bool {
         return false;
     }
     if is_protected_root_or_library(&clean, false) {
+        return false;
+    }
+    if is_project_source_dir(&clean) {
         return false;
     }
     let low = clean.trim_end_matches('\\').to_ascii_lowercase();

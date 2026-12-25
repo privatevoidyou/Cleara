@@ -121,6 +121,74 @@ export function recalcScanTotals(scan: ScanResult): ScanResult {
   return { ...scan, totalMb, defaultMb };
 }
 
+export function driveOfPath(path: string): string {
+  const s = (path || '').trim();
+  if (s.length >= 2 && /^[a-zA-Z]:/.test(s)) {
+    return `${s[0].toUpperCase()}:`;
+  }
+  return '';
+}
+
+export function normalizeAgentDriveFilter(drive?: string | null): string {
+  const raw = (drive || '').trim().replace(/[\\/]+$/, '').toUpperCase();
+  if (!raw || raw === 'ALL') return 'ALL';
+  if (/^[A-Z]:$/.test(raw)) return raw;
+  if (/^[A-Z]$/.test(raw)) return `${raw}:`;
+  return 'ALL';
+}
+
+export function filterAgentItemsByDrive<T extends { path: string }>(
+  items: readonly T[],
+  driveFilter: string,
+): T[] {
+  const norm = normalizeAgentDriveFilter(driveFilter);
+  if (norm === 'ALL') return [...items];
+  return items.filter((it) => driveOfPath(it.path) === norm);
+}
+
+export function collectAgentDrives(
+  items: readonly Pick<ScanItem, 'path' | 'mb'>[],
+): { drive: string; count: number; mb: number }[] {
+  const map = new Map<string, { drive: string; count: number; mb: number }>();
+  for (const it of items) {
+    const drv = driveOfPath(it.path);
+    if (!drv) continue;
+    const cur = map.get(drv);
+    if (cur) {
+      cur.count += 1;
+      cur.mb += it.mb;
+    } else {
+      map.set(drv, { drive: drv, count: 1, mb: it.mb });
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => a.drive.localeCompare(b.drive));
+}
+
+export function resolveAutoAgentDriveFilter(
+  focusDrives: readonly string[] | undefined,
+  proposals: readonly Pick<Proposal, 'path'>[],
+  currentFilter: string,
+): string {
+  const normFocus = (focusDrives ?? [])
+    .map((d) => normalizeAgentDriveFilter(d))
+    .filter((d) => d !== 'ALL');
+  if (normFocus.length === 1) {
+    return normFocus[0];
+  }
+  if (normFocus.length > 1) {
+    return 'ALL';
+  }
+  const normCur = normalizeAgentDriveFilter(currentFilter);
+  if (proposals.length === 0) return normCur;
+  const propDrives = Array.from(
+    new Set(proposals.map((p) => driveOfPath(p.path)).filter((d) => d.length === 2)),
+  );
+  if (normCur !== 'ALL' && !propDrives.includes(normCur)) {
+    return propDrives.length === 1 ? propDrives[0] : 'ALL';
+  }
+  return normCur;
+}
+
 export function mergeProposalsIntoScan(
   curScan: ScanResult | null,
   curChecked: Record<string, boolean>,
@@ -136,9 +204,12 @@ export function mergeProposalsIntoScan(
   };
   const existing = baseScan.categories.find((c) => c.id === 'agent')?.items ?? [];
   const checked = { ...curChecked };
-  const merged = existing.map((it) => ({ ...it }));
-  const indexByPath = new Map<string, number>();
-  merged.forEach((x, idx) => indexByPath.set(x.path.toLowerCase(), idx));
+  const existingByPath = new Map<string, ScanItem>();
+  for (const it of existing) {
+    existingByPath.set(it.path.toLowerCase(), it);
+  }
+  const freshBatch: ScanItem[] = [];
+  const freshPathSet = new Set<string>();
   let addedCount = 0;
 
   for (const p of proposals) {
@@ -159,21 +230,29 @@ export function mergeProposalsIntoScan(
       pending: false,
       source: 'agent' as const,
     };
-    const hitIdx = indexByPath.get(key);
-    if (hitIdx !== undefined) {
+    const prev = existingByPath.get(key);
+    if (prev) {
       // 后端同路径覆盖了新 ID，前端同步更新为最新 ID 与体积，避免清理时快照 ID 失配报错
-      const oldId = merged[hitIdx].id;
-      if (oldId !== p.id) {
-        delete checked[oldId];
+      if (prev.id !== p.id) {
+        delete checked[prev.id];
       }
-      merged[hitIdx] = freshItem;
-    } else {
-      indexByPath.set(key, merged.length);
-      merged.push(freshItem);
+    } else if (!freshPathSet.has(key)) {
       addedCount += 1;
+    }
+    if (freshPathSet.has(key)) {
+      const idx = freshBatch.findIndex((x) => x.path.toLowerCase() === key);
+      if (idx >= 0) freshBatch[idx] = freshItem;
+    } else {
+      freshPathSet.add(key);
+      freshBatch.push(freshItem);
     }
     delete checked[p.id];
   }
+  // 本轮新推荐置顶展示，历史其他盘建议顺延在后，避免新结果被埋在旧列表底部
+  const remainingOld = existing
+    .filter((it) => !freshPathSet.has(it.path.toLowerCase()))
+    .map((it) => ({ ...it }));
+  const merged = [...freshBatch, ...remainingOld];
   const agentCat = {
     id: 'agent',
     name: 'AI 推荐',

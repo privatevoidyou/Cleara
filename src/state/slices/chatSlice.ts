@@ -1,11 +1,14 @@
 import { api } from '../../api';
 import { resolveProviderModelControls, sanitizeEffortForLevels } from '../../lib/aiModels';
 import {
+  driveOfPath,
   mergeProposalsIntoScan,
+  normalizeAgentDriveFilter,
   readExplicitChatCollapsedPref,
   recalcScanTotals,
   removeChatMessage,
   removeChatTurnForRetry,
+  resolveAutoAgentDriveFilter,
   toPersistedChatMessages,
   WELCOME_CHAT,
   writeExplicitChatCollapsedPref,
@@ -34,6 +37,7 @@ export type ChatSliceActions = Pick<
   | 'retryChatMessage'
   | 'clearChat'
   | 'extractProposalsForMessage'
+  | 'setAgentDriveFilter'
   | 'clearAgentProposals'
   | 'refreshAgents'
   | 'refreshModels'
@@ -168,7 +172,9 @@ export function createChatSlice(set: StoreSet, get: StoreGet): ChatSliceActions 
       if (myChatSeq !== rt.chatSeq) return;
       const proposals = r.proposals ?? [];
       const uninstallProposals = r.uninstallProposals ?? [];
+      const focusDrives = r.focusDrives ?? [];
       let newlyAddedProposals = 0;
+      let resolvedDriveFilter = get().agentDriveFilter;
       set((st) => {
         let nextScan = st.scan;
         let nextChecked = st.checked;
@@ -205,6 +211,7 @@ export function createChatSlice(set: StoreSet, get: StoreGet): ChatSliceActions 
         }
 
         let unread = st.unreadProposals;
+        let nextAgentDriveFilter = st.agentDriveFilter;
         if (proposals.length > 0) {
           const merged = mergeProposalsIntoScan(nextScan, nextChecked, proposals);
           nextScan = merged.scan;
@@ -212,7 +219,22 @@ export function createChatSlice(set: StoreSet, get: StoreGet): ChatSliceActions 
           newlyAddedProposals = merged.addedCount;
           if (nextScene === 'idle') nextScene = 'result';
           unread = nextCat === 'agent' ? 0 : unread + merged.addedCount;
+          nextAgentDriveFilter = resolveAutoAgentDriveFilter(
+            focusDrives,
+            proposals,
+            st.agentDriveFilter,
+          );
+          if (nextAgentDriveFilter !== 'ALL') {
+            const cleanedChecked = { ...nextChecked };
+            for (const it of nextScan.categories.find((c) => c.id === 'agent')?.items ?? []) {
+              if (driveOfPath(it.path) !== nextAgentDriveFilter) {
+                delete cleanedChecked[it.id];
+              }
+            }
+            nextChecked = cleanedChecked;
+          }
         }
+        resolvedDriveFilter = nextAgentDriveFilter;
 
         const nextDeepScan =
           !st.deepScanning && !st.cleaning && r.updatedDeepScan ? r.updatedDeepScan : st.deepScan;
@@ -238,6 +260,7 @@ export function createChatSlice(set: StoreSet, get: StoreGet): ChatSliceActions 
           cat: nextCat,
           lastClean: nextLastClean,
           unreadProposals: unread,
+          agentDriveFilter: nextAgentDriveFilter,
           chat: st.chat.map((m) =>
             m.id === reqId
               ? {
@@ -263,15 +286,18 @@ export function createChatSlice(set: StoreSet, get: StoreGet): ChatSliceActions 
         void get().refreshDisks();
       }
       if (proposals.length > 0) {
+        const drvTagZh =
+          resolvedDriveFilter !== 'ALL' ? `（仅 ${resolvedDriveFilter.replace(':', '')} 盘）` : '';
+        const drvTagEn = resolvedDriveFilter !== 'ALL' ? ` (${resolvedDriveFilter} only)` : '';
         get().toast_(
           newlyAddedProposals > 0
             ? tx(
-                `已加入 ${newlyAddedProposals} 条到左侧「AI 推荐」（默认未勾选，点击查看）`,
-                `Added ${newlyAddedProposals} suggestion${newlyAddedProposals > 1 ? 's' : ''} to AI Picks (unchecked — click to review)`,
+                `已加入 ${newlyAddedProposals} 条到左侧「AI 推荐」${drvTagZh}（默认未勾选，点击查看）`,
+                `Added ${newlyAddedProposals} suggestion${newlyAddedProposals > 1 ? 's' : ''} to AI Picks${drvTagEn} (unchecked — click to review)`,
               )
             : tx(
-                `已更新左侧「AI 推荐」中的 ${proposals.length} 条建议（默认未勾选）`,
-                `Updated ${proposals.length} item${proposals.length > 1 ? 's' : ''} in AI Picks (unchecked)`,
+                `已更新左侧「AI 推荐」中的 ${proposals.length} 条建议${drvTagZh}（默认未勾选）`,
+                `Updated ${proposals.length} item${proposals.length > 1 ? 's' : ''} in AI Picks${drvTagEn} (unchecked)`,
               ),
         );
       }
@@ -406,11 +432,25 @@ export function createChatSlice(set: StoreSet, get: StoreGet): ChatSliceActions 
       if (proposals.length > 0) {
         set((st) => {
           const { scan, checked } = mergeProposalsIntoScan(st.scan, st.checked, proposals);
+          const nextDriveFilter = resolveAutoAgentDriveFilter(
+            undefined,
+            proposals,
+            st.agentDriveFilter,
+          );
+          const nextChecked = { ...checked };
+          if (nextDriveFilter !== 'ALL') {
+            for (const it of scan.categories.find((c) => c.id === 'agent')?.items ?? []) {
+              if (driveOfPath(it.path) !== nextDriveFilter) {
+                delete nextChecked[it.id];
+              }
+            }
+          }
           return {
             scan,
             scene: st.scene === 'idle' ? 'result' : st.scene,
-            checked,
+            checked: nextChecked,
             cat: 'agent',
+            agentDriveFilter: nextDriveFilter,
             unreadProposals: 0,
             extractingMsgId: null,
             chat: st.chat.map((m) =>
@@ -448,24 +488,76 @@ export function createChatSlice(set: StoreSet, get: StoreGet): ChatSliceActions 
     }
   },
 
-  clearAgentProposals() {
+  setAgentDriveFilter(drive) {
+    const norm = normalizeAgentDriveFilter(drive);
+    set((st) => {
+      const checked = { ...st.checked };
+      if (norm !== 'ALL') {
+        for (const it of st.scan?.categories.find((c) => c.id === 'agent')?.items ?? []) {
+          if (driveOfPath(it.path) !== norm) {
+            delete checked[it.id];
+          }
+        }
+      }
+      return { agentDriveFilter: norm, checked };
+    });
+  },
+
+  clearAgentProposals(scopeDrive) {
     rt.agentGen++;
-    void api.clearAgentProposals();
+    const norm = normalizeAgentDriveFilter(scopeDrive);
+    void api.clearAgentProposals(norm === 'ALL' ? undefined : norm);
     const scan = get().scan;
     if (!scan) return;
+    const agentCat = scan.categories.find((c) => c.id === 'agent');
     const checked = { ...get().checked };
-    for (const item of scan.categories.find((c) => c.id === 'agent')?.items ?? []) {
-      delete checked[item.id];
+    if (norm === 'ALL') {
+      for (const item of agentCat?.items ?? []) {
+        delete checked[item.id];
+      }
+      set((st) => ({
+        scan: recalcScanTotals({ ...scan, categories: scan.categories.filter((c) => c.id !== 'agent') }),
+        checked,
+        unreadProposals: 0,
+        agentDriveFilter: 'ALL',
+        cat: st.cat === 'agent' ? 'sys' : st.cat,
+        chat: st.chat.map((m) => (m.proposals?.length ? { ...m, proposals: undefined } : m)),
+      }));
+      void api.saveAiChatHistory(toPersistedChatMessages(get().chat));
+      get().toast_(tx('已清空 AI 推荐列表', 'Cleared AI Picks'));
+      return;
     }
+
+    const keptItems = (agentCat?.items ?? []).filter((item) => {
+      if (driveOfPath(item.path) === norm) {
+        delete checked[item.id];
+        return false;
+      }
+      return true;
+    });
+    const nextCats =
+      keptItems.length === 0
+        ? scan.categories.filter((c) => c.id !== 'agent')
+        : scan.categories.map((c) => (c.id === 'agent' ? { ...c, items: keptItems } : c));
     set((st) => ({
-      scan: recalcScanTotals({ ...scan, categories: scan.categories.filter((c) => c.id !== 'agent') }),
+      scan: recalcScanTotals({ ...scan, categories: nextCats }),
       checked,
-      unreadProposals: 0,
-      cat: st.cat === 'agent' ? 'sys' : st.cat,
-      chat: st.chat.map((m) => (m.proposals?.length ? { ...m, proposals: undefined } : m)),
+      unreadProposals: Math.min(st.unreadProposals, keptItems.length),
+      agentDriveFilter: 'ALL',
+      cat: keptItems.length === 0 && st.cat === 'agent' ? 'sys' : st.cat,
+      chat: st.chat.map((m) => {
+        if (!m.proposals?.length) return m;
+        const left = m.proposals.filter((p) => driveOfPath(p.path) !== norm);
+        return { ...m, proposals: left.length > 0 ? left : undefined };
+      }),
     }));
     void api.saveAiChatHistory(toPersistedChatMessages(get().chat));
-    get().toast_(tx('已清空 AI 推荐列表', 'Cleared AI Picks'));
+    get().toast_(
+      tx(
+        `已清空 ${norm.replace(':', '')} 盘 AI 推荐`,
+        `Cleared ${norm} AI Picks`,
+      ),
+    );
   },
 
   async refreshAgents() {

@@ -83,6 +83,7 @@ export const useStore = create<State>((set, get) => ({
   activeTool: null,
   activeStatus: null,
   unreadProposals: 0,
+  agentDriveFilter: 'ALL',
   chatCollapsed: readExplicitChatCollapsedPref() ?? false,
   autoCollapsedChat: false,
   sheet: false,

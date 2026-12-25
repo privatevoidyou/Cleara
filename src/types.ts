@@ -324,6 +324,7 @@ export interface ChatReply {
   provider?: string;
   proposals: Proposal[];
   uninstallProposals?: UninstallProposal[];
+  focusDrives?: string[];
   updatedScan?: ScanResult;
   updatedDeepScan?: DeepScanResult;
 }

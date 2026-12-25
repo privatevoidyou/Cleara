@@ -1,5 +1,10 @@
 import { api } from '../../api';
-import { LOCKED_CATS, recalcScanTotals } from '../../lib/aiSession';
+import {
+  driveOfPath,
+  LOCKED_CATS,
+  normalizeAgentDriveFilter,
+  recalcScanTotals,
+} from '../../lib/aiSession';
 import { getVisibleQuickItems } from '../../lib/cleanHub';
 import { tx } from '../../lib/i18n';
 import { locDeepItemName } from '../../lib/localizeData';
@@ -239,11 +244,16 @@ export function createScanSlice(set: StoreSet, get: StoreGet): ScanSliceActions 
   selectAgentSafeOnly() {
     const agentCat = get().scan?.categories.find((c) => c.id === 'agent');
     if (!agentCat) return;
+    const normDrive = normalizeAgentDriveFilter(get().agentDriveFilter);
     const next = { ...get().checked };
     let cnt = 0;
     let totalMb = 0;
     for (const it of agentCat.items) {
       if (it.pending) continue;
+      if (normDrive !== 'ALL' && driveOfPath(it.path) !== normDrive) {
+        delete next[it.id];
+        continue;
+      }
       if (it.risk === 'safe' || it.risk === 'suggest') {
         next[it.id] = true;
         cnt += 1;
@@ -253,15 +263,17 @@ export function createScanSlice(set: StoreSet, get: StoreGet): ScanSliceActions 
       }
     }
     set({ checked: next });
+    const drvZh = normDrive !== 'ALL' ? `${normDrive.replace(':', '')} 盘 ` : '';
+    const drvEn = normDrive !== 'ALL' ? `${normDrive} ` : '';
     get().toast_(
       cnt > 0
         ? tx(
-            `已勾选 ${cnt} 项放心/建议清理项（约 ${fmtSize(totalMb)}，谨慎项仍留给你单独核对）`,
-            `Selected ${cnt} safe/suggested items (${fmtSize(totalMb)}; caution items left for manual review)`,
+            `已勾选 ${drvZh}${cnt} 项放心/建议清理项（约 ${fmtSize(totalMb)}，谨慎项仍留给你单独核对）`,
+            `Selected ${cnt} safe/suggested ${drvEn}items (${fmtSize(totalMb)}; caution items left for manual review)`,
           )
         : tx(
-            '当前 AI 推荐均为需谨慎核对项，请逐项确认后勾选',
-            'All AI suggestions require manual review — check each item individually',
+            `当前${drvZh}AI 推荐均为需谨慎核对项，请逐项确认后勾选`,
+            `All ${drvEn}AI suggestions require manual review — check each item individually`,
           ),
     );
   },
@@ -365,6 +377,7 @@ export function createScanSlice(set: StoreSet, get: StoreGet): ScanSliceActions 
     const scan = get().scan;
     const cat = scan?.categories.find((c) => c.id === catId);
     if (!scan || !cat) return;
+    const normAgentDrive = catId === 'agent' ? normalizeAgentDriveFilter(get().agentDriveFilter) : 'ALL';
     const visibleIds =
       catId === 'agent'
         ? null
@@ -372,6 +385,10 @@ export function createScanSlice(set: StoreSet, get: StoreGet): ScanSliceActions 
     const checked = { ...get().checked };
     for (const item of cat.items) {
       if (item.pending) continue;
+      if (catId === 'agent' && normAgentDrive !== 'ALL' && driveOfPath(item.path) !== normAgentDrive) {
+        delete checked[item.id];
+        continue;
+      }
       if (visibleIds && !visibleIds.has(item.id)) {
         delete checked[item.id];
         continue;

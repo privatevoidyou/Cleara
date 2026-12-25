@@ -1,5 +1,5 @@
 import type { StateCreator } from 'zustand';
-import { LOCKED_CATS } from '../lib/aiSession';
+import { driveOfPath, LOCKED_CATS, normalizeAgentDriveFilter } from '../lib/aiSession';
 import type {
   AgentInfo,
   AppInfo,
@@ -34,7 +34,7 @@ import type {
   UpdateProgress,
 } from '../types';
 import { fmtSize } from '../types';
-export const APP_FALLBACK_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.8.5';
+export const APP_FALLBACK_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.8.6';
 
 /** 区分「用户已运行过一键扫描」与「仅启动恢复了持久化 AI 推荐」 */
 export function hasQuickScanResult(scan: ScanResult | null): boolean {
@@ -107,6 +107,7 @@ export interface State {
   activeTool: string | null;
   activeStatus: string | null;
   unreadProposals: number;
+  agentDriveFilter: string;
   chatCollapsed: boolean;
   autoCollapsedChat: boolean;
   sheet: boolean;
@@ -196,7 +197,8 @@ export interface State {
   setChatCollapsed: (v: boolean) => void;
   toggleChatCollapsed: () => void;
   extractProposalsForMessage: (msgId: string) => Promise<void>;
-  clearAgentProposals: () => void;
+  setAgentDriveFilter: (drive: string) => void;
+  clearAgentProposals: (scopeDrive?: string) => void;
   saveSettings: (s: Settings) => Promise<Settings>;
   setTheme: (t: ThemeId) => Promise<void>;
   setLanguage: (lang: NonNullable<Settings['language']>) => Promise<void>;
@@ -352,14 +354,19 @@ export function collectCheckedItems(
     checked: Record<string, boolean>;
   },
   scope: 'quick' | 'agent' = 'quick',
+  agentDriveFilter = 'ALL',
 ): ScanItem[] {
   const out: ScanItem[] = [];
   if (!s.scan) return out;
+  const normDrive = normalizeAgentDriveFilter(agentDriveFilter);
   for (const c of s.scan.categories) {
     if (LOCKED_CATS.has(c.id)) continue;
     if (scope === 'agent' && c.id !== 'agent') continue;
     if (scope === 'quick' && !QUICK_CLEAN_CATS.has(c.id)) continue;
     for (const i of c.items) {
+      if (scope === 'agent' && normDrive !== 'ALL' && driveOfPath(i.path) !== normDrive) {
+        continue;
+      }
       if (s.checked[i.id] && !i.pending) {
         out.push(i);
       }

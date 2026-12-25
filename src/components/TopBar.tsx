@@ -1,6 +1,7 @@
 import { useShallow } from 'zustand/react/shallow';
 import { api } from '../api';
 import { useCountUp } from '../hooks';
+import { filterAgentItemsByDrive, normalizeAgentDriveFilter } from '../lib/aiSession';
 import { computeUnifiedSummary } from '../lib/cleanHub';
 import { useI18n } from '../lib/i18n';
 import { hasQuickScanResult, itemCleanedMb, LOCKED_CATS, QUICK_CLEAN_CATS, useStore } from '../state/store';
@@ -19,6 +20,7 @@ export function TopBar() {
     deepChecked,
     deepUnlocked,
     deepAgeDays,
+    agentDriveFilter,
     progress,
     scanning,
     planning,
@@ -47,6 +49,7 @@ export function TopBar() {
       deepChecked: s.deepChecked,
       deepUnlocked: s.deepUnlocked,
       deepAgeDays: s.deepAgeDays,
+      agentDriveFilter: s.agentDriveFilter,
       progress: s.progress,
       scanning: s.scanning,
       planning: s.planning,
@@ -68,12 +71,16 @@ export function TopBar() {
   );
 
   const isAgentView = cat === 'agent';
+  const normAgentDrive = normalizeAgentDriveFilter(agentDriveFilter);
   const scopeCats = scan
     ? scan.categories.filter((c) =>
         isAgentView ? c.id === 'agent' : QUICK_CLEAN_CATS.has(c.id) && !LOCKED_CATS.has(c.id),
       )
     : [];
-  const allAgentEditable = scopeCats.flatMap((c) => c.items).filter((i) => !i.pending);
+  const rawAgentEditable = scopeCats.flatMap((c) => c.items).filter((i) => !i.pending);
+  const allAgentEditable = isAgentView
+    ? filterAgentItemsByDrive(rawAgentEditable, normAgentDrive)
+    : rawAgentEditable;
   const agentCheckedItems = allAgentEditable.filter((i) => checked[i.id]);
 
   const unified = computeUnifiedSummary({
@@ -330,14 +337,14 @@ export function TopBar() {
                 ) : null}
                 {count > 0
                   ? t(
-                      `已勾选 ${count} 项（全盘共 ${totalEditableCount} 项 · ${fmtSize(scopeTotalMb)}）`,
-                      `${count} of ${totalEditableCount} selected (${fmtSize(scopeTotalMb)} total)`,
+                      `已勾选 ${count} 项（${isAgentView && normAgentDrive !== 'ALL' ? `${normAgentDrive.replace(':', '')} 盘共 ` : '全盘共 '}${totalEditableCount} 项 · ${fmtSize(scopeTotalMb)}）`,
+                      `${count} of ${totalEditableCount} ${isAgentView && normAgentDrive !== 'ALL' ? `${normAgentDrive} ` : ''}selected (${fmtSize(scopeTotalMb)} total)`,
                     )
                   : hasAnyJunk
                     ? isAgentView
                       ? t(
-                          `共 ${totalEditableCount} 条 AI 建议（合计 ${fmtSize(scopeTotalMb)}），勾选需要清理的项目`,
-                          `${totalEditableCount} AI suggestions (${fmtSize(scopeTotalMb)}) — select items to clean`,
+                          `${normAgentDrive !== 'ALL' ? `${normAgentDrive.replace(':', '')} 盘 · ` : ''}共 ${totalEditableCount} 条 AI 建议（合计 ${fmtSize(scopeTotalMb)}），勾选需要清理的项目`,
+                          `${normAgentDrive !== 'ALL' ? `Drive ${normAgentDrive} · ` : ''}${totalEditableCount} AI suggestions (${fmtSize(scopeTotalMb)}) — select items to clean`,
                         )
                       : t(
                           `全盘共发现 ${fmtSize(scopeTotalMb)}，勾选需要清理的项目`,

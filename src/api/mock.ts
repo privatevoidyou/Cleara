@@ -717,8 +717,14 @@ export const mockApi: CleanerApi = {
     return Promise.resolve({ ...previewSettings });
   },
 
-  clearAgentProposals: () => {
-    previewAiSession = { ...previewAiSession, proposals: [] };
+  clearAgentProposals: (drive?: string) => {
+    const norm = drive ? drive.trim().replace(/[\\/]+$/, '').toUpperCase() : '';
+    const nextProps = norm
+      ? previewAiSession.proposals.filter(
+          (p) => !p.path.trim().replace(/\//g, '\\').toUpperCase().startsWith(`${norm}\\`),
+        )
+      : [];
+    previewAiSession = { ...previewAiSession, proposals: nextProps };
     return Promise.resolve();
   },
   getAiSession: (): Promise<AiSessionSnapshot> => Promise.resolve({ ...previewAiSession }),

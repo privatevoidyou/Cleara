@@ -1326,6 +1326,7 @@
   color: currentColor;
 }
 
+.agent-drive-pills,
 .agent-risk-pills {
   margin: -2px 0 8px;
 }
